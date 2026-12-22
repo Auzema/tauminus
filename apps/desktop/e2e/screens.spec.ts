@@ -8,7 +8,7 @@ import { type Page, expect, test } from "@playwright/test";
 
 import { type ScenarioName, bootScenario } from "./fixtures/index.ts";
 import { phoneNav, runPhoneDemo } from "./fixtures/phone-demo.ts";
-import { dialogs, frame, palette } from "./pages/index.ts";
+import { dialogs, frame, palette, settings } from "./pages/index.ts";
 
 const OUT = process.env["TAUMINUS_SCREENS"];
 test.skip(!OUT, "set TAUMINUS_SCREENS=<dir> to capture screenshots");
@@ -115,6 +115,7 @@ export const SCREENS: readonly Screen[] = [
     scenario: "first-launch",
     open: async (page) => {
       await palette(page).runPersistently("Highlight sets and triggers");
+      await settings(page).unfold("Highlights");
       await page
         .getByRole("region", { name: "Highlights and triggers" })
         .getByRole("button", { name: "New set" })

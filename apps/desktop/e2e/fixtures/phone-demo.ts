@@ -8,19 +8,19 @@ import { frame } from "../pages/index.ts";
 const host = "dev-box";
 const project = "project-1";
 const folder = "/home/demo/demo";
-const instance = "tmux:4242:1700000000";
 const fileName = "phone-notes.md";
 
 const agents = [
-  { id: "$20", pane: 20, name: "release-review", question: "Use the short release notes?" },
-  { id: "$21", pane: 21, name: "docs-review", question: "Publish the documentation draft?" },
+  { name: "release-review", question: "Use the short release notes?" },
+  { name: "docs-review", question: "Publish the documentation draft?" },
 ] as const;
 
+/** What each launched agent asks, in launch order. */
 const questions: SeedAgentQuestion[] = agents.map((agent) => ({
-  key: { hostId: host, instance, runtimeId: agent.id },
+  hostId: host,
+  projectId: project,
   cli: "codex",
-  pane: agent.pane,
-  project,
+  name: agent.name,
   text: agent.question,
   keys: [
     ["y", "Use short notes"],
@@ -35,31 +35,32 @@ const seed: Seed = {
   files: [
     { project, name: fileName, bytes: [...new TextEncoder().encode("Release notes draft.")] },
   ],
-  runtimes: {
-    [host]: {
-      instance,
-      sessions: agents.map((agent) => ({
-        id: agent.id,
-        name: agent.name,
-        witness: 1700000000 + agent.pane,
-        windows: [
-          {
-            index: 0,
-            name: "codex",
-            panes: 1,
-            pane: agent.pane,
-            startDir: folder,
-            currentDir: folder,
-          },
-        ],
-      })),
-    },
-  },
   agentQuestions: questions,
 };
 
 export const phoneNav = (page: Page) => page.getByRole("navigation", { name: "Workspace views" });
 export type Capture = (screen: string) => Promise<void>;
+
+/** Starts Codex on the host twice; each asks its question right away. */
+async function launchAgents(page: Page) {
+  await page.evaluate(
+    async ({ path, id }) => {
+      const { fakeInventory }: { fakeInventory: { run(host: string): Promise<unknown> } } =
+        await import(path);
+      await fakeInventory.run(id);
+    },
+    { path: "/src/ipc/fake-preflight.ts", id: host },
+  );
+  for (const { name } of agents) {
+    // oxlint-disable-next-line no-await-in-loop -- each launch takes the next question
+    await page.getByRole("banner").getByRole("button", { name: "New tab", exact: true }).tap();
+    const launcher = page.getByRole("region", { name: "New tab on dev-box" });
+    // oxlint-disable-next-line no-await-in-loop -- as above
+    await launcher.getByRole("button", { name: /^Codex\b/u }).tap();
+    // oxlint-disable-next-line no-await-in-loop -- as above
+    await expect(page.getByRole("banner")).toContainText(name);
+  }
+}
 
 async function newProjectShell(page: Page, capture?: Capture) {
   await page.getByRole("banner").getByRole("button", { name: "New tab", exact: true }).tap();
@@ -123,7 +124,6 @@ export async function openPhoneDemoProject(page: Page, capture?: Capture) {
     "page",
   );
   const agentTab = nav.getByRole("button", { name: /^Agents/u });
-  await expect(agentTab).toHaveAccessibleName("Agents, 2 need input");
 
   await nav.getByRole("button", { name: "Hosts" }).tap();
   const card = page.getByRole("region", { name: host, exact: true });
@@ -138,6 +138,8 @@ export async function openPhoneDemoProject(page: Page, capture?: Capture) {
     "aria-current",
     "page",
   );
+  await launchAgents(page);
+  await expect(agentTab).toHaveAccessibleName("Agents, 2 need input");
   await newProjectShell(page, capture);
   return { ui, nav, agentTab };
 }
@@ -163,13 +165,14 @@ export async function runPhoneDemo(page: Page, capture?: Capture): Promise<void>
   await expect(ui.focusedPane).toHaveAttribute("data-pane-id", firstPane!);
   await newProjectShell(page);
   await expect(ui.focusedPane).not.toHaveAttribute("data-pane-id", firstPane!);
-  await page.getByRole("button", { name: "Show 2 tabs" }).tap();
+  await page.getByRole("button", { name: "Show 4 tabs" }).tap();
   const sheet = page.getByRole("dialog", { name: "Tabs in demo" });
   const choices = sheet.locator("li > button");
-  await expect(choices).toHaveCount(2);
+  // The two agents, then the two shells.
+  await expect(choices).toHaveCount(4);
   await expect(choices.last()).toHaveAttribute("aria-current", "page");
   await capture?.("tabs-and-panes");
-  await choices.first().tap();
+  await choices.nth(2).tap();
   await expect(sheet).toHaveCount(0);
   await expect(ui.focusedPane).toHaveAttribute("data-pane-id", firstPane!);
   await expect(ui.focusedScreen).toContainText(fileName);

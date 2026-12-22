@@ -98,172 +98,27 @@ describe("PaneFailure", () => {
 
 async function show(code: ErrorCode) {
   const onRetry = vi.fn<() => void>();
-  const onNewSession = vi.fn<() => void>();
-  const onRescan = vi.fn<() => void>();
   const view = await render(
-    <PaneFailure
-      target="web"
-      code={code}
-      message="the host said no"
-      onRetry={onRetry}
-      onNewSession={onNewSession}
-      onRescan={onRescan}
-    />,
+    <PaneFailure target="web" code={code} message="the host said no" onRetry={onRetry} />,
   );
-  return { view, onRetry, onNewSession, onRescan };
+  return { view, onRetry };
 }
 
-describe("an old runtime core", () => {
-  it("names the runtime update and offers it beside a retry", async () => {
-    const onFixRuntime = vi.fn<() => void>();
-    const view = await render(
-      <PaneFailure
-        target="web"
-        code="unsupported"
-        errorClass="runtimeNeedsUpdate"
-        message="tmux 3.1 is too old to start sessions: 3.2 or later is needed"
-        onRetry={vi.fn<() => void>()}
-        onFixRuntime={onFixRuntime}
-      />,
-    );
-    const alert = view.getByRole("alert");
-    await expect.element(alert).toHaveAttribute("data-class", "runtimeNeedsUpdate");
-    await expect
-      .element(alert.getByRole("heading", { name: "The runtime on web needs an update" }))
-      .toBeVisible();
-    await alert.getByRole("button", { name: "Update the runtime" }).click();
-    expect(onFixRuntime).toHaveBeenCalledOnce();
-    await expect.element(alert.getByRole("button", { name: "Try again" })).toBeVisible();
-  });
-});
-
-describe("a host without tmux", () => {
-  it("names the missing tmux, not the platform, and offers to install it", async () => {
-    const onFixRuntime = vi.fn<() => void>();
-    const view = await render(
-      <PaneFailure
-        target="web"
-        code="runtime_missing"
-        message="tmux is not installed, or not on the login shell's PATH"
-        onRetry={vi.fn<() => void>()}
-        onFixRuntime={onFixRuntime}
-      />,
-    );
-    const alert = view.getByRole("alert");
-    await expect
-      .element(alert.getByRole("heading", { name: "tmux is not installed on web" }))
-      .toBeVisible();
-    expect(alert.element().textContent).toContain("Install tmux 3.2 or later on the host");
-    expect(alert.element().textContent).not.toContain("platform");
-    expect(alert.element().getAttribute("data-class")).toBeNull();
-    await alert.getByRole("button", { name: "Install tmux" }).click();
-    expect(onFixRuntime).toHaveBeenCalledOnce();
-    await expect.element(alert.getByRole("button", { name: "Try again" })).toBeVisible();
-  });
-});
-
-describe("a tmux that did not start or attach the session", () => {
-  it.each([
-    [true, "tmux on web did not attach this session", "Try again attaches it, and creates nothing"],
-    [
-      false,
-      "tmux on web did not start this session",
-      "Nothing was created; Try again starts it again",
-    ],
-  ])("says what is on the host, attaching one: %s", async (sessionOnHost, name, advice) => {
-    const onRetry = vi.fn<() => void>();
-    const view = await render(
-      <PaneFailure
-        target="web"
-        code="runtime_failed"
-        message="tmux exited with status 1"
-        onRetry={onRetry}
-        onFixRuntime={vi.fn<() => void>()}
-        sessionOnHost={sessionOnHost}
-      />,
-    );
-    const alert = view.getByRole("alert");
-    await expect.element(alert.getByRole("heading", { name })).toBeVisible();
-    const text = alert.element().textContent ?? "";
-    expect(text).toContain(advice);
-    expect(text).toContain("tmux is installed there");
-    // Not a missing tmux: nothing to install.
-    expect(text).not.toContain("not installed");
-    expect(alert.getByRole("button", { name: "Install tmux" }).query()).toBeNull();
-    await alert.getByRole("button", { name: "Try again" }).click();
-    expect(onRetry).toHaveBeenCalledOnce();
-  });
-});
-
-describe("what a failed Herdr attach says", () => {
-  it.each(["session_gone", "session_changed", "check_failed"] as const)(
-    "says the check may have started the core, for %s",
-    async (code) => {
-      const view = await render(
-        <PaneFailure
-          target="web"
-          code={code}
-          message="the host said no"
-          onRetry={() => undefined}
-          onNewSession={() => undefined}
-          herdr
-        />,
-      );
-      await expect
-        .element(view.getByText(/The Herdr command starts a stopped Herdr core/u))
-        .toBeVisible();
-      expect(view.getByText(/Nothing was attached or created/u).query()).toBeNull();
-    },
-  );
-
-  it("names the session New session starts as a tmux one", async () => {
-    const onNewSession = vi.fn<() => void>();
-    const view = await render(
-      <PaneFailure
-        target="web"
-        code="session_changed"
-        message="gone"
-        onRetry={() => undefined}
-        onNewSession={onNewSession}
-        herdr
-      />,
-    );
-    await view.getByRole("button", { name: "New tmux session" }).click();
-    expect(onNewSession).toHaveBeenCalledOnce();
-    expect(view.getByRole("button", { name: "New session" }).query()).toBeNull();
-  });
-});
-
-describe("what a failed session attach offers", () => {
-  it.each(["session_gone", "session_changed"] as const)(
-    "offers New session, and no retry, for %s",
-    async (code) => {
-      const { view, onNewSession } = await show(code);
-      await expect.element(view.getByRole("button", { name: "New session" })).toBeVisible();
-      expect(view.getByRole("button", { name: "Try again" }).query()).toBeNull();
-      await view.getByRole("button", { name: "New session" }).click();
-      expect(onNewSession).toHaveBeenCalledOnce();
-    },
-  );
-
+describe("what a failed open offers", () => {
   it.each(["not_found", "connect_failed"] as const)(
     "offers only Try again for the ambiguous %s",
     async (code) => {
       const { view, onRetry } = await show(code);
       await expect.element(view.getByRole("button", { name: "Try again" })).toBeVisible();
-      expect(view.getByRole("button", { name: "New session" }).query()).toBeNull();
+      expect(view.getByRole("button").elements()).toHaveLength(1);
       await view.getByRole("button", { name: "Try again" }).click();
       expect(onRetry).toHaveBeenCalledOnce();
     },
   );
 
-  it("shows an unconfirmed request with a rescan action, and no retry or new session", async () => {
-    const { view, onRescan, onRetry } = await show("unconfirmed");
-    await expect.element(view.getByRole("button", { name: "Rescan sessions" })).toBeVisible();
-    expect(view.getByRole("button", { name: "Try again" }).query()).toBeNull();
-    expect(view.getByRole("button", { name: "New session" }).query()).toBeNull();
-    await view.getByRole("button", { name: "Rescan sessions" }).click();
-    expect(onRescan).toHaveBeenCalledOnce();
-    expect(onRetry).not.toHaveBeenCalled();
+  it("shows an unconfirmed request without a retry, which would send it again", async () => {
+    const { view } = await show("unconfirmed");
+    await expect.element(view.getByRole("heading", { name: "Not confirmed on web" })).toBeVisible();
+    expect(view.getByRole("button").elements()).toHaveLength(0);
   });
 });

@@ -151,7 +151,7 @@ export class FramePage {
   /** Waits for the host or group form to leave after a save, then closes Host tools. */
   async closeHostTools(): Promise<void> {
     const tools = this.page.getByRole("dialog", { name: "Host tools" });
-    await expect(tools.getByRole("button", { name: "Add host", exact: true })).toBeVisible();
+    await expect(tools.getByRole("heading", { name: /^(Edit |New group)/u })).toHaveCount(0);
     await tools.getByRole("button", { name: "Close", exact: true }).click();
     await expect(tools).toHaveCount(0);
   }
@@ -185,7 +185,7 @@ export class FramePage {
     if (action === "Vault") return new PalettePage(this.page).runFromHeader("Open the vault");
     await this.sidebar.getByRole("button", { name: "Host tools", exact: true }).click();
     const tools = this.page.getByRole("dialog", { name: "Host tools" });
-    await tools.getByRole("button", { name: "Hosts", exact: true }).click();
+    await tools.getByRole("button", { name: "Groups", exact: true }).click();
     await tools.getByRole("button", { name: action }).click();
   }
   /** The sidebar as an icon rail: docked in its place, and always in a narrow window. */

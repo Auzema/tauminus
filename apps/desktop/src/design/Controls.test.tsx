@@ -127,14 +127,14 @@ describe("Checkbox and Radio", () => {
         <Checkbox label="Sync" disabled onChange={() => changed.push("box")} />
         <RadioGroup label="Runtime">
           <Radio name="runtime" label="Plain" defaultChecked />
-          <Radio name="runtime" label="tmux" disabled onChange={() => changed.push("radio")} />
+          <Radio name="runtime" label="Other" disabled onChange={() => changed.push("radio")} />
         </RadioGroup>
       </form>,
     );
     const box = screen.getByRole("checkbox");
     const plain = screen.getByRole("radio", { name: "Plain" });
-    const tmux = screen.getByRole("radio", { name: "tmux" });
-    for (const choice of [box, tmux]) {
+    const other = screen.getByRole("radio", { name: "Other" });
+    for (const choice of [box, other]) {
       html(choice.element()).click();
       html(choice.element()).focus();
       // oxlint-disable-next-line no-await-in-loop -- each input takes focus in turn
@@ -145,7 +145,7 @@ describe("Checkbox and Radio", () => {
     expect(changed).toEqual([]);
     await expect.element(box).not.toBeChecked();
     await expect.element(plain).toBeChecked();
-    await expect.element(tmux).not.toBeChecked();
+    await expect.element(other).not.toBeChecked();
   });
 
   it("toggles a checkbox and shows the indeterminate state", async () => {

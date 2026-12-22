@@ -19,8 +19,6 @@ use tauminus_app::ports::{
     MAX_GIT_INDEX_SNAPSHOT_BYTES, MAX_PINNED_FILE_BYTES, MAX_SCAN, OutputLimit, PathPin,
     PinnedFile, SubFolder, exec_cancelled, sha256_hex,
 };
-mod streaming;
-use tauminus_app::ports::{Dispatch, Run, StopSignal};
 use tauminus_domain::{HostPath, HostRef, OsFamily};
 #[cfg(windows)]
 use tokio::fs::File as ChildStderr;
@@ -53,7 +51,6 @@ pub struct LocalHost {
     // Setup waits for project ownership immediately before spawn. Its slot must never
     // be one of the slots needed by Git inspections already holding that ownership.
     setup_slot: Arc<Semaphore>,
-    stop_grace: Duration,
 }
 
 impl Default for LocalHost {
@@ -68,14 +65,7 @@ impl LocalHost {
         Self {
             slots: Arc::new(Semaphore::new(CONCURRENT)),
             setup_slot: Arc::new(Semaphore::new(1)),
-            stop_grace: Duration::from_secs(30),
         }
-    }
-    /// With another bound for a stopped program to end, for tests.
-    #[must_use]
-    pub fn with_stop_grace(mut self, grace: Duration) -> Self {
-        self.stop_grace = grace;
-        self
     }
 }
 
@@ -88,86 +78,10 @@ impl HostExec for LocalHost {
         request: ExecRequest,
     ) -> BoxFuture<'a, Result<ExecOutput, ExecError>> {
         if *host == HostRef::Local {
-            local_run(&self.slots, request, None, None, None)
+            local_run(&self.slots, request, None, None)
         } else {
             Box::pin(async { Err(ExecError::Unreachable(REMOTE.to_owned())) })
         }
-    }
-
-    fn run_stoppable<'a>(
-        &'a self,
-        host: &'a HostRef,
-        request: ExecRequest,
-        sink: tauminus_app::ports::ExecSink<'a>,
-        stop: StopSignal,
-        escalate: bool,
-        dispatch: Dispatch,
-    ) -> BoxFuture<'a, Result<Run, ExecError>> {
-        let ending = streaming::Ending {
-            grace: self.stop_grace,
-            escalate,
-        };
-        Box::pin(async move {
-            let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(streaming::STREAM_CHUNKS);
-            let mut call = Box::pin(self.run_with(
-                host,
-                request,
-                Some(tx),
-                Some((stop, ending)),
-                Some(dispatch),
-            ));
-            let ended = loop {
-                tokio::select! {
-                    chunk = rx.recv() => {
-                        if let Some(chunk) = chunk {
-                            sink(&chunk);
-                        }
-                    }
-                    ended = &mut call => break ended,
-                }
-            };
-            while let Ok(chunk) = rx.try_recv() {
-                sink(&chunk);
-            }
-            Ok(match ended? {
-                streaming::Ended::Done(output) => Run::Finished(output),
-                streaming::Ended::Stopped(confirmed) => Run::Stopped { confirmed },
-                streaming::Ended::NotSent => Run::NotSent,
-            })
-        })
-    }
-
-    fn run_streaming<'a>(
-        &'a self,
-        host: &'a HostRef,
-        request: ExecRequest,
-        sink: tauminus_app::ports::ExecSink<'a>,
-    ) -> BoxFuture<'a, Result<ExecOutput, ExecError>> {
-        Box::pin(async move {
-            let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(streaming::STREAM_CHUNKS);
-            let mut call = Box::pin(self.run_with(host, request, Some(tx), None, None));
-            let result = loop {
-                tokio::select! {
-                    chunk = rx.recv() => {
-                        if let Some(chunk) = chunk {
-                            sink(&chunk);
-                        }
-                    }
-                    result = &mut call => break result,
-                }
-            };
-            let result = result.and_then(|ended| match ended {
-                streaming::Ended::Done(output) => Ok(output),
-                streaming::Ended::Stopped(_) | streaming::Ended::NotSent => {
-                    Err(ExecError::Spawn("stopped".to_owned()))
-                }
-            });
-            // The call ended after queueing every chunk it read.
-            while let Ok(chunk) = rx.try_recv() {
-                sink(&chunk);
-            }
-            result
-        })
     }
 
     fn bind<'a>(
@@ -210,7 +124,6 @@ impl BoundHostExec for LocalBoundExec {
             request,
             None,
             Some((directory, identity, dispatch)),
-            None,
             None,
         )
     }
@@ -279,15 +192,7 @@ impl BoundHostExec for LocalBoundExec {
         request: ExecRequest,
         cancel: Option<watch::Receiver<bool>>,
     ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
-        local_run(&self.slots, request, cancel, None, None)
-    }
-
-    fn run_orchestrated(
-        &self,
-        request: ExecRequest,
-        permit: tauminus_app::agents::OrchestrationPermit,
-    ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
-        local_run(&self.slots, request, None, None, Some(permit))
+        local_run(&self.slots, request, cancel, None)
     }
 
     fn run_git_branch_merge(
@@ -323,9 +228,9 @@ impl BoundHostExec for LocalBoundExec {
             );
             if let Some(dispatch) = dispatch {
                 let dir = (path.to_owned(), directory_pin(isolated.path())?, dispatch);
-                local_run_at(&self.slots, request, None, Some(dir), None, None).await
+                local_run_at(&self.slots, request, None, Some(dir), None).await
             } else {
-                local_run(&self.slots, request, None, None, None).await
+                local_run(&self.slots, request, None, None).await
             }
         })
     }
@@ -335,7 +240,7 @@ impl BoundHostExec for LocalBoundExec {
         request: ExecRequest,
         git_dir: String,
     ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
-        local_run(&self.slots, request, None, Some(git_dir), None)
+        local_run(&self.slots, request, None, Some(git_dir))
     }
 }
 
@@ -552,9 +457,8 @@ fn local_run(
     request: ExecRequest,
     cancel: Option<watch::Receiver<bool>>,
     move_git_dir: Option<String>,
-    permit: Option<tauminus_app::agents::OrchestrationPermit>,
 ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
-    local_run_at(slots, request, cancel, None, move_git_dir, permit)
+    local_run_at(slots, request, cancel, None, move_git_dir)
 }
 
 fn local_run_at(
@@ -563,7 +467,6 @@ fn local_run_at(
     cancel: Option<watch::Receiver<bool>>,
     directory: Option<(String, DirIdentity, tauminus_app::ports::LocalSetupDispatch)>,
     move_git_dir: Option<String>,
-    permit: Option<tauminus_app::agents::OrchestrationPermit>,
 ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
     Box::pin(async move {
         let deadline = tokio::time::Instant::now() + request.timeout;
@@ -611,9 +514,9 @@ fn local_run_at(
                 None
             };
             if let Some((path, identity, guard)) = directory {
-                run_process_at(request, deadline, cancellation, None, Some((&path, identity, guard)), permit.as_ref()).await
+                run_process_at(request, deadline, cancellation, None, Some((&path, identity, guard))).await
             } else {
-                Box::pin(run_local(request, deadline, cancellation, permit.as_ref())).await
+                Box::pin(run_local(request, deadline, cancellation)).await
             }
         })
         .await
@@ -626,7 +529,6 @@ async fn run_local(
     mut request: ExecRequest,
     deadline: tokio::time::Instant,
     cancellation: impl Future<Output = ()>,
-    permit: Option<&tauminus_app::agents::OrchestrationPermit>,
 ) -> Result<ExecOutput, ExecError> {
     forward_path(&mut request);
     tokio::pin!(cancellation);
@@ -641,7 +543,7 @@ async fn run_local(
         .as_mut()
         .and_then(|tx| tx.selection.take());
     if let Some(selection) = &selection {
-        let output = transaction_tree(&request, deadline, cancellation.as_mut(), permit).await?;
+        let output = transaction_tree(&request, deadline, cancellation.as_mut()).await?;
         if output.code != Some(0) || output.post_pin_error.is_some() {
             return Ok(output);
         }
@@ -656,8 +558,7 @@ async fn run_local(
         let restorations = removals.split_off(removed);
         let mut first = request.clone();
         first.stdin = Some(removals);
-        let output =
-            run_local_process(first, deadline, cancellation.as_mut(), None, permit).await?;
+        let output = run_local_process(first, deadline, cancellation.as_mut(), None).await?;
         if output.code != Some(0) || output.post_pin_error.is_some() {
             return Ok(output);
         }
@@ -672,14 +573,8 @@ async fn run_local(
     let snapshot = prepare_git_snapshot(&mut request, deadline, cancellation.as_mut()).await?;
     if let Some(selection) = selection {
         let transaction = transaction.as_ref().expect("review uses private Git index");
-        let output = run_local_process(
-            request.clone(),
-            deadline,
-            cancellation.as_mut(),
-            None,
-            permit,
-        )
-        .await?;
+        let output =
+            run_local_process(request.clone(), deadline, cancellation.as_mut(), None).await?;
         if output.code != Some(0) || output.post_pin_error.is_some() {
             return Ok(output);
         }
@@ -695,13 +590,12 @@ async fn run_local(
             }
             stage.argv.extend(["-z", "--stdin"].map(str::to_owned));
             stage.stdin = Some(selection.stage_paths);
-            let output =
-                run_local_process(stage, deadline, cancellation.as_mut(), None, permit).await?;
+            let output = run_local_process(stage, deadline, cancellation.as_mut(), None).await?;
             if output.code != Some(0) || output.post_pin_error.is_some() {
                 return Ok(output);
             }
         }
-        let output = transaction_tree(&request, deadline, cancellation.as_mut(), permit).await?;
+        let output = transaction_tree(&request, deadline, cancellation.as_mut()).await?;
         if output.code == Some(0)
             && output.post_pin_error.is_none()
             && let Some(expected) = selection.after
@@ -713,14 +607,7 @@ async fn run_local(
         }
         return Ok(output);
     }
-    let output = run_local_process(
-        request,
-        deadline,
-        cancellation,
-        transaction.as_ref(),
-        permit,
-    )
-    .await;
+    let output = run_local_process(request, deadline, cancellation, transaction.as_ref()).await;
     drop(snapshot);
     output
 }
@@ -770,7 +657,7 @@ async fn prepare_git_snapshot(
         } else {
             snapshot.comparison_index_request(request)?
         };
-        let output = Box::pin(run_local_process(setup, deadline, cancellation, None, None)).await?;
+        let output = Box::pin(run_local_process(setup, deadline, cancellation, None)).await?;
         if let Some(error) = output.post_pin_error {
             return Err(error);
         }
@@ -796,13 +683,12 @@ async fn transaction_tree(
     request: &ExecRequest,
     deadline: tokio::time::Instant,
     cancellation: impl Future<Output = ()>,
-    permit: Option<&tauminus_app::agents::OrchestrationPermit>,
 ) -> Result<ExecOutput, ExecError> {
     let mut cmd = request.clone();
     cmd.argv.truncate(selection_prefix_len(request)?);
     cmd.argv.push("write-tree".into());
     cmd.stdin = None;
-    Box::pin(run_local_process(cmd, deadline, cancellation, None, permit)).await
+    Box::pin(run_local_process(cmd, deadline, cancellation, None)).await
 }
 
 fn stale_index(mut output: ExecOutput) -> ExecOutput {
@@ -870,7 +756,6 @@ async fn guard_index_restores(
                 deadline,
                 cancellation.as_mut(),
                 None,
-                None,
             ))
             .await?;
             if out.code != Some(0) {
@@ -886,9 +771,8 @@ async fn run_local_process(
     deadline: tokio::time::Instant,
     cancellation: impl Future<Output = ()>,
     transaction: Option<&IndexTransaction>,
-    permit: Option<&tauminus_app::agents::OrchestrationPermit>,
 ) -> Result<ExecOutput, ExecError> {
-    run_process_at(request, deadline, cancellation, transaction, None, permit).await
+    run_process_at(request, deadline, cancellation, transaction, None).await
 }
 
 async fn run_process_at(
@@ -897,7 +781,6 @@ async fn run_process_at(
     cancellation: impl Future<Output = ()>,
     transaction: Option<&IndexTransaction>,
     directory: Option<(&str, DirIdentity, tauminus_app::ports::StoreLock)>,
-    permit: Option<&tauminus_app::agents::OrchestrationPermit>,
 ) -> Result<ExecOutput, ExecError> {
     // Keep the subprocess future off the caller's stack.
     Box::pin(run_child_at(
@@ -906,7 +789,6 @@ async fn run_process_at(
         cancellation,
         transaction,
         directory,
-        permit,
     ))
     .await
 }
@@ -918,14 +800,12 @@ async fn run_child_at(
     cancellation: impl Future<Output = ()>,
     transaction: Option<&IndexTransaction>,
     directory: Option<(&str, DirIdentity, tauminus_app::ports::StoreLock)>,
-    permit: Option<&tauminus_app::agents::OrchestrationPermit>,
 ) -> Result<ExecOutput, ExecError> {
     tokio::pin!(cancellation);
     let setup = directory.is_some();
     let (mut child, mut stdin, stdout, stderr, group) = spawn_process_at(
         &request,
         directory.as_ref().map(|(path, id, _)| (*path, *id)),
-        permit,
     )?;
     drop(directory); // The child now owns its cwd. Project edits may proceed while setup runs.
     let input = request.stdin.take();
@@ -992,23 +872,10 @@ type Spawned = (
     ProcessGroup,
 );
 
-fn dispatch_for_run<T>(
-    permit: Option<&tauminus_app::agents::OrchestrationPermit>,
-    spawn: impl FnOnce() -> T,
-) -> Result<T, ExecError> {
-    match permit {
-        Some(permit) => permit.dispatch(spawn).map_err(|_| {
-            ExecError::ScopeChanged("The orchestration grant ended before Git started.".into())
-        }),
-        None => Ok(spawn()),
-    }
-}
-
 #[cfg(unix)]
 fn spawn_process_at(
     request: &ExecRequest,
     directory: Option<(&str, DirIdentity)>,
-    permit: Option<&tauminus_app::agents::OrchestrationPermit>,
 ) -> Result<Spawned, ExecError> {
     let Some((program, arguments)) = request.argv.split_first() else {
         return Err(ExecError::Spawn("no command".to_owned()));
@@ -1041,7 +908,8 @@ fn spawn_process_at(
     command.process_group(0);
     verify_pins(&request.pins)?;
     verify_pins(&request.dispatch_pins)?;
-    let mut child = dispatch_for_run(permit, || command.spawn())?
+    let mut child = command
+        .spawn()
         .map_err(|e| ExecError::Spawn(format!("{program}: {e}")))?;
     let group = ProcessGroup { pid: child.id() };
     let stdout = child
@@ -2772,296 +2640,6 @@ mod tests {
             host.list(&HostRef::Local, &share).await,
             Err(FolderProblem::Unreadable(_))
         ));
-    }
-
-    /// A tree like `sudo` in front of a package manager: the wrapper starts the grandchild,
-    /// passes `SIGTERM` on to it, and ends only after it ended. Each file name is made for the
-    /// test, so nothing here touches another process.
-    struct Tree {
-        dir: PathBuf,
-    }
-
-    impl Tree {
-        fn new(name: &str, grandchild_on_term: &str) -> Self {
-            let dir = private_dir(&format!("stop-{name}"));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).unwrap();
-            let wrapper = r#"echo $$ > "$1/wrapper"
-sh "$1/grandchild.sh" "$1" &
-child=$!
-trap 'kill -TERM $child 2>/dev/null' TERM
-while kill -0 $child 2>/dev/null; do wait $child; done
-"#;
-            let grandchild = format!(
-                "echo $$ > \"$1/grandchild\"\ntrap '{grandchild_on_term}' TERM\nwhile :; do sleep 0.05; done\n"
-            );
-            std::fs::write(dir.join("wrapper.sh"), wrapper).unwrap();
-            std::fs::write(dir.join("grandchild.sh"), grandchild).unwrap();
-            Self { dir }
-        }
-
-        fn request(&self) -> ExecRequest {
-            run(&[
-                "sh",
-                self.dir.join("wrapper.sh").to_str().unwrap(),
-                self.dir.to_str().unwrap(),
-            ])
-            .limited(1000, Duration::from_secs(60))
-        }
-
-        fn pid(&self, file: &str) -> Option<i32> {
-            std::fs::read_to_string(self.dir.join(file))
-                .ok()
-                .and_then(|text| text.trim().parse().ok())
-        }
-
-        fn alive(&self, file: &str) -> bool {
-            self.pid(file).is_some_and(|pid| {
-                nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_ok()
-            })
-        }
-
-        /// Ends what a test left, by the pids the tree wrote and never by name.
-        fn clean(&self) {
-            for file in ["wrapper", "grandchild"] {
-                if let Some(pid) = self.pid(file) {
-                    let _ = nix::sys::signal::kill(
-                        nix::unistd::Pid::from_raw(pid),
-                        nix::sys::signal::Signal::SIGKILL,
-                    );
-                }
-            }
-            let _ = std::fs::remove_dir_all(&self.dir);
-        }
-    }
-
-    /// Runs `tree` until it has started, stops it, and returns how the call ended and when.
-    async fn stop_tree(
-        host: &LocalHost,
-        tree: &Tree,
-        escalate: bool,
-    ) -> (Result<Run, ExecError>, Duration) {
-        let (stop, signal) = watch::channel(false);
-        let sink = |_: &[u8]| {};
-        let call = host.run_stoppable(
-            &HostRef::Local,
-            tree.request(),
-            &sink,
-            signal,
-            escalate,
-            tauminus_app::ports::dispatch_always(),
-        );
-        let asker = async {
-            tokio::time::timeout(Duration::from_secs(5), async {
-                while !tree.alive("grandchild") {
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                }
-            })
-            .await
-            .expect("the stub tree started");
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            stop.send_replace(true);
-            tokio::time::Instant::now()
-        };
-        let (result, at) = tokio::join!(call, asker);
-        (result, at.elapsed())
-    }
-
-    #[tokio::test]
-    async fn a_sudo_like_parent_forwards_the_stop_and_the_call_returns_after_the_grandchild_ended()
-    {
-        // The grandchild takes 600 ms to end after the request, and leaves a marker when it does.
-        let tree = Tree::new("forward", r#"sleep 0.6; touch "$1/ended"; exit 0"#);
-        let host = LocalHost::new().with_stop_grace(Duration::from_secs(10));
-        let (result, waited) = stop_tree(&host, &tree, false).await;
-        assert_eq!(result, Ok(Run::Stopped { confirmed: true }));
-        // Not before the grandchild ended: the marker exists and the wait covered its delay.
-        assert!(tree.dir.join("ended").exists());
-        assert!(waited >= Duration::from_millis(500), "{waited:?}");
-        assert!(!tree.alive("wrapper") && !tree.alive("grandchild"));
-        tree.clean();
-    }
-
-    #[tokio::test]
-    async fn a_child_that_never_ends_is_not_killed_behind_a_sudo_and_the_stop_is_unconfirmed() {
-        // The grandchild ignores the request, so the wrapper never ends within the bound.
-        let tree = Tree::new("stubborn", "");
-        let host = LocalHost::new().with_stop_grace(Duration::from_millis(400));
-        let (result, _) = stop_tree(&host, &tree, false).await;
-        assert_eq!(result, Ok(Run::Stopped { confirmed: false }));
-        // Nothing killed it: both are alive after the bound, so the caller must hold the slot.
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        assert!(tree.alive("wrapper") && tree.alive("grandchild"));
-        tree.clean();
-    }
-
-    #[tokio::test]
-    async fn a_program_we_own_is_killed_after_the_grace_and_then_confirmed_gone() {
-        let tree = Tree::new("owned", "");
-        let host = LocalHost::new().with_stop_grace(Duration::from_millis(400));
-        let (result, _) = stop_tree(&host, &tree, true).await;
-        assert_eq!(result, Ok(Run::Stopped { confirmed: true }));
-        assert!(!tree.alive("wrapper"));
-        tree.clean();
-    }
-
-    #[tokio::test]
-    async fn a_stop_while_queued_for_a_permit_never_starts_the_command() {
-        let host = LocalHost::new();
-        let marker = private_dir("queued").join("marker");
-        let _ = std::fs::remove_file(&marker);
-        // Every permit is held, so the call waits in the queue.
-        let held = Arc::clone(&host.slots)
-            .acquire_many_owned(u32::try_from(CONCURRENT).unwrap())
-            .await
-            .unwrap();
-        let (stop, signal) = watch::channel(false);
-        let sink = |_: &[u8]| {};
-        // A program that does not exist: any attempt to start it is an error, so the test sees a
-        // spawn whatever the timing of the program itself.
-        let call = host.run_stoppable(
-            &HostRef::Local,
-            run(&["/nonexistent/tauminus-queued", marker.to_str().unwrap()]),
-            &sink,
-            signal,
-            false,
-            tauminus_app::ports::dispatch_always(),
-        );
-        let ask = async {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            stop.send_replace(true);
-            // A permit opens after the stop request: the queued command must not start.
-            drop(held);
-        };
-        let (result, ()) = tokio::join!(call, ask);
-        assert_eq!(result, Ok(Run::Stopped { confirmed: true }));
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        assert!(
-            !marker.exists(),
-            "the queued command started after the stop"
-        );
-        assert_eq!(host.slots.available_permits(), CONCURRENT);
-    }
-
-    #[tokio::test]
-    async fn a_dispatch_check_that_refuses_while_queued_for_a_permit_starts_nothing() {
-        let host = LocalHost::new();
-        let held = Arc::clone(&host.slots)
-            .acquire_many_owned(u32::try_from(CONCURRENT).unwrap())
-            .await
-            .unwrap();
-        let (_stop, signal) = watch::channel(false);
-        let sink = |_: &[u8]| {};
-        // Allowed until the permit arrives, refused at the last moment. A program that does not
-        // exist turns any attempt to start it into an error, whatever the timing.
-        let allowed = Arc::new(std::sync::atomic::AtomicBool::new(true));
-        let flag = Arc::clone(&allowed);
-        let dispatch: Dispatch = Arc::new(move || {
-            let go = flag.load(std::sync::atomic::Ordering::SeqCst);
-            Box::pin(async move { go })
-        });
-        let call = host.run_stoppable(
-            &HostRef::Local,
-            run(&["/nonexistent/tauminus-dispatch"]),
-            &sink,
-            signal,
-            false,
-            dispatch,
-        );
-        let change = async {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            allowed.store(false, std::sync::atomic::Ordering::SeqCst);
-            drop(held);
-        };
-        let (result, ()) = tokio::join!(call, change);
-        assert_eq!(result, Ok(Run::NotSent));
-        assert_eq!(host.slots.available_permits(), CONCURRENT);
-    }
-
-    #[tokio::test]
-    async fn a_stop_that_came_before_the_spawn_starts_nothing() {
-        let host = LocalHost::new();
-        let marker = private_dir("early").join("marker");
-        let _ = std::fs::remove_file(&marker);
-        let (_stop, signal) = watch::channel(true);
-        let sink = |_: &[u8]| {};
-        let result = host
-            .run_stoppable(
-                &HostRef::Local,
-                run(&["/nonexistent/tauminus-early", marker.to_str().unwrap()]),
-                &sink,
-                signal,
-                false,
-                tauminus_app::ports::dispatch_always(),
-            )
-            .await;
-        assert_eq!(result, Ok(Run::Stopped { confirmed: true }));
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(!marker.exists());
-    }
-
-    #[tokio::test]
-    async fn a_streamed_call_hands_every_byte_to_the_sink_past_the_output_cap() {
-        let seen = std::sync::Mutex::new(0usize);
-        let sink = |bytes: &[u8]| *seen.lock().unwrap() += bytes.len();
-        let request = run(&["sh", "-c", "yes | head -c 3000000; exit 7"])
-            .limited(1000, Duration::from_secs(20));
-        let out = LocalHost::new()
-            .run_streaming(&HostRef::Local, request, &sink)
-            .await
-            .unwrap();
-        assert_eq!(out.code, Some(7));
-        assert!(!out.truncated && out.stdout.is_empty());
-        assert_eq!(*seen.lock().unwrap(), 3_000_000);
-    }
-
-    #[tokio::test]
-    async fn a_streamed_call_joins_stderr_through_the_install_wrapper() {
-        let seen = std::sync::Mutex::new(Vec::new());
-        let sink = |bytes: &[u8]| seen.lock().unwrap().extend_from_slice(bytes);
-        let request = run(&[
-            "sh",
-            "-c",
-            "exec 2>&1; exec \"$@\"",
-            "tauminus",
-            "sh",
-            "-c",
-            "echo out; echo err >&2; exit 1",
-        ]);
-        let out = LocalHost::new()
-            .run_streaming(&HostRef::Local, request, &sink)
-            .await
-            .unwrap();
-        assert_eq!(out.code, Some(1));
-        assert_eq!(&*seen.lock().unwrap(), b"out\nerr\n");
-    }
-
-    #[tokio::test]
-    async fn a_streamed_call_keeps_its_deadline_and_stops_when_the_caller_leaves() {
-        let sink = |_: &[u8]| {};
-        let slow = run(&["sleep", "30"]).limited(10, Duration::from_millis(100));
-        assert_eq!(
-            LocalHost::new()
-                .run_streaming(&HostRef::Local, slow, &sink)
-                .await,
-            Err(ExecError::TimedOut)
-        );
-        let marker = private_dir("stream").join("marker");
-        let script = format!("sleep 0.3; touch {}", marker.display());
-        let leaving = run(&["sh", "-c", &script]);
-        let host = LocalHost::new();
-        let call = host.run_streaming(&HostRef::Local, leaving, &sink);
-        assert!(
-            tokio::time::timeout(Duration::from_millis(100), call)
-                .await
-                .is_err()
-        );
-        tokio::time::sleep(Duration::from_millis(600)).await;
-        let started_and_finished = marker.exists();
-        let _ = std::fs::remove_file(&marker);
-        // Dropping the call drops the process with it (the same guarantee as `run`).
-        assert!(!started_and_finished);
-        assert_eq!(host.slots.available_permits(), 4);
     }
 }
 
@@ -7208,7 +6786,7 @@ exec git "$@"
                         ["sh", "-c", script, "sh", path.to_str().unwrap()].map(str::to_owned),
                     );
                 }
-                let result = local_run(&self.local.slots, request, cancel, None, None).await;
+                let result = local_run(&self.local.slots, request, cancel, None).await;
                 if let Some(effect) = effect {
                     effect.await?;
                 }

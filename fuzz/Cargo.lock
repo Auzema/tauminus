@@ -593,14 +593,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tauminus-cli"
-version = "0.0.0"
-dependencies = [
- "tokio",
- "zeroize",
-]
-
-[[package]]
 name = "tauminus-domain"
 version = "0.0.0"
 dependencies = [
@@ -625,16 +617,6 @@ dependencies = [
  "libfuzzer-sys",
  "tauminus-agents",
  "tauminus-app",
- "tauminus-domain",
- "tauminus-runtime",
-]
-
-[[package]]
-name = "tauminus-runtime"
-version = "0.0.0"
-dependencies = [
- "tauminus-app",
- "tauminus-cli",
  "tauminus-domain",
 ]
 

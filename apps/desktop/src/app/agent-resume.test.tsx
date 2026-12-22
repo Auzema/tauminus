@@ -12,7 +12,6 @@ import { FakeInventory } from "@/ipc/fake-preflight.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeProjects } from "@/ipc/fake-projects.ts";
 import { fakeSettings } from "@/ipc/fake-settings.ts";
-import { fakeRuntimeClient, fakeRuntimeControls } from "@/ipc/fake-runtime.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
 import { fakeWorkspace } from "@/ipc/fake-workspace.ts";
 import type { TaskWorktreeView } from "@/ipc/projects.ts";
@@ -25,7 +24,6 @@ let app: Workbench;
 
 beforeEach(() => {
   fakeAgents.reset();
-  fakeRuntimeControls.reset();
 });
 afterEach(() => app?.dispose());
 
@@ -47,7 +45,6 @@ async function restored({
   savedFolder,
   cli = "claude-code",
   reject = false,
-  transient = false,
   retained = true,
   earlyExit = false,
   launchGate,
@@ -60,7 +57,6 @@ async function restored({
   savedFolder?: string;
   cli?: "claude-code" | "codex";
   reject?: boolean;
-  transient?: boolean;
   retained?: boolean;
   earlyExit?: boolean;
   launchGate?: Promise<void>;
@@ -108,8 +104,6 @@ async function restored({
     agentSessions: fakeAgents,
     hosts,
     projects,
-    runtime: fakeRuntimeClient,
-    defaultRuntime: () => "tmux" as const,
     vault: fakeVault(),
     userAgent: windows ? "Windows" : "test",
     storage: localStorage,
@@ -130,27 +124,18 @@ async function restored({
         kind: "agent",
         tree: {
           kind: "pane",
-          launch:
-            host === null || plainRemote
-              ? {
-                  kind: "unavailable",
-                  label: "Codex",
-                  reason: plainRemote ?? (retained ? "plainAgent" : "notRestorable"),
-                  ...conversation,
-                }
-              : {
-                  kind: "session",
-                  hostId: host,
-                  instance: fakeRuntimeControls.instance(host),
-                  runtimeId: "$999",
-                  witness: 123,
-                  ...conversation,
-                },
+          launch: {
+            kind: "unavailable",
+            label: "Codex",
+            reason:
+              plainRemote ??
+              (!retained ? "notRestorable" : host === null ? "plainAgent" : "plainAgentExited"),
+            ...conversation,
+          },
         },
       },
     ],
   });
-  if (transient) fakeRuntimeControls.failNextCheck("The host is temporarily unreachable.");
   const mount = async () => {
     app = new Workbench(options);
     if (settings) await app.settings.load();
@@ -421,18 +406,11 @@ it("explains a non-restorable local Codex pane without offering a connection ret
   expect(fakeAgents.starts).toEqual([]);
 });
 
-it("reattaches only the saved runtime on restore, then sends Claude's argv to a plain agent on click", async () => {
+it("opens nothing on restore, then sends Claude's argv to a plain agent on click", async () => {
   const { resume, opened, host, project, tab } = await restored();
   await expect.element(resume).toBeEnabled();
-  expect(opened()).toEqual(["runtime"]);
+  expect(opened()).toEqual(["unavailable"]);
   expect(fakeAgents.starts).toEqual([]);
-  // A newly discovered row sharing the old runtime key cannot supply the
-  // reference for a pane whose saved attachment already failed.
-  const saved = terminal().spec;
-  if (saved.kind !== "runtime") throw new Error("Expected the saved runtime");
-  const replacement = { hostId: saved.hostId, ...saved.key };
-  fakeAgents.restore(replacement, "codex");
-  fakeAgents.report(replacement, { conversation: "replacement-conversation" });
   await resume.click();
   await vi.waitFor(() => expect(terminal().getStatus().kind).toBe("running"));
   expect(fakeAgents.starts).toEqual([
@@ -445,7 +423,7 @@ it("reattaches only the saved runtime on restore, then sends Claude's argv to a 
       executable: null,
     },
   ]);
-  expect(opened()).toEqual(["runtime", "plain-agent"]);
+  expect(opened()).toEqual(["unavailable", "plain-agent"]);
   expect(app.workspace.activeTab!.id).toBe(tab);
   expect(app.workspace.paneCount).toBe(1);
 });
@@ -675,7 +653,7 @@ it.each(["codex", "claude-code"] as const)(
       expect(terminal().spec).toMatchObject({ kind: "host", project: project.id, folder: FOLDER }),
     );
     await vi.waitFor(() => expect(screenText()).toContain(prefix + ID));
-    expect(opened()).toEqual(["runtime", "plain-agent", "host"]);
+    expect(opened()).toEqual(["unavailable", "plain-agent", "host"]);
     terminal().terminal.input("echo usable-again\r", true);
     await vi.waitFor(() => expect(screenText()).toMatch(/(?:^|\n)usable-again(?:\n|$)/u));
   },
@@ -688,7 +666,7 @@ it("shows the rejected launch reason in a usable plain shell in the same remote 
   });
   const { resume, opened, host, project, tab } = await restored({ reject: true, launchGate });
   await resume.click();
-  await vi.waitFor(() => expect(opened()).toEqual(["runtime", "plain-agent"]));
+  await vi.waitFor(() => expect(opened()).toEqual(["unavailable", "plain-agent"]));
   expect(terminal().getStatus().kind).toBe("starting");
   terminal().terminal.input("typed-before-start\r", true);
   release();
@@ -705,20 +683,14 @@ it("shows the rejected launch reason in a usable plain shell in the same remote 
   expect(screenText()).not.toContain("typed-before-start");
   terminal().terminal.input("echo fallback-usable\r", true);
   await vi.waitFor(() => expect(screenText()).toMatch(/(?:^|\n)fallback-usable(?:\n|$)/u));
-  expect(opened()).toEqual(["runtime", "plain-agent", "host"]);
+  expect(opened()).toEqual(["unavailable", "plain-agent", "host"]);
   expect(app.workspace.activeTab!.id).toBe(tab);
   expect(app.workspace.paneCount).toBe(1);
 });
 
-it.each([
-  { transient: true, retained: true },
-  { transient: false, retained: false },
-])(
-  "keeps resume unavailable when the read failed or there is no conversation ($transient, $retained)",
-  async (options) => {
-    const { resume, opened } = await restored(options);
-    await expect.element(resume).not.toBeInTheDocument();
-    expect(opened()).toEqual(["runtime"]);
-    expect(fakeAgents.starts).toEqual([]);
-  },
-);
+it("keeps resume unavailable when there is no conversation", async () => {
+  const { resume, opened } = await restored({ retained: false });
+  await expect.element(resume).not.toBeInTheDocument();
+  expect(opened()).toEqual(["unavailable"]);
+  expect(fakeAgents.starts).toEqual([]);
+});

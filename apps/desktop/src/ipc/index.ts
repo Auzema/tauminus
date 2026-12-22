@@ -17,8 +17,6 @@ import type { FakeRule } from "./fake-preview.ts";
 import type { SerialClient } from "./serial.ts";
 import type { HostDependenciesClient } from "./host-dependencies.ts";
 import type { PreflightClient } from "./preflight.ts";
-import type { InstallClient } from "./runtime-install.ts";
-import type { SessionInventoryClient } from "./inventory.ts";
 import type { ProjectsClient } from "./projects.ts";
 import type { WorkspacesClient } from "./workspaces.ts";
 import type { LayoutClient } from "./layout.ts";
@@ -38,7 +36,7 @@ import type { LinkOpener } from "./links.ts";
 import type { ZmodemClient } from "./zmodem.ts";
 import type { RecordingsClient } from "./recordings.ts";
 import type { MigrationNoticeClient } from "./migration-notice.ts";
-import type { RuntimeClient, SessionClient } from "./sessions.ts";
+import type { SessionClient } from "./sessions.ts";
 
 export async function cloudMachinesClient(): Promise<CloudMachinesClient | undefined> {
   if (import.meta.env.MODE === "e2e") return undefined;
@@ -133,7 +131,6 @@ export {
   type ProjectCheck,
   type ProjectMoveTarget,
   type ProjectForge,
-  type ProjectOriginView,
   type ProjectView,
   type ProjectsClient,
   errorField,
@@ -221,14 +218,7 @@ export {
   SessionCommandError,
   type SessionEvents,
   type SessionSpec,
-  type TabWindowView,
   type TerminalSession,
-  type HerdrScreen,
-  type RuntimeAttached,
-  type RuntimeClient,
-  type RuntimeEvents,
-  type SessionKeyView,
-  type TopologyView,
 } from "./sessions.ts";
 
 /**
@@ -274,9 +264,7 @@ export type {
   ErrorClassView,
   FreshnessView,
   HostLinkClient,
-  KnownView,
   LinkView,
-  HostRuntimeView,
 } from "./host-links.ts";
 
 export async function hostLinksClient(): Promise<HostLinkClient> {
@@ -528,20 +516,12 @@ export async function zmodemClient(): Promise<ZmodemClient> {
   return (await import("./zmodem.ts")).tauriZmodem;
 }
 
-/** Attached persistent sessions; the `e2e` build keeps them in memory. */
-export async function runtimeClient(): Promise<RuntimeClient> {
-  if (import.meta.env.MODE === "e2e") {
-    return (await import("./fake-runtime.ts")).fakeRuntimeClient;
-  }
-  return (await import("./sessions.ts")).tauriRuntime;
-}
-
 export type { MigrationNoticeClient } from "./migration-notice.ts";
 
 /** The notice for settings this build dropped; the `e2e` build has none unless a test sets one. */
 export async function migrationNoticeClient(): Promise<MigrationNoticeClient> {
   if (import.meta.env.MODE === "e2e") {
-    return (await import("./fake-runtime.ts")).fakeMigrationNotice;
+    return (await import("./fake-migration-notice.ts")).fakeMigrationNotice;
   }
   return (await import("./migration-notice.ts")).tauriMigrationNotice;
 }
@@ -560,44 +540,12 @@ export async function preflightClient(): Promise<PreflightClient | undefined> {
   return (await import("./preflight.ts")).tauriPreflight();
 }
 
-export {
-  type InstallClient,
-  type InstallEvent,
-  type InstallPlanView,
-  type InstallRuntime,
-  type InstallStatusView,
-  type InterruptedView,
-  type RefusalView,
-} from "./runtime-install.ts";
-
-/** Installing a runtime on a host; the `e2e` build keeps an in-memory flow. */
-export async function installClient(): Promise<InstallClient> {
-  if (import.meta.env.MODE === "e2e") return (await import("./fake-install.ts")).fakeInstalls();
-  return (await import("./runtime-install.ts")).tauriInstalls();
-}
-
 export type { HostDependenciesClient, HostDependencyView } from "./host-dependencies.ts";
 
 export async function hostDependenciesClient(): Promise<HostDependenciesClient> {
   if (import.meta.env.MODE === "e2e")
     return (await import("./fake-host-dependencies.ts")).fakeHostDependencies;
   return (await import("./host-dependencies.ts")).tauriHostDependencies;
-}
-
-export type { SessionInventoryClient, SessionInventoryView } from "./inventory.ts";
-
-/**
- * The tmux sessions of saved hosts; the `e2e` build keeps them in memory and
- * reads its script from `window.tauminusInventory`.
- */
-export async function sessionInventoryClient(): Promise<SessionInventoryClient> {
-  if (import.meta.env.MODE === "e2e") {
-    const { FakeSessionInventory } = await import("./fake-inventory.ts");
-    const fake = new FakeSessionInventory();
-    fake.script = () => globalThis.tauminusInventory;
-    return fake;
-  }
-  return (await import("./inventory.ts")).tauriSessionInventory();
 }
 
 /** Window lifecycle and system tray; the `e2e` build uses an in-memory fake. */

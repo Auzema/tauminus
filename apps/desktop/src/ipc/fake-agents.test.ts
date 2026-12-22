@@ -5,14 +5,13 @@ import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 
 import { type AgentRowView, type AgentStartView, agentKeyId, applyAgentEvent } from "./agents.ts";
 import {
+  ATTACHED_TRACKED,
   connectFakeQuestion,
+  DETACHED_TRACKED,
   FakeAgents,
   fakeAgents,
-  HOOKS_TRACKED,
   MAX_ATTACHED,
-  NOTHING_TRACKED,
 } from "./fake-agents.ts";
-import type { SeedAgentQuestion } from "./fake-seed.ts";
 
 const request: AgentStartView = {
   hostId: "web",
@@ -26,17 +25,10 @@ const request: AgentStartView = {
 let agents: FakeAgents;
 let rows: Map<string, AgentRowView>;
 
-function seedPhoneQuestion(): SeedAgentQuestion {
-  const key = { hostId: "phone", instance: "tmux:1:1", runtimeId: "$20" };
-  const question: SeedAgentQuestion = {
-    key,
-    cli: "codex",
-    pane: 20,
-    project: "demo",
-    text: "Publish?",
-    keys: [["y", "Publish"]],
-  };
-  fakeAgents.restore(key, question.cli, question.pane);
+function seedPhoneQuestion(): Parameters<typeof connectFakeQuestion>[0] {
+  const key = { hostId: "phone", instance: "plain:20", runtimeId: "pty" };
+  const question: Parameters<typeof connectFakeQuestion>[0] = { key, keys: [["y", "Publish"]] };
+  fakeAgents.restore(key, "codex");
   onTestFinished(() => fakeAgents.remove(key));
   fakeAgents.report(key, { activity: "needsInput", inputKind: "question", source: "osc7501" });
   return question;
@@ -63,7 +55,7 @@ it("acknowledges the offered answer only on its current fixture stream after the
   const answer = connectFakeQuestion(question, { id: 2, write }, output);
 
   await expect(retired(key, "1", "y")).rejects.toMatchObject({ code: "not_allowed" });
-  await expect(answer({ ...key, runtimeId: "$21" }, "1", "y")).rejects.toMatchObject({
+  await expect(answer({ ...key, instance: "plain:21" }, "1", "y")).rejects.toMatchObject({
     code: "not_allowed",
   });
   await expect(answer(key, "0", "y")).rejects.toMatchObject({ code: "not_allowed" });
@@ -87,10 +79,7 @@ it("acknowledges the offered answer only on its current fixture stream after the
 it("preserves a lost link before attach and while an accepted answer is in flight", async () => {
   const question = seedPhoneQuestion();
   const { key } = question;
-  const row = () =>
-    fakeAgents
-      .rows()
-      .find((agent) => agent.key.runtimeId === key.runtimeId && agent.key.hostId === key.hostId);
+  const row = () => fakeAgents.rows().find((agent) => agentKeyId(agent.key) === agentKeyId(key));
   const output = vi.fn<(bytes: Uint8Array) => void>();
   let release: (() => void) | undefined;
   const pending = new Promise<void>((resolve) => {
@@ -123,17 +112,16 @@ beforeEach(async () => {
 });
 
 it("keeps two sessions of one agent in one project as two rows", async () => {
-  agents.trackHooks("web");
-  const first = await agents.start(request);
-  const second = await agents.start(request);
+  const first = agents.openPlain(request);
+  const second = agents.openPlain(request);
   expect(first).not.toEqual(second);
   expect(rows.size).toBe(2);
   expect([...rows.values()].map((row) => row.activity)).toEqual(["starting", "starting"]);
 });
 
 it("marks a host's rows stale on a lost link and removes none", async () => {
-  const web = await agents.start(request);
-  const db = await agents.start({ ...request, hostId: "db" });
+  const web = agents.openPlain(request);
+  const db = agents.openPlain({ ...request, hostId: "db" });
   agents.loseLink("web");
   expect(rows.size).toBe(2);
   const stale = Object.fromEntries([...rows.values()].map((row) => [row.key.hostId, row.stale]));
@@ -144,19 +132,21 @@ it("marks a host's rows stale on a lost link and removes none", async () => {
   expect([...rows.values()].map((row) => row.stale)).toEqual([false, true]);
 });
 
-it("lists a session as Unknown where nothing reports status, and says so", async () => {
-  await agents.start(request);
-  const [row] = rows.values();
-  expect(row?.activity).toBe("unknown");
-  expect(row?.tracked).toBe(NOTHING_TRACKED);
-  agents.trackHooks("web");
-  expect([...rows.values()][0]?.tracked).toBe(HOOKS_TRACKED);
+it("says what tells a row's status, with its terminal open and after the connection was lost", () => {
+  const key = agents.openPlain(request);
+  const row = () => rows.get(agentKeyId(key));
+  expect(row()).toMatchObject({ attached: true, tracked: ATTACHED_TRACKED });
+  agents.detach(key);
+  expect(row()).toMatchObject({ attached: false, stale: true, tracked: DETACHED_TRACKED });
+  agents.attach(key);
+  expect(row()).toMatchObject({ attached: true, tracked: ATTACHED_TRACKED });
+  agents.remove(key);
+  expect(row()).toBeUndefined();
 });
 
-it("refuses the 65th attached stream with the cap while detached rows are unlimited", async () => {
-  const keys = await Promise.all(
-    Array.from({ length: MAX_ATTACHED + 10 }, () => agents.start(request)),
-  );
+it("refuses the 65th attached stream with the cap while detached rows are unlimited", () => {
+  const keys = Array.from({ length: MAX_ATTACHED + 10 }, () => agents.openPlain(request));
+  for (const key of keys) agents.detach(key);
   for (const key of keys.slice(0, MAX_ATTACHED)) agents.attach(key);
   const next = keys[MAX_ATTACHED];
   if (!next) throw new Error("a key past the cap");
@@ -171,23 +161,11 @@ it("sends nothing more to a listener that stopped", async () => {
   const stop = await agents.list(() => {
     events += 1;
   });
-  await agents.start(request);
+  agents.openPlain(request);
   stop();
-  await agents.start(request);
+  agents.openPlain(request);
   expect(events).toBe(2);
   expect(rows.size).toBe(2);
-});
-
-it("resumes only a session with a conversation, in a new row", async () => {
-  const key = await agents.start(request);
-  await expect(agents.resume(key)).rejects.toMatchObject({ code: "not_allowed" });
-  agents.report(key, { conversation: "c0ffee" });
-  const resumed = await agents.resume(key);
-  expect(rows.size).toBe(2);
-  expect([...rows.values()].find((row) => row.key.runtimeId === resumed.runtimeId)).toMatchObject({
-    conversation: "c0ffee",
-    projectId: "shop",
-  });
 });
 
 // The same row decisions as agent_gate/tests.rs.
@@ -212,7 +190,7 @@ const sendCases: [string, Partial<AgentRowView>, string | null][] = [
 ];
 
 it.each(sendCases)("matches the user-send gate for %s", async (_name, patch, reason) => {
-  const key = await agents.start(request);
+  const key = agents.openPlain(request);
   agents.bindSession(1, key);
   agents.report(key, patch);
   expect(agents.gateUserSend(1)).toEqual(
@@ -229,7 +207,7 @@ it("refuses an explicit send without a known agent row", async () => {
     confirmation: null,
     busy: false,
   });
-  const key = await agents.start(request);
+  const key = agents.openPlain(request);
   agents.bindSession(1, key);
   agents.remove(key);
   expect(agents.gateUserSend(1)).toEqual({
@@ -243,7 +221,7 @@ it("refuses an explicit send without a known agent row", async () => {
 // These transitions mirror a_result_stays_unseen_until_the_device_saw_its_serial
 // and a_finished_turn_is_unseen_until_this_device_shows_it.
 it("marks a new result unseen on both devices and clears each for its observed serial", async () => {
-  const key = await agents.start(request);
+  const key = agents.openPlain(request);
   const result = () => rows.get(agentKeyId(key));
   agents.report(key, { activity: "working", source: "hook" });
   agents.report(key, { activity: "idle", result: "completed" });
@@ -271,7 +249,7 @@ it("marks a new result unseen on both devices and clears each for its observed s
 it.each(["cancelled", "interrupted", "unconfirmed", null] as const)(
   "clears both unseen markers when the current result is %s",
   async (result) => {
-    const key = await agents.start(request);
+    const key = agents.openPlain(request);
     agents.report(key, { activity: "idle", result: "completed" });
     agents.report(key, { result });
     expect([...rows.values()][0]).toMatchObject({
@@ -287,16 +265,15 @@ it.each(["opencode", "custom"])("rejects a grant for %s", async (cli) => {
   await expect(agents.setHostMode(0, true, [cli])).rejects.toMatchObject({ code: "not_allowed" });
 });
 
-it("keeps grants local and new processes independent of history", async () => {
+it("keeps grants local and new processes independent of earlier ones", async () => {
   await agents.setHostMode(0, true, ["claude-code"]);
-  const original = await agents.start({ ...request, hostId: null });
-  const remote = await agents.start(request);
-  agents.report(original, { conversation: "original-conversation" });
+  const original = agents.openPlain({ ...request, hostId: null });
+  const remote = agents.openPlain(request);
   await agents.setHostMode(1, false, []);
-  const resumed = await agents.resume(original);
+  const next = agents.openPlain({ ...request, hostId: null });
   expect(rows.get(agentKeyId(original))?.launchMode).toBe("yolo");
   expect(rows.get(agentKeyId(remote))?.launchMode).toBe("normal");
-  expect(rows.get(agentKeyId(resumed))?.launchMode).toBe("normal");
+  expect(rows.get(agentKeyId(next))?.launchMode).toBe("normal");
   await expect(agents.setHostMode(1, true, ["claude-code"])).rejects.toMatchObject({
     code: "not_allowed",
   });

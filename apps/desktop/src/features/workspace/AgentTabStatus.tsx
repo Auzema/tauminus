@@ -80,7 +80,6 @@ export function TabAgentIcon({
         return terminal ? [terminal.subscribeSpec(listener), terminal.subscribe(listener)] : [];
       });
       stops.push(shell.agentSessions?.subscribe(listener) ?? (() => {}));
-      stops.push(shell.runtimeTabs.subscribe(listener));
       return () => {
         for (const stop of stops) stop();
       };

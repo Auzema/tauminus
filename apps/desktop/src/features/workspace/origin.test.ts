@@ -9,13 +9,6 @@ import { lifecycleOf, originOf, tabLifecycleOf, tabOriginOf } from "./origin.ts"
 
 const DIRECT = { kind: "direct" } as const;
 const local: SessionSpec = { kind: "local", project: "home" };
-const tmux: SessionSpec = {
-  kind: "runtime",
-  hostId: "h",
-  label: "jobs",
-  key: { instance: "tmux:1:2", runtimeId: "$0" },
-  witness: 3,
-};
 const serial: SessionSpec = {
   kind: "serial",
   port: {
@@ -37,7 +30,6 @@ const onHost = (hostId: string, label: string): SessionSpec => ({
 
 describe("originOf", () => {
   it("names where a session runs when the project does not say it", () => {
-    expect(originOf(tmux, null)).toEqual({ kind: "tmux", label: "tmux session on jobs" });
     expect(originOf(serial, null)).toEqual({ kind: "serial", label: "Serial port /dev/ttyUSB0" });
     expect(originOf({ kind: "telnet", hostId: "h", label: "router" }, null)).toEqual({
       kind: "remote",
@@ -66,7 +58,7 @@ describe("originOf", () => {
 
 describe("tabOriginOf", () => {
   it("takes the first pane that has an origin", () => {
-    expect(tabOriginOf([local, serial, tmux], null)?.kind).toBe("serial");
+    expect(tabOriginOf([local, serial], null)?.kind).toBe("serial");
     expect(tabOriginOf([local, local], null)).toBeUndefined();
   });
 
@@ -100,9 +92,7 @@ describe("lifecycleOf", () => {
     expect(lifecycleOf(plainAgent("h"))).toBe("connection");
   });
 
-  it("says a runtime session keeps running and gives a placeholder none", () => {
-    expect(lifecycleOf(tmux)).toBe("persistent");
-    expect(lifecycleOf({ kind: "runtime-new", hostId: "h", label: "jobs" })).toBe("persistent");
+  it("gives a placeholder none", () => {
     expect(
       lifecycleOf({
         kind: "unavailable",
@@ -113,46 +103,7 @@ describe("lifecycleOf", () => {
     ).toBeUndefined();
   });
 
-  it("shows no runtime mark on a plain terminal, whatever its lifecycle", () => {
-    for (const spec of [local, onHost("h", "web"), serial]) {
-      expect(originOf(spec, "h")?.kind).not.toBe("tmux");
-    }
+  it("gives a tab the lifecycle of its panes", () => {
     expect(tabLifecycleOf([onHost("h", "web")])).toBe("connection");
-  });
-});
-
-const herdr = (space: string | undefined): SessionSpec => ({
-  kind: "runtime",
-  hostId: "h",
-  label: "gpu",
-  key: { instance: "herdr:core", runtimeId: "t3" },
-  witness: 3,
-  session: "train",
-  ...(space === undefined ? {} : { space }),
-});
-
-describe("a Herdr tab's origin", () => {
-  it("names the session, its space and the host", () => {
-    expect(originOf(herdr("s1"), null)).toEqual({
-      kind: "herdr",
-      label: "Herdr session train in space s1 on gpu",
-    });
-    expect(originOf(herdr(undefined), "h")).toEqual({
-      kind: "herdr",
-      label: "Herdr session train, in no space, on gpu",
-    });
-    expect(lifecycleOf(herdr("s1"))).toBe("persistent");
-    // Restored with its key only: whether it has a space is not known.
-    const keyOnly: SessionSpec = {
-      kind: "runtime",
-      hostId: "h",
-      label: "gpu",
-      key: { instance: "herdr:core", runtimeId: "t3" },
-      witness: 3,
-    };
-    expect(originOf(keyOnly, null)).toEqual({
-      kind: "herdr",
-      label: "Herdr session t3, space not known, on gpu",
-    });
   });
 });

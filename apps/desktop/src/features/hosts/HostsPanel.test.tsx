@@ -19,7 +19,6 @@ import type { TextClipboard } from "@/ipc/clipboard.ts";
 import { Workbench } from "@/app/workbench.ts";
 import { Root } from "@/app/Root.tsx";
 import { FakeGitClient } from "@/ipc/fake-git.ts";
-import { FakeLifecycle } from "@/ipc/fake-lifecycle.ts";
 import { notifyGitRefresh } from "@/ipc/git-refresh.ts";
 import { PhoneTerminalHeader } from "@/features/mobile/PhoneTerminal.tsx";
 import { PhoneFrame } from "@/app/PhoneFrame.tsx";
@@ -38,7 +37,6 @@ import { fakeWorkspace } from "@/ipc/fake-workspace.ts";
 import type {
   ConnectionView,
   HostLinkClient,
-  HostRuntimeView,
   HostView,
   HostsClient,
   HostsView,
@@ -47,8 +45,6 @@ import type {
   ProjectsClient,
   SessionClient,
   SessionEvents,
-  SessionInventoryClient,
-  SessionInventoryView,
   SyncClient,
   SyncStatusView,
 } from "@/ipc/index.ts";
@@ -80,12 +76,11 @@ function deferred<T = Awaited<ReturnType<ProjectsClient["taskWorktrees"]>>>() {
 }
 
 async function startConcurrentCreation() {
-  const lifecycle = new FakeLifecycle();
   const gate = deferred<void>();
   const cli = deferred();
   const list = vi.fn<ProjectsClient["taskWorktrees"]>();
   const create = vi.fn<ProjectsClient["createWorktree"]>();
-  const { app, projects } = await setup({ lifecycle, taskWorktrees: list, createWorktree: create });
+  const { app, projects } = await setup({ taskWorktrees: list, createWorktree: create });
   list.mockImplementation((id) => projects.taskWorktrees(id));
   const { added } = await app.projects.add({ path: "/home/me/notes", name: "Notes" });
   create.mockImplementation(async (...args) => {
@@ -101,8 +96,8 @@ async function startConcurrentCreation() {
   await expect.poll(() => create.mock.calls.length).toBe(1);
   const task = await projects.createWorktree(added.id, added.path, "cli");
   list.mockClear().mockReturnValueOnce(cli.promise);
-  lifecycle.worktreeCreated(added.id);
-  return { app, added, projects, panel, lifecycle, cli, task, gate, dialog, list };
+  app.projects.taskWorktreesChanged(added.id);
+  return { app, added, projects, panel, cli, task, gate, dialog, list };
 }
 
 async function closeDuringCliRefresh() {
@@ -117,12 +112,10 @@ async function closeDuringCliRefresh() {
 }
 
 async function startWorktreeRemoval() {
-  const lifecycle = new FakeLifecycle();
   const gate = deferred<void>();
   const list = vi.fn<ProjectsClient["taskWorktrees"]>();
   const remove = vi.fn<ProjectsClient["removeWorktree"]>();
   const { app, projects } = await setup({
-    lifecycle,
     taskWorktrees: list,
     removeWorktree: remove,
   });
@@ -142,17 +135,17 @@ async function startWorktreeRemoval() {
   await confirmation.getByRole("button", { name: "Remove worktree", exact: true }).click();
   await expect.poll(() => remove.mock.calls.length).toBe(1);
   list.mockClear();
-  return { app, panel, lifecycle, gate, list, projects, added, dialog, confirmation };
+  return { app, panel, gate, list, projects, added, dialog, confirmation };
 }
 
 async function closeDuringRemovalFallback() {
   const pending = await startWorktreeRemoval();
-  const { lifecycle, gate, list, projects, added, dialog } = pending;
+  const { app, gate, list, projects, added, dialog } = pending;
   const cli = deferred();
   const task = await projects.createWorktree(added.id, added.path, "cli");
   const snapshot = structuredClone(await projects.taskWorktrees(added.id));
   list.mockReturnValueOnce(cli.promise).mockRejectedValueOnce(new Error("Refresh failed"));
-  lifecycle.worktreeCreated(added.id);
+  app.projects.taskWorktreesChanged(added.id);
   gate.resolve();
   await expect
     .element(dialog.getByRole("alert"))
@@ -166,19 +159,17 @@ async function closeDuringRemovalFallback() {
 }
 
 async function openPendingSshReview() {
-  const lifecycle = new FakeLifecycle();
   const review = deferred<[string, string[][]]>();
   const list = vi
     .fn<ProjectsClient["taskWorktrees"]>()
     .mockResolvedValue([{ branch: "task/cli", path: "/srv/api-task-cli" }]);
   const { app, api } = await setup({
-    lifecycle,
     worktreeSetup: () => review.promise,
     taskWorktrees: list,
   });
   await render(<TaskWorktreesDialog shell={app} project={api} onClose={() => {}} />);
   await page.getByRole("textbox", { name: "Task name" }).fill("remote");
-  lifecycle.worktreeCreated(api.id);
+  app.projects.taskWorktreesChanged(api.id);
   await expect.element(page.getByText("task/cli", { exact: true })).toBeVisible();
   const create = page.getByRole("button", { name: "Create worktree" });
   await expect.element(create).toBeDisabled();
@@ -221,7 +212,6 @@ interface Setup {
 }
 
 interface Options {
-  lifecycle?: FakeLifecycle;
   cloudMachines?: CloudMachinesClient;
   layout?: FakeLayout;
   tabs?: boolean;
@@ -249,8 +239,6 @@ interface Options {
   repo?: Omit<FakeRepo, "host" | "root" | "branch">;
   /** What the forge sends for an owner, as the fake's `avatars`. */
   avatars?: Readonly<Record<string, string | null>>;
-  /** The session inventory and the links that decide when it scans. */
-  inventory?: SessionInventoryClient;
   links?: HostLinkClient;
   /** web's address, `web.test` by default. */
   address?: string;
@@ -291,7 +279,6 @@ async function setup(options: Options = {}): Promise<Setup> {
   const layout = options.layout ?? fakeLayout();
   const sessions = fakeSessionsOver(projects);
   const app = new Workbench({
-    ...(options.lifecycle && { lifecycle: options.lifecycle }),
     sessions: options.sessions ? options.sessions(sessions) : sessions,
     projects: {
       ...projects,
@@ -313,7 +300,6 @@ async function setup(options: Options = {}): Promise<Setup> {
     cloudMachines: options.cloudMachines,
     layout,
     vault: fakeVault(),
-    ...(options.inventory && { inventory: options.inventory }),
     ...(options.links && { hostLinks: options.links }),
     ...(options.sync && { sync: options.sync }),
     userAgent: "test",
@@ -349,8 +335,6 @@ async function frames(count: number): Promise<void> {
   }
 }
 
-const isWaiting = (name: string | null) =>
-  name?.startsWith("Unassigned") === true || name?.startsWith("tmux session ") === true;
 const item = (name: string) => page.getByRole("treeitem", { name, exact: true });
 
 /** Chooses Copy address in web's row menu. */
@@ -376,20 +360,9 @@ const names = () =>
     .elements()
     .map((el) => el.getAttribute("aria-label"));
 
-/** A link status with `connection` and the runtime the check gave. */
-function linkStatus(
-  connection: ConnectionView,
-  runtime: HostRuntimeView = { kind: "unchecked" },
-): LinkView {
-  return {
-    kind: "status",
-    connection,
-    runtime,
-    freshness: { kind: "live", atMs: 1 },
-    runtimes: [],
-    survivesLogout: "unknown",
-    survivesReboot: "unknown",
-  };
+/** A link status with `connection`, unconfirmed for the reason given. */
+function linkStatus(connection: ConnectionView, unconfirmed: string | null = null): LinkView {
+  return { kind: "status", connection, freshness: { kind: "live", atMs: 1 }, unconfirmed };
 }
 
 /** Links the test drives. */
@@ -413,54 +386,6 @@ class DrivenLinks implements HostLinkClient {
   cancel = () => Promise.resolve();
   disable = () => Promise.resolve();
 }
-
-/** What a scan answers: these sessions, and a failure when given. */
-function inventoryAnswer(sessionNames: string[], failure?: string): SessionInventoryView {
-  return {
-    scanning: false,
-    scannedMs: sessionNames.length > 0 ? 1 : null,
-    runtimes: [{ kind: "tmux", state: "running", version: "3.4", reason: null }],
-    sessions: sessionNames.map((name, i) => ({
-      runtime: "tmux",
-      instance: "tmux:1:2",
-      id: `$${i}`,
-      witness: 1_700_000_000 + i,
-      name,
-      attached: 0,
-      space: null,
-      metadataUnavailable: false,
-      windows: [],
-      paneDirectories: [],
-      placement: { kind: "unassigned", reason: "Window 0 has no working directory" },
-    })),
-    skipped: 0,
-    unassigned: sessionNames.length,
-    new: sessionNames.length,
-    spaces: [],
-    failure: failure === undefined ? null : { message: failure, atMs: 2 },
-  };
-}
-
-/** A host whose scans end when the test says. */
-class HeldInventory implements SessionInventoryClient {
-  readonly calls: string[] = [];
-  #open: ((answer: SessionInventoryView) => void) | undefined;
-  get(): Promise<SessionInventoryView> {
-    return Promise.resolve(inventoryAnswer([]));
-  }
-  scan(host: string): Promise<SessionInventoryView> {
-    this.calls.push(host);
-    return new Promise((resolve) => {
-      this.#open = resolve;
-    });
-  }
-  end(view: SessionInventoryView): void {
-    this.#open?.(view);
-  }
-}
-
-const rescan = () => page.getByRole("menuitem", { name: "Rescan sessions" });
-const scanning = () => page.getByRole("treeitem", { name: "Scanning sessions" });
 
 const deleteItem = () => page.getByRole("menuitem", { name: "Delete host…" });
 
@@ -746,7 +671,7 @@ describe("phone terminal with a saved host", () => {
     }
   });
 
-  it("keeps phone input locked after reconnect until the focused pane receives its fresh screen", async () => {
+  it("keeps phone input locked after a drop until the focused pane has a new session", async () => {
     const links = new DrivenLinks();
     const streams: SessionEvents[] = [];
     const writes: string[][] = [];
@@ -756,7 +681,7 @@ describe("phone terminal with a saved host", () => {
       sessions: (client) => ({
         ...client,
         async open(spec, size, events) {
-          if (spec.kind !== "runtime") return client.open(spec, size, events);
+          if (spec.kind !== "telnet") return client.open(spec, size, events);
           streams.push(events);
           const received: string[] = [];
           writes.push(received);
@@ -776,11 +701,9 @@ describe("phone terminal with a saved host", () => {
     app.workspace.newTab(
       { host: web.id, project: api.id, kind: "terminal" },
       {
-        kind: "runtime",
+        kind: "telnet",
         hostId: web.id,
         label: web.label,
-        key: { instance: "tmux:1:2", runtimeId: "$0" },
-        witness: 3,
       },
     );
     const pane = app.workspace.terminal(app.workspace.activeTab!.focused)!;
@@ -798,19 +721,18 @@ describe("phone terminal with a saved host", () => {
         .toBeDisabled();
 
       links.emit(linkStatus({ kind: "connected" }));
-      await expect.poll(() => pane.sessionId).toBe(2);
+      // The host is back, and the pane's session is not.
       const waiting = view.getByRole("textbox", {
-        name: "Input locked: waiting for a fresh screen from web",
+        name: "Input locked: the session on web is not ready",
       });
       await expect.element(waiting).toBeDisabled();
-      streams[1]!.onOutput(new TextEncoder().encode("Restored session"));
-      pane.terminal.input("before redraw", true);
-      expect(writes).toEqual([["before"], []]);
-      await expect.element(waiting).toBeDisabled();
-      streams[1]!.onOutput(new Uint8Array(0));
+      pane.terminal.input("while lost", true);
+      expect(writes).toEqual([["before"]]);
+      pane.retry();
+      await expect.poll(() => pane.sessionId).toBe(2);
       await expect.element(waiting).not.toBeInTheDocument();
-      pane.terminal.input("after redraw", true);
-      await expect.poll(() => writes[1]?.join("")).toBe("after redraw");
+      pane.terminal.input("after retry", true);
+      await expect.poll(() => writes[1]?.join("")).toBe("after retry");
       expect(writes[0]).toEqual(["before"]);
     } finally {
       await page.viewport(1200, 760);
@@ -1570,18 +1492,17 @@ describe("HostsPanel", () => {
   });
 
   it("keeps a CLI-created checkout visible when an older project list arrives last (#851)", async () => {
-    const lifecycle = new FakeLifecycle();
     const old = deferred();
     const list = vi
       .fn<ProjectsClient["taskWorktrees"]>()
       .mockReturnValueOnce(old.promise)
       .mockResolvedValue([{ branch: "task/from-cli", path: "/home/me/notes-task-from-cli" }]);
-    const { app } = await setup({ lifecycle, taskWorktrees: list });
+    const { app } = await setup({ taskWorktrees: list });
     const { added } = await app.projects.add({ path: "/home/me/notes", name: "Notes" });
     await show(app);
     await page.getByRole("button", { name: "Show tabs in Notes" }).click();
     await expect.poll(() => list.mock.calls).toEqual([[added.id]]);
-    lifecycle.worktreeCreated(added.id);
+    app.projects.taskWorktreesChanged(added.id);
     await expect.element(item("task/from-cli")).toBeVisible();
     old.resolve([]);
     await frames(2);
@@ -1590,23 +1511,22 @@ describe("HostsPanel", () => {
   });
 
   it("ignores collapsed projects and keeps the newest CLI refresh after another registration (#851)", async () => {
-    const lifecycle = new FakeLifecycle();
     const first = deferred();
     const list = vi
       .fn<ProjectsClient["taskWorktrees"]>()
       .mockResolvedValueOnce([])
       .mockReturnValueOnce(first.promise)
       .mockResolvedValue([{ branch: "task/latest", path: "/home/me/notes-task-latest" }]);
-    const { app } = await setup({ lifecycle, taskWorktrees: list });
+    const { app } = await setup({ taskWorktrees: list });
     const { added } = await app.projects.add({ path: "/home/me/notes", name: "Notes" });
     await show(app);
-    lifecycle.worktreeCreated(added.id);
-    lifecycle.worktreeCreated("removed");
+    app.projects.taskWorktreesChanged(added.id);
+    app.projects.taskWorktreesChanged("removed");
     expect(list).not.toHaveBeenCalled();
     await page.getByRole("button", { name: "Show tabs in Notes" }).click();
     await expect.poll(() => list.mock.calls).toEqual([[added.id]]);
-    lifecycle.worktreeCreated(added.id);
-    lifecycle.worktreeCreated(added.id);
+    app.projects.taskWorktreesChanged(added.id);
+    app.projects.taskWorktreesChanged(added.id);
     await expect.element(item("task/latest")).toBeVisible();
     first.resolve([]);
     await frames(2);
@@ -1615,21 +1535,20 @@ describe("HostsPanel", () => {
   });
 
   it("defers reads for an expanded project under a collapsed host until it reopens (#851)", async () => {
-    const lifecycle = new FakeLifecycle();
     const list = vi
       .fn<ProjectsClient["taskWorktrees"]>()
       .mockResolvedValue([{ branch: "task/cli", path: "/srv/api-task-cli" }]);
-    const { app, api } = await setup({ lifecycle, taskWorktrees: list });
+    const { app, api } = await setup({ taskWorktrees: list });
     app.tree.setOpen(hostKey(api.host), false);
     app.tree.setOpen(projectKey(api.id), true);
     await show(app);
-    lifecycle.worktreeCreated(api.id);
+    app.projects.taskWorktreesChanged(api.id);
     expect(list).not.toHaveBeenCalled();
     app.tree.setOpen(hostKey(api.host), true);
     await expect.element(item("task/cli")).toBeVisible();
     expect(list.mock.calls).toEqual([[api.id]]);
     app.tree.setOpen(hostKey(api.host), false);
-    lifecycle.worktreeCreated(api.id);
+    app.projects.taskWorktreesChanged(api.id);
     await frames(2);
     expect(list).toHaveBeenCalledTimes(1);
     app.tree.setOpen(hostKey(api.host), true);
@@ -1637,14 +1556,13 @@ describe("HostsPanel", () => {
   });
 
   it("shares the CLI refresh with a pending dialog without restoring the old checkout list (#851)", async () => {
-    const lifecycle = new FakeLifecycle();
     const old = deferred();
     const list = vi
       .fn<ProjectsClient["taskWorktrees"]>()
       .mockResolvedValueOnce([])
       .mockReturnValueOnce(old.promise)
       .mockResolvedValue([{ branch: "task/latest", path: "/home/me/notes-task-latest" }]);
-    const { app } = await setup({ lifecycle, taskWorktrees: list });
+    const { app } = await setup({ taskWorktrees: list });
     const { added } = await app.projects.add({ path: "/home/me/notes", name: "Notes" });
     await show(app);
     await page.getByRole("button", { name: "Show tabs in Notes" }).click();
@@ -1652,7 +1570,7 @@ describe("HostsPanel", () => {
     await page.getByRole("button", { name: "More actions for Notes" }).click();
     await page.getByRole("menuitem", { name: "Task worktrees..." }).click();
     await expect.poll(() => list.mock.calls).toHaveLength(2);
-    lifecycle.worktreeCreated(added.id);
+    app.projects.taskWorktreesChanged(added.id);
     const dialog = page.getByRole("dialog", { name: "Task worktrees for Notes" });
     await expect.element(dialog.getByText("task/latest", { exact: true })).toBeVisible();
     old.resolve([]);
@@ -1666,7 +1584,7 @@ describe("HostsPanel", () => {
   it.each(["resolves", "rejects"])(
     "keeps a CLI registration when the older post-removal read %s (#851)",
     async (outcome) => {
-      const { app, gate, lifecycle, list, projects, added, dialog } = await startWorktreeRemoval();
+      const { app, gate, list, projects, added, dialog } = await startWorktreeRemoval();
       const old = deferred();
       list.mockReturnValueOnce(old.promise);
       gate.resolve();
@@ -1674,7 +1592,7 @@ describe("HostsPanel", () => {
       const task = await projects.createWorktree(added.id, added.path, "cli");
       const published = deferred();
       const unsubscribe = app.projects.onTaskWorktrees((_, rows) => published.resolve([...rows]));
-      lifecycle.worktreeCreated(added.id);
+      app.projects.taskWorktreesChanged(added.id);
       await expect(published.promise).resolves.toEqual([task]);
       unsubscribe();
       if (outcome === "rejects") old.reject(new Error("Obsolete list failure"));
@@ -1691,14 +1609,14 @@ describe("HostsPanel", () => {
   it.each(["before", "after"])(
     "keeps CLI rows arriving %s a failed refresh when removal is refused and creation follows (#851)",
     async (order) => {
-      const { gate, list, lifecycle, projects, added, dialog, confirmation } =
+      const { app, gate, list, projects, added, dialog, confirmation } =
         await startWorktreeRemoval();
       const cli = deferred();
       const refresh = deferred();
       const task = await projects.createWorktree(added.id, added.path, "cli");
       const snapshot = await projects.taskWorktrees(added.id);
       list.mockReturnValueOnce(cli.promise).mockReturnValueOnce(refresh.promise);
-      lifecycle.worktreeCreated(added.id);
+      app.projects.taskWorktreesChanged(added.id);
       gate.reject(new Error("Commit your changes first."));
       await expect.poll(() => list.mock.calls.length).toBe(2);
       if (order === "before") cli.resolve(snapshot);
@@ -1731,14 +1649,14 @@ describe("HostsPanel", () => {
   ])(
     "keeps a confirmed removal when its refresh $outcome $order a later CLI failure (#851)",
     async ({ outcome, order }) => {
-      const { gate, list, lifecycle, projects, added, dialog } = await startWorktreeRemoval();
+      const { app, gate, list, projects, added, dialog } = await startWorktreeRemoval();
       const refresh = deferred();
       const cli = deferred();
       list.mockReturnValueOnce(refresh.promise).mockReturnValueOnce(cli.promise);
       gate.resolve();
       await expect.poll(() => list.mock.calls.length).toBe(1);
       const other = await projects.createWorktree(added.id, added.path, "other");
-      lifecycle.worktreeCreated(added.id);
+      app.projects.taskWorktreesChanged(added.id);
       const finishRefresh = () => {
         if (outcome === "resolves") refresh.resolve([other]);
         else refresh.reject(new Error("Removal refresh failed"));
@@ -1769,13 +1687,13 @@ describe("HostsPanel", () => {
   ])(
     "keeps CLI rows arriving $order removal refresh failure with identity $identity (#851)",
     async ({ order, identity, retained }) => {
-      const { lifecycle, gate, list, projects, added, dialog } = await startWorktreeRemoval();
+      const { app, gate, list, projects, added, dialog } = await startWorktreeRemoval();
       const cli = deferred();
       const task = await projects.createWorktree(added.id, added.path, "cli");
       const snapshot = structuredClone(await projects.taskWorktrees(added.id));
       if (identity !== "same") snapshot[0]!.identity = identity;
       list.mockReturnValueOnce(cli.promise).mockRejectedValueOnce(new Error("Refresh failed"));
-      lifecycle.worktreeCreated(added.id);
+      app.projects.taskWorktreesChanged(added.id);
       if (order === "before") cli.resolve(snapshot);
       await frames(2);
       gate.resolve();
@@ -1805,10 +1723,10 @@ describe("HostsPanel", () => {
   });
 
   it("ignores a closed dialog's removal fallback after a newer registration (#851)", async () => {
-    const { lifecycle, projects, added, task, finish } = await closeDuringRemovalFallback();
+    const { app, projects, added, task, finish } = await closeDuringRemovalFallback();
     await projects.removeWorktree(added.id, added.path, task.branch, task.path);
     const latest = await projects.createWorktree(added.id, added.path, "latest");
-    lifecycle.worktreeCreated(added.id);
+    app.projects.taskWorktreesChanged(added.id);
     await expect.element(item(latest.branch)).toBeVisible();
     finish();
     await frames(2);
@@ -1877,13 +1795,12 @@ describe("HostsPanel", () => {
   });
 
   it("ignores the creation fallback after a newer registration (#851)", async () => {
-    const { app, added, projects, lifecycle, cli, replacement, task } =
-      await closeDuringCliRefresh();
+    const { app, added, projects, cli, replacement, task } = await closeDuringCliRefresh();
     replacement.reject(new Error("Replacement failed"));
     await frames(2);
     await projects.removeWorktree(added.id, added.path, task.branch, task.path);
     await projects.createWorktree(added.id, added.path, "latest");
-    lifecycle.worktreeCreated(added.id);
+    app.projects.taskWorktreesChanged(added.id);
     await expect.element(item("task/latest")).toBeVisible();
     cli.resolve([task]);
     await frames(2);
@@ -1920,9 +1837,8 @@ describe("HostsPanel", () => {
   );
 
   it("invalidates a closed rail dialog's cached list without reading until expansion (#851)", async () => {
-    const lifecycle = new FakeLifecycle();
     const list = vi.fn<ProjectsClient["taskWorktrees"]>();
-    const { app, projects } = await setup({ lifecycle, taskWorktrees: list });
+    const { app, projects } = await setup({ taskWorktrees: list });
     const { added } = await app.projects.add({ path: "/home/me/notes", name: "Notes" });
     list.mockImplementation((id) => projects.taskWorktrees(id));
     await projects.createWorktree(added.id, added.path, "prior");
@@ -1935,7 +1851,7 @@ describe("HostsPanel", () => {
     await dialog.unmount();
     expect(app.tree.isOpen(projectKey(added.id))).toBe(false);
     const task = await projects.createWorktree(added.id, added.path, "cli");
-    lifecycle.worktreeCreated(added.id);
+    app.projects.taskWorktreesChanged(added.id);
     expect(list).toHaveBeenCalledTimes(1);
     await page.getByRole("button", { name: "Show tabs in Notes" }).click();
     await expect.element(item(task.branch)).toBeVisible();
@@ -2995,11 +2911,11 @@ describe("HostsPanel", () => {
     await page.getByRole("menuitem", { name: "Connection details…" }).click();
     const dialog = page.getByRole("dialog", { name: "Reconnect: web" });
     await expect.element(dialog.getByText(/^Reconnecting, attempt 3, next try /)).toBeVisible();
-    await expect.element(dialog.getByText("Runtime not checked yet")).toBeVisible();
-    links.emit(linkStatus({ kind: "connected" }, { kind: "running", version: null }));
+    await expect.element(dialog.getByText("The SSH link stopped answering")).toBeVisible();
+    links.emit(linkStatus({ kind: "connected" }));
     const live = page.getByRole("dialog", { name: "Connection: web" });
     await expect.element(live).toBeVisible();
-    await expect.element(live.getByText("Live")).toBeVisible();
+    await expect.element(live.getByText(/^Live, read at /)).toBeVisible();
   });
 
   it.each(["Connection details…", "Review and connect"])(
@@ -3040,34 +2956,6 @@ describe("HostsPanel", () => {
     },
   );
 
-  it("opens Updates and dependencies for the host from a runtime that needs an update", async () => {
-    const links = new DrivenLinks();
-    const { app } = await setup({ links, settings: true });
-    await show(app);
-    // The shape the native link gives a Herdr core outside the supported
-    // range: Connected, the issue on the runtime axis only.
-    links.emit(
-      linkStatus(
-        { kind: "connected" },
-        {
-          kind: "needsUpdate",
-          name: "herdr",
-          version: "0.1.20",
-          reason:
-            "Herdr 0.1.20 needs an update. Tauminus supports Herdr core protocol generation 1, version 0.1.22 or later",
-        },
-      ),
-    );
-    await page.getByRole("button", { name: "More actions for web" }).click();
-    await page.getByRole("menuitem", { name: "Connection details…" }).click();
-    const dialog = page.getByRole("dialog", { name: "Update the runtime: web" });
-    await dialog.getByRole("button", { name: "Open updates" }).click();
-    const web = app.hosts.getSnapshot().view.hosts.find((host) => host.label === "web");
-    expect(app.settings.controller.request).toEqual({ group: "updates", host: web?.id });
-    await expect.element(dialog).not.toBeInTheDocument();
-    expect(links.reconnected).toEqual([]);
-  });
-
   it("edits the host from the platform requirements of an unsupported platform", async () => {
     const links = new DrivenLinks();
     const { app } = await setup({ links });
@@ -3091,6 +2979,22 @@ describe("HostsPanel", () => {
     expect(app.getState().hostTools).toEqual({ host: web?.id, edit: true });
     await expect.element(dialog).not.toBeInTheDocument();
     expect(links.reconnected).toEqual([]);
+  });
+
+  it("explains on a connected host's row why its sign-in is not confirmed", async () => {
+    const links = new DrivenLinks();
+    const { app } = await setup({ links });
+    await show(app);
+    links.emit(linkStatus({ kind: "connected" }));
+    await expect.poll(() => webStatus()?.textContent).toBe("Connected");
+    links.emit(linkStatus({ kind: "connected" }, "the check timed out"));
+    // The connection stays Connected beside the warning.
+    await expect
+      .poll(() => webStatus()?.textContent)
+      .toBe("Sign-in: Could not be confirmed: the check timed outConnected");
+    const dot = webStatus()?.querySelector(".bg-warn");
+    expect(dot).not.toBeNull();
+    expect(dot?.getBoundingClientRect()).toMatchObject({ width: 6, height: 6 });
   });
 
   describe("deleting a host from its menu", () => {
@@ -3125,121 +3029,6 @@ describe("HostsPanel", () => {
       await expect.element(deleteItem()).toHaveAccessibleDescription("Deletion in progress");
       release();
       await deleting;
-    });
-  });
-
-  describe("session scans", () => {
-    it("shows Scanning sessions while a scan runs and disables Rescan with its reason", async () => {
-      const links = new DrivenLinks();
-      const held = new HeldInventory();
-      const { app } = await setup({ inventory: held, links });
-      await show(app);
-      // Not connected: nothing runs and Rescan says why.
-      await page.getByRole("button", { name: "More actions for web" }).click();
-      await expect.element(rescan()).toHaveAttribute("aria-disabled", "true");
-      await expect.element(rescan()).toHaveAccessibleDescription("Connect to this host first");
-      await userEvent.keyboard("{Escape}");
-      expect(held.calls).toEqual([]);
-
-      // Connecting starts one scan, and the tree says so under the host.
-      links.emit(linkStatus({ kind: "connected" }));
-      await expect.element(scanning()).toBeVisible();
-      expect(held.calls).toHaveLength(1);
-      await page.getByRole("button", { name: "More actions for web" }).click();
-      await expect.element(rescan()).toHaveAttribute("aria-disabled", "true");
-      await expect
-        .element(rescan())
-        .toHaveAccessibleDescription("A scan of this host is already running");
-      await userEvent.keyboard("{Escape}");
-
-      held.end(inventoryAnswer(["build", "logs"]));
-      await expect.element(scanning()).not.toBeInTheDocument();
-      await page.getByRole("button", { name: "More actions for web" }).click();
-      await expect.element(rescan()).not.toHaveAttribute("aria-disabled");
-    });
-
-    it("tells a connected host whose Herdr core needs an update from a plain connected one", async () => {
-      const links = new DrivenLinks();
-      const held = new HeldInventory();
-      const { app } = await setup({ inventory: held, links });
-      await show(app);
-      links.emit(linkStatus({ kind: "connected" }, { kind: "running", version: "0.1.22" }));
-      await expect.poll(() => webStatus()?.textContent).toBe("Connected");
-      const reason = "Herdr 0.1.20 needs an update. Tauminus supports version 0.1.22 or later";
-      links.emit(
-        linkStatus(
-          { kind: "connected" },
-          { kind: "needsUpdate", name: "herdr", version: "0.1.20", reason },
-        ),
-      );
-      // The connection stays Connected; the runtime axis says what to update.
-      await expect.poll(() => webStatus()?.textContent).toBe(`${reason}Connected`);
-      expect(webStatus()?.querySelector(".bg-warn")).not.toBeNull();
-      held.end(inventoryAnswer([]));
-    });
-
-    it("explains on a connected host's row that its tmux is too old to create a session", async () => {
-      const links = new DrivenLinks();
-      const held = new HeldInventory();
-      const { app } = await setup({ inventory: held, links });
-      await show(app);
-      const reason =
-        "tmux 3.1c needs an update: new tmux sessions need tmux 3.2 or later. Its running sessions still open.";
-      links.emit(
-        linkStatus(
-          { kind: "connected" },
-          { kind: "needsUpdate", name: "tmux", version: "3.1c", reason },
-        ),
-      );
-      // The connection stays Connected beside the runtime issue.
-      await expect.poll(() => webStatus()?.textContent).toBe(`${reason}Connected`);
-      const dot = webStatus()?.querySelector(".bg-warn");
-      expect(dot).not.toBeNull();
-      expect(dot?.getBoundingClientRect()).toMatchObject({ width: 6, height: 6 });
-      held.end(inventoryAnswer([]));
-    });
-
-    it("shows the cause of a failed scan with Retry and keeps the sessions it had", async () => {
-      const links = new DrivenLinks();
-      const held = new HeldInventory();
-      const { app, web } = await setup({ inventory: held, links });
-      await show(app);
-      links.emit(linkStatus({ kind: "connected" }));
-      held.end(inventoryAnswer(["build"]));
-      await expect.poll(() => app.inventory?.state(web.id).view?.sessions.length).toBe(1);
-
-      await page.getByRole("button", { name: "More actions for web" }).click();
-      await rescan().click();
-      held.end(inventoryAnswer(["build"], "The host did not answer within 15 s"));
-      const failed = page.getByRole("treeitem", {
-        name: "Session scan failed: The host did not answer within 15 s",
-      });
-      await expect.element(failed).toBeVisible();
-      // The sessions of the scan before are still held.
-      expect(app.inventory?.state(web.id).view?.sessions.map((s) => s.name)).toEqual(["build"]);
-
-      await failed.getByRole("button", { name: "Retry" }).click();
-      await expect.element(scanning()).toBeVisible();
-      held.end(inventoryAnswer(["build", "logs"]));
-      await expect.element(failed).not.toBeInTheDocument();
-      expect(app.inventory?.state(web.id).view?.sessions).toHaveLength(2);
-    });
-
-    it("finding sessions adds no project to the tree", async () => {
-      const links = new DrivenLinks();
-      const held = new HeldInventory();
-      const { app } = await setup({ inventory: held, links });
-      await show(app);
-      const before = names();
-      const projectsBefore = app.projects.getSnapshot().projects;
-      links.emit(linkStatus({ kind: "connected" }, { kind: "checkFailed", reason: "x" }));
-      held.end(inventoryAnswer(["build", "logs", "notes"]));
-      await expect.element(scanning()).not.toBeInTheDocument();
-      // The sessions wait in the host's Unassigned list, which is no project:
-      // apart from it and its rows the tree is as it was.
-      await expect.element(item("Unassigned, 3 sessions")).toBeInTheDocument();
-      expect(names().filter((name) => !isWaiting(name))).toEqual(before);
-      expect(app.projects.getSnapshot().projects).toEqual(projectsBefore);
     });
   });
 });

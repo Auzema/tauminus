@@ -22,7 +22,7 @@ import {
   waitingForInput,
 } from "./agents-list.ts";
 
-const BASE_KEY = { hostId: null, instance: "tmux:1:0" };
+const BASE_KEY = { hostId: null, instance: "plain:1" };
 
 function row(runtimeId: string, patch: Partial<AgentRowView> = {}): AgentRowView {
   return {
@@ -44,7 +44,6 @@ function row(runtimeId: string, patch: Partial<AgentRowView> = {}): AgentRowView
     cancelReport: 0,
     conversation: null,
     tracked: "test",
-    pane: null,
     startOrder: fakeStartOrder(0),
     ...patch,
   };

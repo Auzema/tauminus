@@ -11,8 +11,8 @@ describe("factText", () => {
   });
 
   it("keeps a version that already names the program", () => {
-    expect(factText({ name: "tmux", version: "tmux 3.4" })).toBe("tmux 3.4");
-    expect(factText({ name: "Tmux", version: "tmux 3.4" })).toBe("tmux 3.4");
+    expect(factText({ name: "zsh", version: "zsh 5.9" })).toBe("zsh 5.9");
+    expect(factText({ name: "Zsh", version: "zsh 5.9" })).toBe("zsh 5.9");
   });
 
   it("drops .exe from a Windows program's name", () => {
@@ -20,7 +20,7 @@ describe("factText", () => {
   });
 
   it("shows the name alone when no version is known", () => {
-    expect(factText({ name: "herdr-core", version: null })).toBe("herdr-core");
-    expect(factText({ name: "herdr-core", version: "" })).toBe("herdr-core");
+    expect(factText({ name: "nu", version: null })).toBe("nu");
+    expect(factText({ name: "nu", version: "" })).toBe("nu");
   });
 });

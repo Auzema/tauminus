@@ -410,7 +410,6 @@ it("delivers the confirmed visible pick once to the project agent and drops a la
       const session = await fakeSessions.open(spec, size, events);
       if (spec.kind === "plain-agent") {
         if (!session.agentKey) throw new Error("Missing project agent");
-        fakeAgents.trackHooks(session.agentKey.hostId);
         fakeAgents.report(session.agentKey, { activity: "idle", source: "hook" });
         const write = session.write.bind(session);
         vi.spyOn(session, "write").mockImplementation((data) => {

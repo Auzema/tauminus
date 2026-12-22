@@ -149,16 +149,14 @@ export function PhoneInput({
     row && answers ? terminal.questionAnswerStatus(row.key, answers.revision) : undefined,
   );
   const status = useSyncExternalStore(terminal.subscribe, terminal.getStatus);
-  const fresh = useSyncExternalStore(terminal.subscribe, () => !terminal.awaitingFreshScreen);
   const locked = useSyncExternalStore(terminal.subscribe, () => terminal.inputLocked);
-  const disabled = locked || !fresh || status.kind !== "running" || session === undefined;
+  const disabled = locked || status.kind !== "running" || session === undefined;
   const live = () =>
     !disabled &&
     shell.workspace.activeTab?.focused === tab.focused &&
     shell.workspace.terminal(tab.focused) === terminal &&
     terminal.sessionId === session &&
     terminal.getStatus().kind === "running" &&
-    !terminal.awaitingFreshScreen &&
     !terminal.inputLocked;
   const send = (data: string, paste = false) => {
     if (live()) terminal.inputToPane(data, paste);

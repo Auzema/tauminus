@@ -14,8 +14,8 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 use tauminus_app::workspaces::{LegacyReport, LoadedWorkspace, Workspaces, WorkspacesError};
 use tauminus_domain::workspace::{
-    Conversation, Direction, PaneLaunch, PaneTree, ProjectSelection, SavedTab, TabKind, Transport,
-    UnavailableReason, WorkspaceDoc, WorkspaceError,
+    Conversation, Direction, MAX_WITNESS, PaneLaunch, PaneTree, ProjectSelection, SavedTab,
+    TabKind, Transport, UnavailableReason, WorkspaceDoc, WorkspaceError,
 };
 use tauminus_domain::{HostId, HostRef, Parity, ProjectId, SerialFlow, StopBits};
 
@@ -26,6 +26,32 @@ use tokio::sync::Notify;
 use crate::ipc::{CommandError, ErrorCode};
 use crate::projects::invalid;
 use crate::serial::{FlowSpec, ParitySpec, SerialSpec};
+
+/// A witness from the view, a whole number of seconds below 2^53.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    reason = "checked finite, whole and within 0 to 2^53 - 1 first"
+)]
+fn witness_of(value: f64) -> Result<u64, CommandError> {
+    if value.is_finite() && value >= 0.0 && value.fract() == 0.0 && value <= MAX_WITNESS as f64 {
+        Ok(value as u64)
+    } else {
+        Err(CommandError::new(
+            ErrorCode::InvalidArgument,
+            "the session witness is not a whole number of seconds",
+        ))
+    }
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a witness the host gave is at most 2^53 - 1, exact in an f64"
+)]
+fn witness_f64(witness: u64) -> f64 {
+    witness.min(MAX_WITNESS) as f64
+}
 
 /// The workspaces, or why `state.db` could not be opened.
 pub(crate) enum WorkspacesState {
@@ -244,8 +270,6 @@ pub(crate) struct SavedTabSpec {
     #[serde(default)]
     pub(crate) folder: Option<String>,
     pub(crate) tree: PaneTreeSpec,
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub(crate) window_ratios: std::collections::BTreeMap<String, Vec<f64>>,
 }
 
 /// The tab selected in one project.
@@ -385,7 +409,7 @@ fn launch_of(spec: PaneLaunchSpec) -> Result<PaneLaunch, CommandError> {
             host: host_id,
             instance,
             runtime_id,
-            witness: crate::runtime_sessions::witness_of(witness)?,
+            witness: witness_of(witness)?,
             detached,
             conversation: conversation.map(Into::into),
         },
@@ -460,7 +484,6 @@ fn doc_of(spec: WorkspaceSpec) -> Result<WorkspaceDoc, CommandError> {
                 },
                 folder: tab.folder,
                 tree: tree_of(tab.tree)?,
-                window_ratios: tab.window_ratios,
             })
         })
         .collect::<Result<_, CommandError>>()?;
@@ -520,7 +543,7 @@ fn launch_spec(launch: PaneLaunch) -> PaneLaunchSpec {
             host_id: host,
             instance,
             runtime_id,
-            witness: crate::runtime_sessions::witness_f64(witness),
+            witness: witness_f64(witness),
             detached,
             conversation: conversation.map(Into::into),
         },
@@ -611,7 +634,6 @@ fn workspace_spec(doc: WorkspaceDoc) -> WorkspaceSpec {
                 },
                 folder: tab.folder,
                 tree: tree_spec(tab.tree),
-                window_ratios: tab.window_ratios,
             })
             .collect(),
         active_tab: doc.active_tab,

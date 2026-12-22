@@ -4,37 +4,32 @@
 use std::sync::Arc;
 
 use serde_json::json;
-use tauminus_app::host_install::{InstallRuns, RunPhase, RunRecord, StoredOutcome, StoredRun};
 use tauminus_app::preflight::InventoryStore;
-use tauminus_domain::host_install::{InstallRuntime, Interruption};
 use tauminus_domain::preflight::{
-    CheckStatus, Discovery, HostInventory, ProbeResult, SignIn, TmuxPackage,
+    CheckStatus, Discovery, HostInventory, LatestRelease, ProbeResult, SignIn,
 };
 use tauminus_domain::{HostId, HostRef};
-use tauminus_store::{install_runs::StateInstallRuns, preflight::StateInventory};
-use tauri::test::MockRuntime;
-use tauri::{App, Manager as _};
+use tauminus_store::preflight::StateInventory;
+use tauri::Manager as _;
 
 use super::{SecretFlowCanaries, app, call, save_password_identity};
-use crate::{preflight::PreflightState, runtime_install::InstallState, settings::StateDb};
+use crate::{preflight::PreflightState, settings::StateDb};
 
-const PREVIOUS_PATH: &str = "/home/ops/fixture-228-previous-host/bin/tmux";
-const STEP_TOKEN: &str = "55c0ffeefaceb00c2280aabbccddeeff";
-const ENDPOINT: &str = "ops@build.invalid:22";
+const PREVIOUS_PATH: &str = "/home/ops/fixture-228-previous-host/bin/claude";
 
 fn cached_inventory(binding: &str, path: &str, checked_ms: i64) -> HostInventory {
     HostInventory {
         host_binding: Some(binding.into()),
         probes: vec![ProbeResult {
-            group: "runtimes".into(),
+            group: "claude".into(),
             status: CheckStatus::Found,
             reason: None,
             checked_ms,
             observed_ms: Some(checked_ms),
             data: vec![Discovery {
-                name: "tmux".into(),
+                name: "claude".into(),
                 path: path.into(),
-                version: Some("3.4".into()),
+                version: Some("2.1.4".into()),
                 distro_id: None,
                 signed_in: SignIn::Unknown,
                 login: false,
@@ -46,45 +41,12 @@ fn cached_inventory(binding: &str, path: &str, checked_ms: i64) -> HostInventory
     }
 }
 
-async fn recover_interrupted_run(app: &App<MockRuntime>, host: HostRef, binding: String) {
-    let run = StoredRun {
-        record: RunRecord {
-            id: "fixture-228-run".into(),
-            host,
-            runtime: InstallRuntime::Tmux,
-            account: "ops".into(),
-            argv: vec!["tmux -V".into()],
-            digest: "d".repeat(64),
-            binding: Some(binding),
-            endpoint: ENDPOINT.into(),
-            programs: String::new(),
-            recovery: String::new(),
-            step_token: STEP_TOKEN.into(),
-            step_sent_ms: Some(42),
-            dispatched_ms: Some(42),
-            root: false,
-            started_ms: 42,
-            inherits_since_ms: None,
-        },
-        phase: RunPhase::AwaitingCheck,
-        outcome: Some(StoredOutcome::Interrupted),
-        ended_ms: Some(43),
-        why: Some(Interruption::AppClosed),
-    };
-    let db = app.state::<StateDb>();
-    let runs = StateInstallRuns::new(Arc::clone(db.store.as_ref().unwrap()));
-    runs.put(run.clone()).await.unwrap();
-    assert_eq!(runs.open().await.unwrap(), [run]);
-    let installs = app.state::<InstallState>();
-    installs.inner().0.as_ref().unwrap().recover().await;
-}
-
 #[test]
-fn saved_host_views_hide_stale_paths_and_install_tokens() {
+fn saved_host_views_hide_stale_paths() {
     const MASTER: &str = "fixture-228-saved-host-master";
     const PASSWORD: &str = "fixture-228-saved-host-password";
-    let canaries = SecretFlowCanaries(vec![MASTER, PASSWORD, PREVIOUS_PATH, STEP_TOKEN]);
-    if canaries.checked_child(saved_host_views_hide_stale_paths_and_install_tokens) {
+    let canaries = SecretFlowCanaries(vec![MASTER, PASSWORD, PREVIOUS_PATH]);
+    if canaries.checked_child(saved_host_views_hide_stale_paths) {
         return;
     }
     let (app, _dir) = app("saved-host-status");
@@ -123,65 +85,45 @@ fn saved_host_views_hide_stale_paths_and_install_tokens() {
         assert_eq!(cache.get(&host).await.unwrap(), old);
     });
 
-    let tmux = || {
+    let claude = || {
         let reply = call(&app, "host_dependencies_get", json!({"hostId": id})).unwrap();
         reply["rows"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|row| row["id"] == "tmux")
+            .find(|row| row["id"] == "claude")
             .unwrap()
             .clone()
     };
-    let status = || call(&app, "runtime_install_status", json!({"hostId": id})).unwrap();
     let inventory = || call(&app, "inventory_get", json!({"hostId": id})).unwrap();
     assert_eq!(inventory()["probes"], json!([]));
-    let uncached = tmux();
+    let uncached = claude();
     assert_eq!(uncached["status"], "notChecked");
     assert!(uncached["source"].is_null());
-    assert_eq!(status()["phase"], "idle");
 
-    let mut fresh = cached_inventory(&binding, "/usr/bin/tmux", 41);
-    fresh.tmux_package = Some(TmuxPackage {
-        source: Some("apt-get".into()),
-        installed: Some("3.4-1".into()),
-        candidate: Some("3.4-2".into()),
-        newer: Some(true),
-        checked_ms: 41,
-        ..TmuxPackage::default()
-    });
+    let mut fresh = cached_inventory(&binding, "/usr/bin/claude", 41);
+    fresh.agent_latest.insert(
+        "claude".into(),
+        LatestRelease {
+            version: Some("2.1.5".into()),
+            failed: None,
+            checked_ms: 41,
+            path: Some("/usr/bin/claude".into()),
+            package: Some("@anthropic-ai/claude-code".into()),
+        },
+    );
     tauri::async_runtime::block_on(cache.put(&host, &fresh, 41)).unwrap();
     let snapshot = inventory();
     let probe = &snapshot["probes"][0];
-    assert_eq!(probe["group"], "runtimes");
-    assert_eq!(probe["data"][0]["path"], "/usr/bin/tmux");
-    assert_eq!(probe["data"][0]["version"], "3.4");
-    let before = tmux();
-    assert_eq!(before["source"], "apt-get");
-    assert_eq!(before["version"], "3.4");
-    assert_eq!(before["availableVersion"], "3.4-2");
-    assert_eq!(before["status"], "updateAvailable");
-    assert_eq!(before["action"], "update");
+    assert_eq!(probe["group"], "claude");
+    assert_eq!(probe["data"][0]["path"], "/usr/bin/claude");
+    assert_eq!(probe["data"][0]["version"], "2.1.4");
+    let checked = claude();
+    assert_eq!(checked["version"], "2.1.4");
+    assert_eq!(checked["availableVersion"], "2.1.5");
+    assert_eq!(checked["status"], "updateAvailable");
 
-    // Recovery of AwaitingCheck restores the saved status of an installer that already exited.
-    tauri::async_runtime::block_on(recover_interrupted_run(&app, host, binding));
-    let after = status();
-    assert_eq!(after["phase"], "ended");
-    assert_eq!(after["outcome"]["kind"], "interrupted");
-    assert_eq!(after["unknownSinceMs"], json!(42.0));
-    assert_eq!(
-        after["interrupted"],
-        json!([{"endpoint": ENDPOINT, "sinceMs": 42.0, "current": true}])
-    );
-    let pending = tmux();
-    assert_eq!(pending["status"], "unconfirmed");
-    assert_eq!(pending["availableVersion"], before["availableVersion"]);
-    assert!(pending["action"].is_null());
-    for cmd in [
-        "inventory_get",
-        "host_dependencies_get",
-        "runtime_install_status",
-    ] {
+    for cmd in ["inventory_get", "host_dependencies_get"] {
         let error = call(&app, cmd, json!({"hostId": ""})).unwrap_err();
         assert_eq!(error["code"], "invalid_argument", "{cmd}");
     }

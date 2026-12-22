@@ -517,7 +517,7 @@ fn write_loop<E: std::fmt::Display>(
                 write_input(&mut writer, text.as_bytes(), delivery.as_ref(), readiness)
             }
             // Wiped when it drops, after the write.
-            TerminalInput::Secret(secret) | TerminalInput::ControlLine(secret) => {
+            TerminalInput::Secret(secret) => {
                 write_input(&mut writer, secret.as_bytes(), delivery.as_ref(), readiness)
             }
             TerminalInput::Resize(size) => {

@@ -65,7 +65,6 @@ impl tauminus_app::host_install::InstallLeases for TestLeases {
                 exec: self.0.clone(),
                 family: tauminus_domain::OsFamily::Posix,
                 binding: Some(self.1.lock().unwrap().clone()),
-                endpoint: "test".into(),
             })
         })
     }

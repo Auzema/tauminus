@@ -366,8 +366,8 @@ export class HostActions {
 
   /**
    * Opens the question that comes before a saved host is deleted: what is
-   * open on it, and whether to detach or end that. A host already gone, or
-   * with a delete pending, asks nothing.
+   * open on it, and that it ends. A host already gone, or with a delete
+   * pending, asks nothing.
    */
   askDeleteHost(id: string): void {
     const { view, pendingDeletes } = this.#app.hosts.getSnapshot();
@@ -407,7 +407,7 @@ export class HostActions {
       closes,
       panes: panes.map((paneId) => {
         const pane = this.#app.tabs.closingPane(paneId);
-        return { spec: pane.spec, live: pane.live, detached: pane.detached === true };
+        return { spec: pane.spec, live: pane.live };
       }),
     }));
     const rules = this.#app.hosts.getSnapshot().view.hosts.find((host) => host.id === id)?.forwards;
@@ -427,23 +427,19 @@ export class HostActions {
   }
 
   /**
-   * Deletes saved host `id` after the question was answered: `end` ends
-   * the host's tmux and Herdr sessions first, `detach` leaves them running.
-   * Its other sessions end with their tabs, which close, and the host's
-   * tunnels and transfers stop with it (the backend does that with the
-   * delete). Rejects with the reason, and keeps the host and its tabs, when
-   * a session could not be ended or the delete failed. Nothing on the host's
-   * machine is deleted.
+   * Deletes saved host `id` after the question was answered. Its sessions
+   * end with their tabs, which close, and the host's tunnels and transfers
+   * stop with it (the backend does that with the delete). Rejects with the
+   * reason, and keeps the host and its tabs, when the delete failed. Nothing
+   * on the host's machine is deleted.
    */
-  async deleteHost(id: string, how: "detach" | "end"): Promise<void> {
+  async deleteHost(id: string): Promise<void> {
     if (!this.#app.hosts.getSnapshot().view.hosts.some((host) => host.id === id)) {
       throw new Error("this host was already deleted");
     }
     const selected = this.#selectionIsOn(id);
     const label =
       this.#app.hosts.getSnapshot().view.hosts.find((host) => host.id === id)?.label ?? id;
-    if (how === "end")
-      await this.#endHostSessions(this.#hostPanes(id).flatMap(({ panes }) => panes));
     let failure: unknown;
     try {
       await this.#app.hosts.deleteHost(id);
@@ -464,35 +460,6 @@ export class HostActions {
       this.#app.setState({ ...this.#state, deletingHost: undefined });
     if (selected) this.#fallBackToHome();
     if (failure !== undefined) this.#app.toast(`${label}: ${messageOf(failure)}`);
-  }
-
-  /**
-   * Ends each distinct live runtime session of the selected panes, one after the other
-   * so no two sign-in questions overlap. Throws at the first one it could
-   * not end.
-   */
-  async #endHostSessions(panes: readonly PaneId[]): Promise<void> {
-    const seen = new Set<string>();
-    for (const paneId of this.#app.tabs.runtimeEndPanes(panes)) {
-      const terminal = this.#app.workspace.terminal(paneId);
-      if (terminal?.spec.kind === "runtime-new") {
-        const { label } = terminal.spec;
-        // oxlint-disable-next-line no-await-in-loop -- a create may already own a host session
-        await terminal.waitForOpenOrPrompt();
-        if (terminal.spec.kind === "runtime-new") {
-          throw new Error(`${label}: could not confirm the session ended; the host is kept`);
-        }
-      }
-      const key = this.#app.runtimeTabs.sessionKeyOf(paneId);
-      if (key === undefined || seen.has(key)) continue;
-      seen.add(key);
-      // oxlint-disable-next-line no-await-in-loop -- one session at a time
-      const outcome = await this.#app.runtimeTabs.end(paneId);
-      if (outcome.kind === "failed") throw new Error(`${outcome.message}; the host is kept`);
-      if (outcome.kind === "cancelled") {
-        throw new Error("A session needs you to sign in to end it; the host is kept");
-      }
-    }
   }
 
   /** Whether what the person looks at belongs to saved host `id`. */

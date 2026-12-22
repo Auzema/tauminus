@@ -44,12 +44,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libudev-dev \
-            libayatana-appindicator3-dev librsvg2-dev openssh-server busybox-static socat tmux mosh \
+            libayatana-appindicator3-dev librsvg2-dev openssh-server busybox-static socat mosh \
             zlib1g-dev xvfb xauth zsh fish acl
           # The Telnet tests run BusyBox's telnetd, which the static build has;
           # the serial tests join two pseudo-terminals with socat; the
-          # reconnect test joins a tmux session again; the Mosh test runs
-          # mosh-server and mosh-client; zlib is for building OpenSSH's test
+          # Mosh test runs mosh-server and mosh-client; zlib is for building OpenSSH's test
           # security key (ci/sk-agent.sh); zsh and fish 3 run the shell
           # integration tests; acl runs the SFTP save probe's getfacl fallback.
           echo "TAUMINUS_BUSYBOX=/bin/busybox" >> "$GITHUB_ENV"
@@ -138,10 +137,6 @@ jobs:
 
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
-
-      - name: Clippy for the native session-load benchmark
-        if: runner.os == 'Linux'
-        run: cargo clippy -p tauminus-desktop --all-targets --features bench-session-load --locked -- -D warnings
 
       - name: Test
         if: runner.os != 'Linux'

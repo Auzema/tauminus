@@ -36,7 +36,6 @@ function agent(
     cancelReport: 0,
     conversation: null,
     tracked: "test",
-    pane: null,
     startOrder: fakeStartOrder(0),
   };
 }

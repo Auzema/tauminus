@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { connectionOf } from "@/features/hosts/host-status.ts";
 import type { TerminalController } from "@/features/terminal/controller.ts";
 import { WorkspaceSaver, templateOf, workspaceSpecOf } from "@/features/workspace/persist.ts";
 import type { NamedSplits } from "@/features/workspace/pane-ratios.ts";
@@ -19,10 +18,8 @@ import type {
   LoadedWorkspaceView,
   PaneLaunchSpec,
   PaneTreeSpec,
-  ProjectView,
   RecentsClient,
   SessionSpec,
-  SessionKeyView,
   WorkspaceSpec,
   WorkspacesClient,
 } from "@/ipc/index.ts";
@@ -182,97 +179,6 @@ export class SavedWorkspaces {
 
   /** Notes on their way to state.db; a read of the recents waits for them. */
   readonly #recentWrites = new Set<Promise<void>>();
-
-  /** Only tabs in the saved workspace can supply session identities for recovery. */
-  readonly #restoredProjects = new Map<
-    string,
-    { host: string | null; tmux: Map<string, { key: SessionKeyView; witness: number }> }
-  >();
-
-  readonly #dismissedSpaces = new Set<string>();
-
-  canCheckRestoredSpace(project: ProjectView): boolean {
-    if (
-      !this.#app.inventory ||
-      !project.host ||
-      project.origin.kind !== "herdr" ||
-      this.#dismissedSpaces.has(project.id) ||
-      this.#restoredProjects.get(project.id)?.host !== project.host
-    )
-      return false;
-    const link = this.#state.hostLinks.get(project.host);
-    // A cold link reads as connecting: the check opens it.
-    const connection = connectionOf(link)?.kind;
-    return !this.#app.hostLinks || connection === "connected" || connection === "connecting";
-  }
-
-  checkRestoredSpace(project: ProjectView): void {
-    if (project.host && this.canCheckRestoredSpace(project))
-      void this.#app.inventory?.checkRestoredSpaces(project.host);
-  }
-
-  missingSpaceSessions(
-    project: ProjectView,
-  ): readonly { key: SessionKeyView; witness: number }[] | undefined {
-    if (!this.canCheckRestoredSpace(project) || !project.host || project.origin.kind !== "herdr")
-      return undefined;
-    const saved = this.#restoredProjects.get(project.id);
-    const space = project.origin.space;
-    const view = this.#app.inventory?.inventoryForMissingSpace(project.host, space);
-    if (
-      !saved ||
-      !view ||
-      view.skipped !== 0 ||
-      view.sessions.some((s) => s.runtime === "herdr" && s.space === space)
-    )
-      return undefined;
-    if (!view.runtimes.some((r) => r.kind === "tmux" && r.state === "running")) return [];
-    return view.sessions.flatMap((session) => {
-      if (session.runtime !== "tmux" || session.witness === null) return [];
-      const kept = saved.tmux.get(JSON.stringify([session.instance, session.id]));
-      return kept?.witness === session.witness ? [kept] : [];
-    });
-  }
-
-  dismissMissingSpace(project: ProjectView): void {
-    this.#dismissedSpaces.add(project.id);
-    this.#app.setState({ ...this.#state });
-  }
-
-  get canForgetRecent(): boolean {
-    return this.#recents !== undefined;
-  }
-
-  freshTerminalForMissingSpace(project: ProjectView): void {
-    if (this.missingSpaceSessions(project) && this.#app.tabs.newTerminalIn(project).ok)
-      this.dismissMissingSpace(project);
-  }
-
-  reopenMissingSpaceTmux(project: ProjectView): void {
-    const sessions = this.missingSpaceSessions(project);
-    if (!project.host || !sessions?.length) return;
-    const placement: Placement = { host: project.host, project: project.id, kind: "terminal" };
-    let allOpened = true;
-    for (const { key, witness } of sessions) {
-      if (!this.#app.tabs.attachRuntimeSession(project.host, key, witness, placement).ok)
-        allOpened = false;
-    }
-    if (allOpened) this.dismissMissingSpace(project);
-  }
-
-  async forgetMissingSpace(project: ProjectView): Promise<void> {
-    if (!this.#recents || !this.missingSpaceSessions(project)) return;
-    try {
-      await Promise.allSettled(this.#recentWrites);
-      await this.#recents.forgetProject(project.id);
-      this.dismissMissingSpace(project);
-      await this.#readRecents();
-    } catch (error) {
-      this.#app.hosts.notify(
-        `Could not remove ${project.name} from recent projects: ${messageOf(error)}`,
-      );
-    }
-  }
 
   /**
    * Reads the workspace the backend kept, then opens it, or with `restore`
@@ -567,8 +473,6 @@ export class SavedWorkspaces {
     const hosts = this.#app.hosts.getSnapshot().view.hosts;
     const missing = new Set(loaded?.missingHosts ?? []);
     const gone = new Set<string>();
-    this.#restoredProjects.clear();
-    this.#dismissedSpaces.clear();
     const open = (
       launch: PaneLaunchSpec,
       placement: Placement,
@@ -619,46 +523,13 @@ export class SavedWorkspaces {
             );
           }
           if (launch.kind === "session") {
-            // A restore only attaches: the host is asked whether this key still
-            // holds, and a tab whose key does not read stays as a placeholder.
-            const readable =
-              launch.instance !== "" &&
-              launch.runtimeId !== "" &&
-              launch.witness !== null &&
-              Number.isSafeInteger(launch.witness) &&
-              launch.witness >= 0;
-            if (!readable) {
-              return unavailablePane(host.label, "This session's key could not be read.", launch);
-            }
-            if (
-              placement.host === launch.hostId &&
-              launch.witness !== null &&
-              launch.instance.startsWith("tmux:")
-            ) {
-              this.#restoredProjects
-                .get(placement.project)
-                ?.tmux.set(JSON.stringify([launch.instance, launch.runtimeId]), {
-                  key: { instance: launch.instance, runtimeId: launch.runtimeId },
-                  witness: launch.witness,
-                });
-            }
-            return {
-              kind: "runtime",
-              hostId: host.id,
-              label: host.label,
-              key: { instance: launch.instance, runtimeId: launch.runtimeId },
-              witness: launch.witness ?? 0,
-              ...(launch.conversation ? { conversation: launch.conversation } : {}),
-              ...(launch.detached === true ? { detached: true } : {}),
-              // A Herdr tab waits for the person's Rescan or Start core: a
-              // restore runs no Herdr command, which could start a stopped core.
-              ...(launch.detached !== true && launch.instance.startsWith("herdr:")
-                ? { waiting: true }
-                : {}),
-              ...(placement.host === host.id && placement.project !== null
-                ? { project: placement.project }
-                : {}),
-            };
+            // A legacy record: it is only shown, and saved back as it was.
+            const runtime = launch.instance.startsWith("herdr:") ? "Herdr" : "tmux";
+            return unavailablePane(
+              host.label,
+              `This pane showed a ${runtime} session on ${host.label}. Tauminus no longer attaches to it, but it may still be running there. Open a terminal on the host to attach to it.`,
+              launch,
+            );
           }
           const folder =
             launch.folder ?? (placement.host === launch.hostId ? tabFolder : undefined);
@@ -705,9 +576,6 @@ export class SavedWorkspaces {
     this.openingSaved = true;
     for (const tab of loaded?.workspace.tabs ?? []) {
       const placement: Placement = { host: tab.hostId, project: tab.projectId, kind: tab.kind };
-      if (!this.#restoredProjects.has(tab.projectId)) {
-        this.#restoredProjects.set(tab.projectId, { host: tab.hostId, tmux: new Map() });
-      }
       if (tab.kind === "preview") {
         const rule =
           tab.tree.kind === "pane" && tab.tree.launch.kind === "preview"
@@ -858,14 +726,11 @@ export class SavedWorkspaces {
   }
 
   #workspaceSpec(splits?: NamedSplits): WorkspaceSpec {
-    const { workspace, runtimeTabs } = this.#app;
+    const { workspace } = this.#app;
     return workspaceSpecOf(
       workspace.getSharedSnapshot(),
       (pane) => workspace.terminal(pane)?.spec,
-      (pane) => runtimeTabs.isDetached(pane),
-      // A tmux control client saves one attachment. Another window may be
-      // first on reattach, so a window's name stays with its live pane.
-      (pane) => (workspace.terminal(pane)?.tmuxControlPane ? undefined : workspace.paneName(pane)),
+      (pane) => workspace.paneName(pane),
       splits,
     );
   }
@@ -895,12 +760,10 @@ export class SavedWorkspaces {
     this.#drainWorkspace = drain;
     const stop = this.#app.workspace.subscribe(() => saver.changed());
     this.paneSpecChanged = () => saver.changed();
-    this.#app.runtimeTabs.onKeptChange = this.paneSpecChanged;
     this.#stopSaving = () => {
       stop();
       this.paneSpecChanged = undefined;
       this.#drainWorkspace = undefined;
-      this.#app.runtimeTabs.onKeptChange = undefined;
     };
     saver.changed();
     // A change still on its way when the window closes reaches the backend
@@ -927,9 +790,7 @@ export class SavedWorkspaces {
     if (!client) throw new Error("Workspace storage is unavailable.");
     const splits: NamedSplits = new Map();
     const snapshot = this.#workspaceSpec(splits);
-    await this.#app.workspace.captureNamedRatios(splits, snapshot.tabs, (pane) =>
-      this.#app.runtimeTabs.windowKey(pane),
-    );
+    await this.#app.workspace.captureNamedRatios(splits);
     await client.saveNamed(name, snapshot);
   }
 
@@ -946,44 +807,7 @@ export class SavedWorkspaces {
       await this.#drainWorkspace?.();
       if (this.#workspaceClient !== client || this.#state.workspaceAction !== "open") return false;
       this.#planNamedSwitch(loaded);
-      const opening: Promise<void>[] = [];
-      this.#app.workspace.forEachTerminal((terminal) =>
-        opening.push(terminal.waitForRuntimeOpen()),
-      );
-      try {
-        await Promise.all(opening);
-      } catch (error) {
-        // A prompt can arrive after the user hid the tab that owns it. Reveal it
-        // before detaching anything so its original connection can finish.
-        for (const tab of this.#app.workspace.getSnapshot().tabs) {
-          const pending = paneIds(tab.root).find((paneId) => {
-            const pane = this.#app.workspace.terminal(paneId);
-            return (
-              (pane?.spec.kind === "runtime" || pane?.spec.kind === "runtime-new") &&
-              pane.getPrompt()
-            );
-          });
-          if (pending) {
-            this.setWorkspaceAction(undefined);
-            this.#app.tabs.showTab(tab.id);
-            this.#app.workspace.focusPane(pending);
-            this.#app.toast("Answer the SSH prompt, then open the workspace again.");
-            return false;
-          }
-        }
-        throw error;
-      }
-      await this.#app.runtimeTabs.detachForWorkspaceSwitch();
-      const releasing: Promise<void>[] = [];
-      this.#app.workspace.forEachTerminal((terminal) =>
-        releasing.push(terminal.releaseRuntimeForSwitch()),
-      );
-      const outcomes = await Promise.allSettled(releasing);
-      const failure = outcomes.find((outcome) => outcome.status === "rejected");
-      if (failure)
-        throw new Error(`Could not detach the current session: ${messageOf(failure.reason)}`);
-      if (this.#workspaceClient !== client || this.#state.workspaceAction !== "open") return false;
-      // A process can exit or a tab can change while the backend detaches its client.
+      // A process can exit or a tab can change while broadcast input is cleared.
       for (
         let pending = this.#app.terminalInput.broadcast.clearForLayoutChange();
         pending;

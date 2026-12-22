@@ -112,7 +112,6 @@ impl SshSessions {
                 host: Some(host),
                 transfers: target.session.encoding == Encoding::Utf8,
                 agent,
-                tmux_client: false,
                 software_flow: false,
             },
         ))
@@ -286,13 +285,6 @@ mod tests {
             _forward: &'a tauminus_domain::Forward,
         ) -> BoxFuture<'a, Result<ForwardHandle, TunnelError>> {
             Box::pin(async { Err(TunnelError::Closed) })
-        }
-
-        fn open_control<'a>(
-            &'a self,
-            _command: &'a str,
-        ) -> BoxFuture<'a, Result<TerminalStream, ConnectError>> {
-            Box::pin(async { Err(ConnectError::Cancelled) })
         }
 
         fn open_sftp(&self) -> BoxFuture<'_, Result<Arc<dyn SftpPort>, ConnectError>> {

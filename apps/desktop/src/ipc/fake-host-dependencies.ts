@@ -3,7 +3,7 @@
 
 import type { HostDependenciesClient, HostDependencyView } from "./host-dependencies.ts";
 
-const fakeDependencyIds = ["tmux", "herdr", "claude", "codex", "opencode", "gemini"] as const;
+const fakeDependencyIds = ["claude", "codex", "opencode", "gemini"] as const;
 
 function initial(id: string): HostDependencyView {
   return {
@@ -12,12 +12,9 @@ function initial(id: string): HostDependencyView {
     version: null,
     availableVersion: null,
     source: null,
-    permission: null,
-    compatibility: null,
     reason: null,
     instructions: "Check the original installation instructions on this host.",
     checkedMs: null,
-    action: null,
   };
 }
 
@@ -35,49 +32,22 @@ export class FakeHostDependencies implements HostDependenciesClient {
         {},
         row,
         { checkedMs: at },
-        row.id === "tmux" && row.version === null
+        row.id === "claude" && row.version === null
           ? {
               status: "updateAvailable" as const,
-              version: "3.3a",
-              availableVersion: "3.4",
-              source: "apt-get",
-              permission: "Root or passwordless sudo",
-              action: "update" as const,
+              version: "2.1.4",
+              availableVersion: "2.1.5",
+              source: "Node package",
             }
-          : row.id === "claude" && row.version === null
-            ? {
-                status: "updateAvailable" as const,
-                version: "2.1.4",
-                availableVersion: "2.1.5",
-                source: "Node package",
-              }
-            : row.id === "gemini" && row.version === null
-              ? { status: "installed" as const, version: "0.73.0" }
-              : row.status === "notChecked"
-                ? { status: "notInstalled" as const }
-                : {},
+          : row.id === "gemini" && row.version === null
+            ? { status: "installed" as const, version: "0.73.0" }
+            : row.status === "notChecked"
+              ? { status: "notInstalled" as const }
+              : {},
       ),
     );
     this.saved.set(host, next);
     return { rows: next };
-  }
-  verified(host: string | null, version: string) {
-    // The install's own check reads the whole host again.
-    const at = Date.now();
-    this.saved.set(
-      host,
-      (this.saved.get(host) ?? fakeDependencyIds.map(initial)).map((row) =>
-        row.id === "tmux"
-          ? Object.assign({}, row, {
-              version,
-              availableVersion: version,
-              checkedMs: at,
-              status: "upToDate" as const,
-              action: null,
-            })
-          : Object.assign({}, row, { checkedMs: at }),
-      ),
-    );
   }
 }
 

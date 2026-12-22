@@ -153,11 +153,8 @@ it("escapes and bounds host, rule, route, project, owner, conflict, hint and err
           retryAtMs: null,
           class: "networkOrDns",
         },
-        runtime: { kind: "unchecked" },
         freshness: { kind: "live", atMs: 0 },
-        runtimes: [],
-        survivesLogout: "unknown",
-        survivesReboot: "unknown",
+        unconfirmed: null,
       },
     ],
   ]);

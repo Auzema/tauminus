@@ -4,11 +4,10 @@
 use super::*;
 use tauminus_app::ports::{OutputSink, Secret, SinkClosed};
 use tauminus_app::vault::{DEFAULT_IDLE, IdentityInput, Vault};
-use tauminus_app::{
-    AttachRequest, AttachedHow, Fill, FillError, HostBook, SessionConfig, SessionManager,
-    TmuxError, TmuxSessions, TopologyEvent, TopologySink,
+use tauminus_app::{Fill, FillError, HostBook, SessionConfig, SessionManager};
+use tauminus_domain::{
+    Host, IdentityId, Label, SessionKind, SessionMeta, TerminalSize, password_prompt,
 };
-use tauminus_domain::{Host, IdentityId, Label, TerminalSize, password_prompt};
 use tauminus_store::vault::VaultFile;
 use tauminus_store::{FileVaultBackend, JsonHostStore, OsKeychain};
 
@@ -21,18 +20,12 @@ impl OutputSink for Quiet {
     fn send_exit(&self, _: Option<u32>) {}
 }
 
-impl TopologySink for Quiet {
-    fn send(&self, _: TopologyEvent) -> Result<(), SinkClosed> {
-        Ok(())
-    }
-}
-
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
-    reason = "one launch, reattach and input story against a real host"
+    reason = "one launch, input and relaunch story against a real host"
 )]
-async fn an_agent_pane_receives_only_user_input_after_launch_and_reattach() {
+async fn a_plain_agent_receives_only_user_input_on_each_launch() {
     let Some(fixture) = private_host().await else {
         return;
     };
@@ -40,9 +33,9 @@ async fn an_agent_pane_receives_only_user_input_after_launch_and_reattach() {
         home,
         source,
         connector,
-        mut start,
         proxy: _proxy,
         _sshd,
+        ..
     } = fixture;
     let mut login = source.login.clone();
     let vault = Vault::new(
@@ -80,10 +73,10 @@ async fn an_agent_pane_receives_only_user_input_after_launch_and_reattach() {
     hosts.edit(|book| book.put_host(saved)).await.unwrap();
     let sessions = Arc::new(SessionManager::new(SessionConfig::default()));
     let fill = Fill::new(Arc::clone(&sessions), hosts, vault);
-    let tmux = TmuxSessions::new(Arc::clone(&sessions));
-    let (access, link) = connect(&source, &connector).await;
-    assert_fixture_socket(link.as_ref()).await;
-    let pool = Connections::new(Arc::new(connector));
+    // The login asks for agent forwarding; an agent terminal must not get it.
+    assert!(login.target.session.forward_agent);
+    let (access, _link) = connect(&source, &connector).await;
+    let host = HostRef::Saved(login.host.clone());
     let script = home.path("fill-receiver.sh");
     // The child writes only a verdict and times out if its test stops sending input.
     fs::write(
@@ -92,65 +85,32 @@ async fn an_agent_pane_receives_only_user_input_after_launch_and_reattach() {
 stty -echo
 [ -z "${SSH_AUTH_SOCK:-}" ]
 if env | grep -Fq -e 'm5-vault-fixture-42' -e 'fixture-228-fill'; then exit 1; fi
-for phase in first second; do
-    IFS= read -r -t 30 ready
-    [ "$ready" = "ready" ]
-    printf '\r\nprompt-%s\r\n[sudo] password for %s: ' "$phase" "$1"
-    IFS= read -r -t 30 line
-    if [ "$line" = "$phase" ]; then printf 'clean\n'; else printf 'unexpected\n'; fi > "$phase.tmp"
-    mv "$phase.tmp" "$phase"
-done
+IFS= read -r -t 30 ready
+[ "$ready" = "ready" ]
+printf '\r\nprompt-%s\r\n[sudo] password for %s: ' "$2" "$1"
+IFS= read -r -t 30 line
+if [ "$line" = "$2" ]; then printf 'clean\n'; else printf 'unexpected\n'; fi > "$2.tmp"
+mv "$2.tmp" "$2"
 "#,
     )
     .unwrap();
-    start.argv = vec![
-        "/bin/bash".into(),
-        script.to_str().unwrap().into(),
-        endpoint.user.to_string(),
-    ];
-    let (made, _) = start_fixture_agent(&access, &login.host, &start).await;
     let size = TerminalSize::new(80, 24).unwrap();
 
     for phase in ["first", "second"] {
-        let request = AttachRequest {
-            key: made.key.clone(),
-            witness: Some(made.witness),
-            size,
-            agent: phase == "first",
-        };
-        let attached = timeout(Duration::from_secs(10), async {
-            loop {
-                let dial = pool.reserve_dial(&login.host).await.unwrap();
-                match tmux
-                    .attach(
-                        dial,
-                        &login,
-                        request.clone(),
-                        ScriptedPrompter::trust(),
-                        Quiet,
-                        Quiet,
-                        &access,
-                    )
-                    .await
-                {
-                    Err(TmuxError::AlreadyOpen) => {
-                        tokio::time::sleep(Duration::from_millis(25)).await;
-                    }
-                    result => break result.unwrap(),
-                }
-            }
-        })
-        .await
-        .expect("the previous client detached");
-        assert!(attached.session_marked);
-        let AttachedHow::Control(control) = attached.how else {
-            panic!("expected a single-pane control attach")
-        };
-        let window = &control.windows[0];
-        let stream = tmux
-            .attach_window(control.control, window.window, window.pane, size, Quiet)
+        let command = format!(
+            "cd {} && exec /bin/bash {} {} {phase}",
+            home.0.display(),
+            script.display(),
+            endpoint.user,
+        );
+        let terminal = access
+            .open_plain_agent(&host, None, size, &command, None)
             .await
             .unwrap();
+        let mut meta = SessionMeta::of(SessionKind::Ssh);
+        meta.agent = true;
+        let slot = sessions.reserve().unwrap().with_size(size);
+        let stream = sessions.attach(slot, terminal, Quiet, meta);
         assert!(sessions.meta(stream).unwrap().agent);
         sessions.write(stream, b"ready\r".to_vec()).await.unwrap();
         let banner = format!("prompt-{phase}");
@@ -167,7 +127,7 @@ done
             }
         })
         .await
-        .expect("the pane displayed this attachment's matching login prompt");
+        .expect("the agent displayed this launch's matching login prompt");
         let offered = fill.offer(stream).await;
         let typed = fill.type_password(stream, seen).await;
         sessions
@@ -179,8 +139,5 @@ done
         assert_eq!(fs::read(result).unwrap(), b"clean\n");
         assert!(matches!(offered, Err(FillError::AgentPane)));
         assert!(matches!(typed, Err(FillError::AgentPane)));
-        if phase == "first" {
-            tmux.detach(control.control).unwrap();
-        }
     }
 }

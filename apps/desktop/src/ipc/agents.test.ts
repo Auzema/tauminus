@@ -28,10 +28,8 @@ const commands = vi.hoisted(() => ({
   agentCapabilities: vi.fn<(family: HostFamilyView | null) => Promise<AgentCapabilitiesView[]>>(
     () => Promise.resolve(rows),
   ),
-  agentStart: vi.fn<typeof wireCommands.agentStart>(),
   agentList: vi.fn<typeof wireCommands.agentList>(),
   agentCancel: vi.fn<typeof wireCommands.agentCancel>(),
-  agentResume: vi.fn<typeof wireCommands.agentResume>(),
   agentSeen: vi.fn<typeof wireCommands.agentSeen>(),
 }));
 
@@ -55,7 +53,7 @@ describe("FakeAgents", () => {
   });
 });
 
-const key = { hostId: "web", instance: "tmux:4242:1700000000", runtimeId: "$1" };
+const key = { hostId: "web", instance: "plain:4", runtimeId: "$1" };
 
 function row(
   runtimeId: string,
@@ -81,8 +79,7 @@ function row(
     resultSerial: "0",
     cancelReport: 0,
     conversation: null,
-    tracked: "Hook events report status on this host",
-    pane: null,
+    tracked: "The agent's terminal is read; hook events and process exits are not read",
     startOrder: "00000000000000000000000000000001",
     ...patch,
   };
@@ -135,30 +132,10 @@ describe("tauriAgents", () => {
     stopAgain();
   });
 
-  it("turns a refused start into an error with its code", async () => {
-    commands.agentStart.mockResolvedValue({
-      status: "error",
-      error: { code: "unsupported", message: "agent sessions cannot be started here" },
-    });
-    await expect(
-      tauriAgents.start({
-        hostId: "web",
-        cli: "codex",
-        args: [],
-        projectId: null,
-        folder: null,
-        executable: null,
-      }),
-    ).rejects.toMatchObject({ code: "unsupported" });
-  });
-
-  it("names the session by its whole key for cancel and resume", async () => {
+  it("names the session by its whole key for cancel", async () => {
     commands.agentCancel.mockResolvedValue({ status: "ok", data: null });
-    commands.agentResume.mockResolvedValue({ status: "ok", data: { ...key, runtimeId: "$2" } });
     await tauriAgents.cancel(key);
-    await expect(tauriAgents.resume(key)).resolves.toEqual({ ...key, runtimeId: "$2" });
     expect(commands.agentCancel).toHaveBeenCalledWith(key);
-    expect(commands.agentResume).toHaveBeenCalledWith(key);
   });
 
   it("passes the device and observed result serial to the seen command", async () => {
@@ -185,7 +162,7 @@ describe("applyAgentEvent", () => {
     const ids = new Set([
       agentKeyId(key),
       agentKeyId({ ...key, hostId: null }),
-      agentKeyId({ ...key, instance: "tmux:1:1" }),
+      agentKeyId({ ...key, instance: "plain:1" }),
       agentKeyId({ ...key, runtimeId: "$2" }),
     ]);
     expect(ids.size).toBe(4);

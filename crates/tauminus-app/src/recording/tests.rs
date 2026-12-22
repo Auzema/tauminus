@@ -492,7 +492,6 @@ async fn a_disk_that_fails_stops_the_recording_and_says_it_was_cut_short() {
         },
         size(),
         None,
-        None,
     )
     .unwrap();
     recorder.output(b"lost");
@@ -534,75 +533,4 @@ async fn a_recording_whose_session_ended_can_be_deleted() {
     recordings.delete(meta.id.clone()).await.unwrap();
     // And a tap put on a session that ended is refused, not left unended.
     assert!(sessions.set_tap(id, TapKind::Recording, None).is_err());
-}
-
-#[tokio::test]
-async fn only_the_recorded_launch_receives_observed_tools() {
-    use crate::recording::timeline::{RecordingAgent, RecordingOrigin};
-    use tauminus_domain::{HostId, HostRef, agent_launch::LaunchToken};
-
-    let (_, vault) = vault();
-    vault.create(secret("fixture passphrase")).await.unwrap();
-    let store = Arc::new(MemoryStore::default());
-    let sessions = Arc::new(SessionManager::new(SessionConfig::default()));
-    let recordings = Arc::new(Recordings::new(
-        Arc::clone(&store) as Arc<dyn RecordingStore>,
-        Arc::clone(&vault),
-        Arc::clone(&sessions),
-    ));
-    let (id, _events) = session(&sessions);
-    let (other_id, _other_events) = session(&sessions);
-    let host = HostRef::Saved(HostId::parse("web").unwrap());
-    let launch = LaunchToken::parse("ab12ab12ab12ab12ab12ab12ab12ab12").unwrap();
-    let other_launch = LaunchToken::parse("ab34ab34ab34ab34ab34ab34ab34ab34").unwrap();
-    // Both renderer-provided labels identify the same project and session.
-    let origin = |token: Option<LaunchToken>| RecordingOrigin {
-        project: Some("project".into()),
-        session: Some("web/one".into()),
-        agent: token.map(|launch| RecordingAgent {
-            host: host.clone(),
-            launch,
-        }),
-    };
-    let earlier = Instant::now();
-    let one = recordings
-        .start_with_origin(
-            id,
-            size(),
-            "one".into(),
-            None,
-            None,
-            origin(Some(launch.clone())),
-        )
-        .await
-        .unwrap();
-    let other = recordings
-        .start_with_origin(other_id, size(), "other".into(), None, None, origin(None))
-        .await
-        .unwrap();
-    let observed = Instant::now();
-    recordings.tool_observed(id, &host, &other_launch, observed, "WrongLaunch");
-    recordings.tool_observed(id, &HostRef::Local, &launch, observed, "WrongHost");
-    recordings.tool_observed(id, &host, &launch, earlier, "EarlierCall");
-    recordings.tool_observed(id, &host, &launch, observed, "Read");
-    recordings.tool_observed(other_id, &host, &launch, observed, "WrongStream");
-    recordings.stop(id).unwrap();
-    recordings.stop(other_id).unwrap();
-    wait_for(|| {
-        lock(&store.finished).contains_key(&one.id) && lock(&store.finished).contains_key(&other.id)
-    })
-    .await;
-    let cast = store.text(&one.id);
-    let markers: Vec<_> = cast
-        .lines()
-        .skip(1)
-        .map(|row| {
-            let (_, kind, text): (f64, String, String) = serde_json::from_str(row).unwrap();
-            assert_eq!(kind, "m");
-            text
-        })
-        .collect();
-    assert_eq!(markers, ["tauminus:tool:Read"]);
-    assert!(!cast.contains("fixture-private-command"));
-    assert!(!store.text(&other.id).contains("tauminus:"));
 }

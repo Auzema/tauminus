@@ -693,7 +693,7 @@ impl HostBook {
         self.revision.subscribe()
     }
 
-    /// Follows transport and channel settings for a saved shell or tmux open.
+    /// Follows transport and channel settings for a saved shell.
     pub fn login_changes<'a>(
         &self,
         id: &HostId,

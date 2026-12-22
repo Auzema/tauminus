@@ -9,10 +9,13 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use tauminus_domain::{HostRef, RuntimeId, RuntimeInstance, SessionKey};
+use tauminus_domain::HostRef;
+use tauminus_domain::agent_launch::AgentCli;
 use tauri::ipc::{CallbackFn, InvokeResponseBody};
 use tauri::test::{MockRuntime, mock_builder};
 use tauri::{App, Manager as _};
+
+use crate::agents::{AgentKeyView, Quiet, open_agent};
 
 use super::{Scratch, SecretFlowCanaries, app_with_builder, call, save_password_identity};
 
@@ -180,21 +183,17 @@ fn status_subscription_limit_keeps_all_agents_list_receivers() {
     assert_eq!(subscribe(17).unwrap_err()["code"], "limit_reached");
 
     let agents = app.state::<crate::agents::AgentsState>();
-    let key = SessionKey::new(
-        HostRef::Local,
-        RuntimeInstance::tmux(41, 23),
-        RuntimeId::parse("$1").unwrap(),
-    );
-    agents.sessions.discovered(key, None, None, None).unwrap();
+    let agent = open_agent(&app, &HostRef::Local, AgentCli::Codex, None, Quiet);
+    let key = json!(AgentKeyView::from(&agent.key));
     expect_delivery(&events, &canaries, 1..=16, |event| {
-        event["kind"] == "row" && event["row"]["key"]["runtimeId"] == "$1"
+        event["kind"] == "row" && event["row"]["key"] == key && event["row"]["attached"] == true
     });
 
     let retiring = agents.list_task_handles();
     agents.clear_streams();
     subscribe(18).unwrap();
     expect_delivery(&events, &canaries, [18], |event| {
-        event["kind"] == "rows" && event["rows"][0]["key"]["runtimeId"] == "$1"
+        event["kind"] == "rows" && event["rows"][0]["key"] == key
     });
     finish_status(&app, &events, &canaries, retiring);
 }

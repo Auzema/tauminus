@@ -2,10 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 mod worktrees;
-pub(crate) use worktrees::SavedProjectBinding;
-pub use worktrees::{
-    OrchestratedTaskWorktree, OrchestrationCheckout, TaskCheckout, TaskWorktree, TaskWorktreeError,
-};
+pub use worktrees::{TaskCheckout, TaskWorktree, TaskWorktreeError};
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};

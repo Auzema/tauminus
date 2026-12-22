@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The port for `state.db`: workspaces, tabs, pane trees, the device layout,
-//! device settings, session records, seen marks, confirmed mappings, the
+//! device settings, session records, seen marks, the
 //! inventory cache and recents (ADR 0042).
 //!
 //! The file holds device state only and never syncs. One writer owns it: the
@@ -63,24 +63,11 @@ pub const MAX_SETTING_BYTES: usize = 16 * 1024;
 pub const MAX_SESSIONS: usize = 2_000;
 /// Seen marks in all.
 pub const MAX_SEEN_MARKS: usize = 10_000;
-/// Confirmed session-to-project mappings in all.
-pub const MAX_MAPPINGS: usize = 10_000;
-/// Rows of the inventory cache: per host one preflight row and one session
-/// row (key prefix [`SESSION_ROWS`]). With the two byte limits below the
-/// cache takes at most 2 000 x (32 KiB + 256 KiB) = 576 MiB, and far less in
-/// practice: a session row of a host with a few dozen sessions is a few KiB.
+/// Rows of the inventory cache, one per host. A file from an older build also
+/// counts its `sessions:` rows, which nothing reads.
 pub const MAX_INVENTORY_HOSTS: usize = 4_000;
 /// Bytes of one cached preflight inventory.
 pub const MAX_INVENTORY_BYTES: usize = 32 * 1024;
-/// Key prefix of the rows that hold a host's discovered sessions.
-pub const SESSION_ROWS: &str = "sessions:";
-/// Bytes of one session row. A session with ten windows is about 4 KiB.
-pub const MAX_SESSION_ROW_BYTES: usize = 256 * 1024;
-/// Install runs kept in all (ADR 0042 amendment). A write over the cap drops the oldest ended
-/// rows; a row that is still open is never dropped.
-pub const MAX_INSTALL_RUNS: usize = 200;
-/// Bytes of the argv of one install run, as the JSON the row holds.
-pub const MAX_INSTALL_ARGV_BYTES: usize = 16 * 1024;
 /// Recents kept per kind; the oldest drop first.
 pub const MAX_RECENTS_PER_KIND: usize = 50;
 /// Distinct recents kinds.
@@ -225,51 +212,6 @@ pub struct InventoryCacheRecord {
     pub fetched_ms: i64,
 }
 
-/// One install the user confirmed on a host (ADR 0042 amendment, ADR 0043): written before the
-/// first command, updated when the run is held or ends. It holds no log text and never syncs.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InstallRunRecord {
-    pub id: String,
-    pub host_id: String,
-    pub runtime: String,
-    /// The effective user the commands ran as.
-    pub account: String,
-    /// The ordered argv list as the dialog showed it, as JSON.
-    pub argv: String,
-    pub argv_digest: String,
-    /// The endpoint identity the run was claimed under; a later check must read this one.
-    pub binding: Option<String>,
-    /// `user@host:port` of that endpoint, for the panel. Empty for This computer.
-    pub endpoint: String,
-    /// The names and the canonical path of the manager the plan ran, joined by `|`.
-    pub programs: String,
-    /// What the stop check of the run goes by, as text: `sudo` and the absolute path of each
-    /// program the check runs. Empty for a row from before it was kept.
-    pub recovery: String,
-    /// The token of the step the run recorded as possibly running: carried in that step's command
-    /// line, so a restart finds the step in the process list. Empty before any step.
-    pub step_token: String,
-    /// When the record of that step was acknowledged, before the step was sent.
-    pub step_sent_ms: Option<i64>,
-    /// When the step was seen to start (its marker arrived).
-    pub dispatched_ms: Option<i64>,
-    /// The installer ran as root or through `sudo`, so a check must see root's processes.
-    pub root: bool,
-    pub started_ms: i64,
-    pub ended_ms: Option<i64>,
-    /// `running`, `held` (interrupted, the installer not yet known to be gone) or `ended`.
-    pub phase: String,
-    /// `succeeded`, `failed` or `interrupted`; set when the phase is `ended`, and for a `held`
-    /// run whose installer is gone but whose host has not been checked since (it stays open).
-    pub outcome: Option<String>,
-    /// Why the run was interrupted, as a closed code, for a `held` run with an outcome.
-    pub why: Option<String>,
-    /// When the interruption this run inherited started, if it was started while an earlier
-    /// interrupted run still awaited a check of its host. While such a run is open or awaits a
-    /// check, the host is unknown since this time, not since the run's own start.
-    pub inherits_since_ms: Option<i64>,
-}
-
 /// One recent item of a kind (hosts, folders, commands).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecentRecord {
@@ -401,17 +343,6 @@ pub trait StateStore: Send + Sync + 'static {
     fn seen(&self, session_id: String) -> BoxFuture<'_, Result<Option<u64>, StateError>>;
     fn forget_seen(&self, session_id: String) -> BoxFuture<'_, Result<bool, StateError>>;
 
-    // Confirmed session-to-project mappings. At most `MAX_MAPPINGS`.
-    fn put_mapping(
-        &self,
-        session_id: String,
-        project_id: String,
-    ) -> BoxFuture<'_, Result<(), StateError>>;
-    fn mapping(&self, session_id: String) -> BoxFuture<'_, Result<Option<String>, StateError>>;
-    /// In session id order.
-    fn mappings(&self) -> BoxFuture<'_, Result<Vec<(String, String)>, StateError>>;
-    fn delete_mapping(&self, session_id: String) -> BoxFuture<'_, Result<bool, StateError>>;
-
     // Inventory cache, one entry per host. At most `MAX_INVENTORY_HOSTS`.
     fn put_inventory(
         &self,
@@ -424,26 +355,12 @@ pub trait StateStore: Send + Sync + 'static {
     ) -> BoxFuture<'_, Result<Option<InventoryCacheRecord>, StateError>>;
     fn delete_inventory(&self, host_id: String) -> BoxFuture<'_, Result<bool, StateError>>;
 
-    // Install runs. At most `MAX_INSTALL_RUNS`; see `InstallRunRecord`.
-    /// Adds or replaces a run by id. A write over the cap drops the oldest ended rows.
-    fn put_install_run(&self, run: InstallRunRecord) -> BoxFuture<'_, Result<(), StateError>>;
-    /// Adds or replaces several runs in one transaction: all of them or none. A new run's first
-    /// write and the close of the run it supersedes are one call, so a stop between them cannot
-    /// lose the older interruption or resurrect a closed one.
-    fn put_install_runs(
-        &self,
-        runs: Vec<InstallRunRecord>,
-    ) -> BoxFuture<'_, Result<(), StateError>>;
-    /// Every run whose phase is not `ended`, in the order they were first written (never by the clock). A start reads this to recover.
-    fn open_install_runs(&self) -> BoxFuture<'_, Result<Vec<InstallRunRecord>, StateError>>;
-    /// Removes every run of a host. Returns how many rows went.
+    /// Removes every install run an older build recorded for a host. Returns how many rows went.
     fn delete_install_runs(&self, host_id: String) -> BoxFuture<'_, Result<usize, StateError>>;
 
     // Recents. Pushing an item that is already there moves it to the front
     // with the new time; a kind keeps `MAX_RECENTS_PER_KIND` items.
     fn push_recent(&self, recent: RecentRecord) -> BoxFuture<'_, Result<(), StateError>>;
-    /// Forgets a single entry, including when it is already absent.
-    fn forget_recent(&self, kind: String, item: String) -> BoxFuture<'_, Result<(), StateError>>;
     /// Newest first, then item.
     fn recents(&self, kind: String) -> BoxFuture<'_, Result<Vec<RecentRecord>, StateError>>;
 
@@ -505,10 +422,6 @@ fn id(what: &'static str, value: &str) -> Result<(), StateError> {
     text(what, value, MAX_ID_BYTES)
 }
 
-fn opt_text(what: &'static str, value: Option<&str>, max: usize) -> Result<(), StateError> {
-    value.map_or(Ok(()), |v| text(what, v, max))
-}
-
 fn opt_id(what: &'static str, value: Option<&str>) -> Result<(), StateError> {
     value.map_or(Ok(()), |v| id(what, v))
 }
@@ -552,15 +465,6 @@ pub fn check_diff_note(note: &DiffNoteRecord) -> Result<(), StateError> {
             why,
         }
     })
-}
-
-/// Checks both parts of a recent-item lookup before it is queued.
-///
-/// # Errors
-/// Either part exceeds its stored byte limit.
-pub fn check_recent_lookup(kind: &str, item: &str) -> Result<(), StateError> {
-    check_lookup("recent kind", kind)?;
-    text("recent item", item, MAX_PATH_BYTES)
 }
 
 /// Checks a key of a keyed table: not empty, at most [`MAX_ID_BYTES`].
@@ -776,80 +680,10 @@ pub fn check_setting(setting_id: &str, value: &str) -> Result<(), StateError> {
 }
 
 /// # Errors
-/// An empty id or a payload over [`MAX_INVENTORY_BYTES`], or over
-/// [`MAX_SESSION_ROW_BYTES`] for a row keyed with [`SESSION_ROWS`].
+/// An empty id or a payload over [`MAX_INVENTORY_BYTES`].
 pub fn check_inventory(host_id: &str, entry: &InventoryCacheRecord) -> Result<(), StateError> {
     id("host id", host_id)?;
-    let max = if host_id.starts_with(SESSION_ROWS) {
-        MAX_SESSION_ROW_BYTES
-    } else {
-        MAX_INVENTORY_BYTES
-    };
-    text("inventory", &entry.payload, max)
-}
-
-/// The phases and outcomes an install run row may hold.
-const RUN_PHASES: [&str; 3] = ["running", "held", "ended"];
-const RUN_OUTCOMES: [&str; 3] = ["succeeded", "failed", "interrupted"];
-
-impl InstallRunRecord {
-    /// # Errors
-    /// An empty or oversized field, a phase or outcome outside the sets, or an ended row with no
-    /// outcome and end time (or an open row with either).
-    pub fn check(&self) -> Result<(), StateError> {
-        id("install run id", &self.id)?;
-        id("host id", &self.host_id)?;
-        text("install runtime", &self.runtime, MAX_NAME_BYTES)?;
-        text("install account", &self.account, MAX_NAME_BYTES)?;
-        text("install argv", &self.argv, MAX_INSTALL_ARGV_BYTES)?;
-        text("install digest", &self.argv_digest, MAX_NAME_BYTES)?;
-        opt_text("install binding", self.binding.as_deref(), MAX_NAME_BYTES)?;
-        text("install endpoint", &self.endpoint, MAX_NAME_BYTES)?;
-        text("install programs", &self.programs, MAX_INSTALL_ARGV_BYTES)?;
-        text("install recovery", &self.recovery, MAX_INSTALL_ARGV_BYTES)?;
-        if !(self.step_token.is_empty()
-            || self.step_token.len() == 32
-                && self
-                    .step_token
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
-        {
-            return Err(StateError::Invalid {
-                what: "install step token",
-                why: "it is not 32 lowercase hex digits",
-            });
-        }
-        let bad = |why| StateError::Invalid {
-            what: "install run",
-            why,
-        };
-        if !RUN_PHASES.contains(&self.phase.as_str()) {
-            return Err(bad("the phase is not one of running, held, ended"));
-        }
-        if let Some(outcome) = &self.outcome
-            && !RUN_OUTCOMES.contains(&outcome.as_str())
-        {
-            return Err(bad(
-                "the outcome is not one of succeeded, failed, interrupted",
-            ));
-        }
-        opt_text("install reason", self.why.as_deref(), MAX_NAME_BYTES)?;
-        let finished = self.outcome.is_some() && self.ended_ms.is_some();
-        if (self.outcome.is_some() || self.ended_ms.is_some()) != finished {
-            return Err(bad("an outcome and an end time come together"));
-        }
-        match self.phase.as_str() {
-            "ended" if !finished => Err(bad("an ended run has an outcome and an end time")),
-            "running" if finished => Err(bad("a running run has no outcome or end time")),
-            // A held run is open; with an outcome it is one whose installer is gone and whose
-            // host is waiting for a check, and it carries the reason.
-            "held" if finished != self.why.is_some() => Err(bad(
-                "a held run has a reason exactly when it has an outcome",
-            )),
-            "running" | "ended" if self.why.is_some() => Err(bad("only a held run has a reason")),
-            _ => Ok(()),
-        }
-    }
+    text("inventory", &entry.payload, MAX_INVENTORY_BYTES)
 }
 
 /// A mark is stored as a signed 64-bit integer.

@@ -52,20 +52,15 @@ fn every_kind_of_pane_round_trips() {
 }
 
 #[test]
-fn projected_shares_round_trip_without_serializing_a_window_list() {
+fn the_window_shares_of_an_earlier_build_are_ignored_and_not_written_again() {
     let tree = PaneTree::pane(PaneLaunch::Local { folder: None });
-    let key = format!(r#"{}:[0,["row",0,1]]:desktop:0"#, "b".repeat(64));
-    let ratios = WindowRatios::from([(key, vec![37.0, 63.0])]);
-    let text = JsonPaneTrees.encode_with_ratios(&tree, &ratios);
-    assert_eq!(
-        JsonPaneTrees.decode_with_ratios(&text).unwrap(),
-        (tree.clone(), ratios)
-    );
-    let bad = text.replace("[37.0,63.0]", "[null,63.0]");
-    assert_eq!(
-        JsonPaneTrees.decode_with_ratios(&bad).unwrap(),
-        (tree, WindowRatios::new())
-    );
+    let text = JsonPaneTrees.encode(&tree);
+    let key = format!(r#"{}:[0,[\"row\",0,1]]:desktop:0"#, "b".repeat(64));
+    for ratios in [format!(r#"{{"{key}":[37.0,63.0]}}"#), "[null]".to_owned()] {
+        let old = text.replacen('{', &format!(r#"{{"windowRatios":{ratios},"#), 1);
+        assert_eq!(JsonPaneTrees.decode(&old).unwrap(), tree);
+    }
+    assert!(!text.contains("windowRatios"));
 }
 
 #[test]

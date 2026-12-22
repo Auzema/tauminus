@@ -170,7 +170,7 @@ mod tests {
     fn key(id: &str) -> SessionKey {
         SessionKey::new(
             HostRef::Local,
-            RuntimeInstance::tmux(42, 1000),
+            RuntimeInstance::parse("tmux:42:1000").unwrap(),
             RuntimeId::parse(id).unwrap(),
         )
     }

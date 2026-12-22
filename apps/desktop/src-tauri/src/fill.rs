@@ -37,9 +37,7 @@ impl From<FillError> for CommandError {
             FillError::NoHost | FillError::NoIdentity => {
                 Self::new(ErrorCode::NotFound, error.to_string())
             }
-            FillError::AgentPane | FillError::TmuxClient => {
-                Self::new(ErrorCode::NotAllowed, error.to_string())
-            }
+            FillError::AgentPane => Self::new(ErrorCode::NotAllowed, error.to_string()),
             FillError::NoPassword | FillError::Telnet | FillError::Changed => {
                 Self::new(ErrorCode::InvalidArgument, error.to_string())
             }
@@ -78,7 +76,6 @@ fn offer_view(offer: Result<Offer, FillError>) -> Result<Option<FillOfferView>, 
         })),
         Err(
             FillError::AgentPane
-            | FillError::TmuxClient
             | FillError::NoHost
             | FillError::NoIdentity
             | FillError::NoPassword
@@ -126,15 +123,6 @@ mod tests {
         assert!(offer_view(Err(FillError::AgentPane)).unwrap().is_none());
         assert_eq!(
             CommandError::from(FillError::AgentPane).code,
-            ErrorCode::NotAllowed
-        );
-    }
-
-    #[test]
-    fn a_tmux_client_is_offered_nothing_and_its_fill_is_not_allowed() {
-        assert!(offer_view(Err(FillError::TmuxClient)).unwrap().is_none());
-        assert_eq!(
-            CommandError::from(FillError::TmuxClient).code,
             ErrorCode::NotAllowed
         );
     }

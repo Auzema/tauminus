@@ -1,314 +1,47 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The install flow against a scripted host: facts, steps and probe groups answer from tables,
-//! and every request is recorded.
+//! The dependency check against a scripted host: the facts read and the probe groups answer from
+//! tables.
 
+use super::dependencies::{DependencyStatus, HostDependency, dependencies};
 use super::*;
-use crate::ports::{ExecRequest, ExecSink, HostExec};
+use crate::ports::ExecRequest;
 use crate::preflight::{HostBindings, InventoryStore};
 use crate::state::StateError;
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::sync::PoisonError;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use tauminus_domain::HostId;
+use tauminus_domain::preflight::{
+    CheckStatus, Discovery, HostInventory, LatestRelease, ProbeResult, SignIn,
+};
+use tauminus_domain::{HostId, agent_release};
 use tokio::sync::Notify;
 
-mod alpine;
-mod dependencies_test;
-mod flow;
-mod homebrew;
-mod matrix;
-mod model;
-mod orders;
-mod records;
-mod runs;
-mod stopping;
-
-const FACTS_APT_USER: &str = "uid\t1000\t\nuser\tdeploy\t\nos\tLinux\t\nmanager\tapt-get\t/usr/bin/apt-get\ntool\tsudo\t/usr/bin/sudo\ntool\tenv\t/usr/bin/env\ntool\tsh\t/usr/bin/bash\ntool\tps\t/usr/bin/ps\ntool\tawk\t/usr/bin/mawk\ntool\tid\t/usr/bin/id\ntool\tmkfifo\t/usr/bin/mkfifo\ntool\trm\t/usr/bin/rm\npathdirs\t/usr/bin:/bin:/usr/sbin:/sbin\t\ntool\ttrue\t/usr/bin/true\nsudo\tyes\t\n";
-const TMUX_34: &str = "found\ttmux\t/usr/bin/tmux\ttmux 3.4\u{1f}0\u{1f}\tunknown\tno\n";
-
-/// What a scripted step does.
-#[derive(Clone)]
-enum Reply {
-    Exit(i32, &'static str),
-    /// This many bytes of output in chunks, then this exit code.
-    Big(usize, i32),
-    Lost,
-    /// The link drops after the command was sent and before its pid marker arrived.
-    LostUnmarked,
-    /// The channel closed with no exit report from the server: what the adapter returns for it.
-    ClosedWithoutExit,
-    Hang,
-    /// Prints this text, then runs until it is stopped.
-    SayThenHang(&'static str),
-    /// Waits for the gate, then exits 0.
-    Gate(Arc<Notify>),
-    SpawnFails,
+fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Seen {
-    Facts,
-    Idle,
-    /// The no-op check a plan makes to prove its recovery can run.
-    Dry,
-    Probe(String),
-    Step(Vec<String>),
-}
-
-type StepTable = Arc<dyn Fn(&[String]) -> Reply + Send + Sync>;
 
 struct Host {
-    server: Mutex<String>,
     facts: Mutex<String>,
-    runtimes: Mutex<Result<String, ExecError>>,
-    steps: Mutex<StepTable>,
-    seen: Mutex<Vec<Seen>>,
-    requests: Mutex<Vec<ExecRequest>>,
-    /// What the check for a running package manager answers, in order; `idle` when empty.
-    idle: Mutex<VecDeque<&'static str>>,
-    /// Runs while the facts probe is answered, as an edit that lands during the read.
+    /// Runs while the facts read is answered, as an edit that lands during the read.
     on_facts: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
-    /// The fake spawns the command before it looks at a stop request, as the local adapter does.
-    spawn_first: AtomicBool,
-    /// The fake reports a stop as confirmed, as an adapter that saw the exit does.
-    confirm_stops: AtomicBool,
-    /// While set, the runtimes probe of a check waits for this gate once it has started, and
-    /// `probing` is told: a check that is in the middle of sampling the host.
-    probe_gate: Mutex<Option<Arc<Notify>>>,
-    probing: Notify,
     /// While set, the facts read waits for this gate once it has started, and `reading_facts` is
-    /// told: a confirmation in the middle of reading the host again.
+    /// told.
     facts_gate: Mutex<Option<Arc<Notify>>>,
     reading_facts: Notify,
-    /// Runs while the check for a running package manager is answered.
-    on_idle: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
-    /// Runs while the runtimes group of a check is answered.
-    on_runtimes: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
-    /// While set, a stoppable call waits for this gate before its dispatch check, as an SSH
-    /// adapter waits for a channel to open. `opening` is told when a call starts to wait.
-    open_gate: Mutex<Option<Arc<Notify>>>,
-    opening: Notify,
-    /// Each step prints its pid marker first, as the step script does. Off, a step says nothing of
-    /// its pid: a link that dropped, or a banner, before the marker.
-    marker: AtomicBool,
-    next_pid: std::sync::atomic::AtomicU32,
-    /// The exit code of a step that waits on a gate, once it is released.
-    gate_exit: std::sync::atomic::AtomicI32,
-    /// A step that waits on a gate loses its link when it is released.
-    gate_lost: AtomicBool,
-    /// Stoppable calls that the dispatch check refused: the channel was closed, nothing sent.
-    refused: AtomicUsize,
-    /// The tokens of the steps the host was asked to run, in order.
-    tokens: Mutex<Vec<String>>,
-    /// The steps whose process is still on the host: its shell, with the token in its command
-    /// line. A step that exits is taken out; one whose link dropped or that was stopped stays,
-    /// when `survive` is set.
-    live: Mutex<std::collections::HashSet<String>>,
-    /// A step the client lost keeps running on the host, as a real one does.
-    survive: AtomicBool,
-    /// The check cannot see the process list: the answer is `unknown`.
-    blind: AtomicBool,
-    /// Before each step the connection prints a marker-shaped line that carries no step token.
-    forge: AtomicBool,
-    /// The command line each step's shell has on the host, by token, as `ps` shows it.
-    lines: Mutex<HashMap<String, String>>,
-    /// A `ps` that cuts every command line at 2048 bytes, as a `BusyBox` one does.
-    truncates: AtomicBool,
-    /// `sudo -n` asks for a password: a check that goes through it gets no answer.
-    sudo_ok: AtomicBool,
-    /// The dry check of a plan's recovery does not come back with its frame: a program of the
-    /// check does not run.
-    dry_fails: AtomicBool,
-    /// What the check of each other probe group (an agent CLI's) prints.
+    /// What the check of each agent CLI prints.
     groups: Mutex<HashMap<String, String>>,
-    /// An installer that runs as root outlives the shell above it. Only a check that goes through
-    /// `sudo` sees it: the host hides root's processes from the account.
-    root_child: AtomicBool,
-}
-
-/// The script a request carries: a step's in its environment, a stop check's as the word after
-/// `tauminus-probe`.
-fn carried_script(request: &ExecRequest) -> Option<String> {
-    request
-        .env
-        .iter()
-        .find(|(name, _)| name == commands::SCRIPT_VAR)
-        .map(|(_, value)| value.clone())
-        .or_else(|| {
-            let at = request.argv.iter().position(|w| w == "tauminus-probe")?;
-            request.argv.get(at + 1).cloned()
-        })
-}
-
-/// The words of a step request after its `$0` (`tauminus-step-<token>`): the plan's own words.
-pub(super) fn step_words(request: &ExecRequest) -> &[String] {
-    request
-        .argv
-        .iter()
-        .position(|w| w.starts_with(commands::STEP_NAME))
-        .map_or(&[][..], |at| &request.argv[at + 1..])
-}
-
-/// Whether a request is a check for a running installer.
-fn is_idle_request(request: &ExecRequest) -> bool {
-    Host::classify_quiet(request) == Some(Seen::Idle)
-}
-
-/// A reply cut at `cap` bytes and flagged truncated, as the adapters cut one. A streamed call keeps
-/// no output.
-fn cut(code: i32, text: &str, cap: usize, streamed: bool) -> ExecOutput {
-    let bytes = text.as_bytes();
-    ExecOutput {
-        code: Some(code),
-        post_pin_error: None,
-        stderr: Vec::new(),
-        stopped_at_cap: !streamed && bytes.len() > cap,
-        stdout: if streamed {
-            Vec::new()
-        } else {
-            bytes[..bytes.len().min(cap)].to_vec()
-        },
-        truncated: !streamed && bytes.len() > cap,
-    }
 }
 
 impl Host {
-    fn new(facts: &str) -> Arc<Self> {
-        Arc::new(Self {
-            server: Mutex::new("3.3a\n".into()),
-            facts: Mutex::new(facts.to_owned()),
-            runtimes: Mutex::new(Ok(String::new())),
-            steps: Mutex::new(Arc::new(|_| Reply::Exit(0, "ok\n"))),
-            seen: Mutex::new(Vec::new()),
-            requests: Mutex::new(Vec::new()),
-            idle: Mutex::default(),
-            on_facts: Mutex::new(None),
-            on_runtimes: Mutex::new(None),
-            on_idle: Mutex::new(None),
-            probe_gate: Mutex::new(None),
-            probing: Notify::new(),
-            facts_gate: Mutex::new(None),
-            reading_facts: Notify::new(),
-            spawn_first: AtomicBool::new(false),
-            confirm_stops: AtomicBool::new(false),
-            open_gate: Mutex::new(None),
-            opening: Notify::new(),
-            marker: AtomicBool::new(true),
-            next_pid: std::sync::atomic::AtomicU32::new(1000),
-            gate_exit: std::sync::atomic::AtomicI32::new(0),
-            gate_lost: AtomicBool::new(false),
-            refused: AtomicUsize::new(0),
-            tokens: Mutex::default(),
-            live: Mutex::default(),
-            survive: AtomicBool::new(false),
-            blind: AtomicBool::new(false),
-            forge: AtomicBool::new(false),
-            lines: Mutex::default(),
-            truncates: AtomicBool::new(false),
-            sudo_ok: AtomicBool::new(true),
-            root_child: AtomicBool::new(false),
-            dry_fails: AtomicBool::new(false),
-            groups: Mutex::default(),
-        })
-    }
-
     fn set_facts(&self, facts: &str) {
         *locked(&self.facts) = facts.to_owned();
     }
 
-    fn set_runtimes(&self, reply: Result<&str, ExecError>) {
-        *locked(&self.runtimes) = reply.map(str::to_owned);
-    }
-
     fn during_facts(&self, hook: impl Fn() + Send + Sync + 'static) {
         *locked(&self.on_facts) = Some(Arc::new(hook));
-    }
-
-    fn during_idle(&self, hook: impl Fn() + Send + Sync + 'static) {
-        *locked(&self.on_idle) = Some(Arc::new(hook));
-    }
-
-    fn during_runtimes(&self, hook: impl Fn() + Send + Sync + 'static) {
-        *locked(&self.on_runtimes) = Some(Arc::new(hook));
-    }
-
-    /// The processes of every step the host was asked to run have ended.
-    fn end_steps(&self) {
-        locked(&self.live).clear();
-    }
-
-    /// Whether a `ps` of the host shows the step's token to a check: its shell is there, and the
-    /// token is whole within the reach of the check on the line `ps` prints (cut at 2048 bytes when
-    /// the `ps` does that).
-    fn token_visible(&self, token: &str) -> bool {
-        if !locked(&self.live).contains(token) {
-            return false;
-        }
-        let lines = locked(&self.lines);
-        let Some(line) = lines.get(token) else {
-            return false;
-        };
-        let shown = if self.truncates.load(Ordering::SeqCst) {
-            &line[..line.len().min(2048)]
-        } else {
-            line.as_str()
-        };
-        let needle = format!("{}{token}", commands::STEP_NAME);
-        shown
-            .find(&needle)
-            .is_some_and(|at| at + needle.len() <= facts::TOKEN_REACH)
-    }
-
-    fn step_tokens(&self) -> Vec<String> {
-        locked(&self.tokens).clone()
-    }
-
-    fn answer_idle(&self, replies: &[&'static str]) {
-        *locked(&self.idle) = replies.iter().copied().collect();
-    }
-
-    fn on_step(&self, table: impl Fn(&[String]) -> Reply + Send + Sync + 'static) {
-        *locked(&self.steps) = Arc::new(table);
-    }
-
-    fn steps_run(&self) -> Vec<Vec<String>> {
-        locked(&self.seen)
-            .iter()
-            .filter_map(|s| match s {
-                Seen::Step(words) => Some(words.clone()),
-                _ => None,
-            })
-            .collect()
-    }
-
-    fn idle_checks(&self) -> usize {
-        locked(&self.seen)
-            .iter()
-            .filter(|s| matches!(s, Seen::Idle))
-            .count()
-    }
-
-    fn probes_run(&self) -> usize {
-        locked(&self.seen)
-            .iter()
-            .filter(|s| matches!(s, Seen::Probe(_)))
-            .count()
-    }
-
-    fn group_output(&self, group: &str) -> Result<String, ExecError> {
-        match group {
-            "os" => Ok("found\tLinux\tx86_64\t6.12\tunknown\tno\n".to_owned()),
-            "access" => Ok("found\tdeploy\t1000\t\tunknown\tno\n".to_owned()),
-            "runtimes" => {
-                let hook = locked(&self.on_runtimes).clone();
-                if let Some(hook) = hook {
-                    hook();
-                }
-                locked(&self.runtimes).clone()
-            }
-            other => Ok(locked(&self.groups).get(other).cloned().unwrap_or_default()),
-        }
     }
 
     /// The host has `cli` at `path`, and its `--version` prints `version`.
@@ -319,231 +52,11 @@ impl Host {
         );
     }
 
-    fn classify_quiet(request: &ExecRequest) -> Option<Seen> {
-        let carried = carried_script(request)?;
-        let is_check = carried == crate::preflight::payload(&facts::idle_script(true))
-            || carried == crate::preflight::payload(&facts::idle_script(false));
-        let at = request.argv.iter().position(|w| w == "tauminus-probe")?;
-        let dry = request.argv.get(at + 9).map(String::as_str) == Some("dry");
-        is_check.then_some(if dry { Seen::Dry } else { Seen::Idle })
-    }
-
-    fn classify(request: &ExecRequest) -> Seen {
-        if request.argv == crate::host_access::server_version_request().argv {
-            return Seen::Probe("server-version".into());
-        }
-        let script = request.argv.get(2).map_or("", String::as_str);
-        if request.argv.iter().any(|w| *w == facts::script()) {
-            return Seen::Facts;
-        }
-        if let Some(carried) = carried_script(request) {
-            if carried == crate::preflight::payload(&facts::idle_script(true))
-                || carried == crate::preflight::payload(&facts::idle_script(false))
-            {
-                return Self::classify_quiet(request).unwrap_or(Seen::Idle);
-            }
-            if carried == crate::preflight::payload(commands::STEP_SCRIPT)
-                || carried == crate::preflight::payload(&commands::step_script(StepRole::Install))
-            {
-                return Seen::Step(step_words(request).to_vec());
-            }
-        }
-        for group in crate::preflight::probe_groups() {
-            if crate::preflight::probe_argv(OsFamily::Posix, group, None).get(2)
-                == Some(&script.to_owned())
-            {
-                return Seen::Probe(group.to_owned());
-            }
-        }
-        panic!("a request no test expects: {:?}", request.argv);
-    }
-
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one fake host answers every kind of request, in one match"
-    )]
-    async fn answer(
-        &self,
-        request: ExecRequest,
-        sink: Option<ExecSink<'_>>,
-    ) -> Result<ExecOutput, ExecError> {
-        let seen = Self::classify(&request);
-        // The words of a check start at `tauminus-probe`: the script, the paths of `ps`,
-        // `awk` and `id`, the token, the programs, the two halves of the step token and the mode.
-        // A check through `sudo` has the same words behind the sudo ones.
-        let at = request.argv.iter().position(|w| w == "tauminus-probe");
-        let word = |n: usize| at.and_then(|at| request.argv.get(at + n)).cloned();
-        let token = match Self::classify_quiet(&request) {
-            Some(Seen::Idle | Seen::Dry) => word(5).unwrap_or_default(),
-            Some(_) => step_words(&request).first().cloned().unwrap_or_default(),
-            None => request.argv.last().cloned().unwrap_or_default(),
-        };
-        // The step token of an idle check, joined from its two halves as the script does.
-        let step_looked_for = format!(
-            "{}{}",
-            word(7).unwrap_or_default(),
-            word(8).unwrap_or_default()
-        );
-        let elevated = request
-            .argv
-            .first()
-            .is_some_and(|w| w.rsplit('/').next() == Some("sudo"));
-        // The token of a step is the `$0` of its shell.
-        let step_token = request
-            .argv
-            .iter()
-            .find_map(|name| name.strip_prefix(commands::STEP_NAME))
-            .unwrap_or_default()
-            .to_owned();
-        locked(&self.seen).push(seen.clone());
-        let cap = request.max_output;
-        let request_line = request.argv.join(" ");
-        locked(&self.requests).push(request);
-        // The limit is enforced as the adapters enforce it: what is past it is dropped and the
-        // output is flagged truncated.
-        let done = |code: i32, text: &str| cut(code, text, cap, sink.is_some());
-        let emit = |text: &[u8]| {
-            if let Some(sink) = sink {
-                sink(text);
-            }
-        };
-        match seen {
-            Seen::Facts => {
-                let gate = locked(&self.facts_gate).clone();
-                if let Some(gate) = gate {
-                    self.reading_facts.notify_one();
-                    gate.notified().await;
-                }
-                let hook = locked(&self.on_facts).clone();
-                if let Some(hook) = hook {
-                    hook();
-                }
-                // A login banner before and after, outside the frame the script prints.
-                let facts = locked(&self.facts).clone();
-                // A host with no `/usr/bin/env` or `/bin/sh`: the launcher itself fails.
-                if let Some(code) = facts.strip_prefix("exit:") {
-                    return Ok(done(code.parse().unwrap(), ""));
-                }
-                let framed = format!("tauminus-begin {token}\n{facts}tauminus-end {token}\n");
-                let body = format!("Last login: Mon Dec  4 09:30 from 10.0.0.2\n{framed}logout\n");
-                Ok(done(0, &body))
-            }
-            Seen::Dry => {
-                // A `sudo -n` that asks for a password runs nothing: no frame at all.
-                if elevated && !self.sudo_ok.load(Ordering::SeqCst) {
-                    return Ok(done(1, "sudo: a password is required\n"));
-                }
-                let reply = if self.dry_fails.load(Ordering::SeqCst) {
-                    "unknown"
-                } else {
-                    "ready"
-                };
-                Ok(done(
-                    0,
-                    &format!("tauminus-begin {token}\n{reply}\ntauminus-end {token}\n"),
-                ))
-            }
-            Seen::Idle => {
-                let hook = locked(&self.on_idle).clone();
-                if let Some(hook) = hook {
-                    hook();
-                }
-                // A `sudo -n` that asks for a password runs nothing: no frame at all.
-                if elevated && !self.sudo_ok.load(Ordering::SeqCst) {
-                    return Ok(done(1, "sudo: a password is required\n"));
-                }
-                let mut reply = locked(&self.idle).pop_front().unwrap_or("idle");
-                // As the script answers: a view that cannot see is unknown, a root installer that
-                // only a check through `sudo` can see is unknown to one that does not go through it,
-                // a process that carries the step's token is busy, and nothing of it with a good
-                // view is idle.
-                if !step_looked_for.is_empty() {
-                    if self.blind.load(Ordering::SeqCst) {
-                        reply = "unknown";
-                    } else if self.root_child.load(Ordering::SeqCst) {
-                        reply = if elevated { "busy" } else { "unknown" };
-                    } else if self.token_visible(&step_looked_for) {
-                        reply = "busy";
-                    }
-                }
-                Ok(done(
-                    0,
-                    &format!(
-                        "Last login: Mon Dec  4 09:30 from 10.0.0.2\ntauminus-begin {token}\n{reply}\ntauminus-end {token}\n"
-                    ),
-                ))
-            }
-            Seen::Probe(group) => {
-                if group == "server-version" {
-                    return Ok(done(0, &locked(&self.server)));
-                }
-                if group == "runtimes" {
-                    let gate = locked(&self.probe_gate).clone();
-                    if let Some(gate) = gate {
-                        self.probing.notify_one();
-                        gate.notified().await;
-                    }
-                }
-                self.group_output(&group).map(|text| done(0, &text))
-            }
-            Seen::Step(words) => {
-                let table = Arc::clone(&locked(&self.steps));
-                let reply = table(&words);
-                locked(&self.tokens).push(step_token.clone());
-                locked(&self.lines).insert(step_token.clone(), request_line);
-                if self.survive.load(Ordering::SeqCst) {
-                    locked(&self.live).insert(step_token.clone());
-                }
-                // What the connection printed before the step could know its token.
-                if self.forge.load(Ordering::SeqCst) {
-                    emit(format!("tauminus-marker {} 4242\n", "f".repeat(32)).as_bytes());
-                }
-                // Every step prints its marker first, unless the link drops before it can.
-                if self.marker.load(Ordering::SeqCst) && !matches!(reply, Reply::LostUnmarked) {
-                    let pid = self.next_pid.fetch_add(1, Ordering::SeqCst);
-                    emit(format!("tauminus-marker {step_token} {pid}\n").as_bytes());
-                }
-                // A step that ends on its own is gone from the host with its shell.
-                let exits = matches!(reply, Reply::Exit(..) | Reply::Big(..) | Reply::SpawnFails);
-                if exits {
-                    locked(&self.live).remove(&step_token);
-                }
-                match reply {
-                    Reply::Exit(code, text) => {
-                        emit(text.as_bytes());
-                        Ok(done(code, text))
-                    }
-                    Reply::Big(total, code) => {
-                        emit(b"sudo: a password is required\n");
-                        let chunk = vec![b'z'; 8191];
-                        let mut sent = 0;
-                        while sent < total {
-                            emit(&chunk);
-                            emit(b"\n");
-                            sent += chunk.len() + 1;
-                        }
-                        Ok(done(code, ""))
-                    }
-                    Reply::Lost | Reply::LostUnmarked => Err(ExecError::Unreachable("gone".into())),
-                    Reply::ClosedWithoutExit => Err(ExecError::Unreachable(
-                        "the channel closed without an exit report".into(),
-                    )),
-                    Reply::Hang => std::future::pending().await,
-                    Reply::SayThenHang(text) => {
-                        emit(text.as_bytes());
-                        std::future::pending().await
-                    }
-                    Reply::Gate(gate) => {
-                        gate.notified().await;
-                        if self.gate_lost.load(Ordering::SeqCst) {
-                            return Err(ExecError::Unreachable("the link dropped".into()));
-                        }
-                        locked(&self.live).remove(&step_token);
-                        Ok(done(self.gate_exit.load(Ordering::SeqCst), "done\n"))
-                    }
-                    Reply::SpawnFails => Err(ExecError::Spawn("no such program".into())),
-                }
-            }
+    fn group_output(&self, group: &str) -> String {
+        match group {
+            "os" => "found\tLinux\tx86_64\t6.12\tunknown\tno\n".to_owned(),
+            "access" => "found\tdeploy\t1000\t\tunknown\tno\n".to_owned(),
+            other => locked(&self.groups).get(other).cloned().unwrap_or_default(),
         }
     }
 }
@@ -553,97 +66,64 @@ impl HostExec for Host {
         &'a self,
         _: &'a HostRef,
         request: ExecRequest,
-    ) -> BoxFuture<'a, Result<ExecOutput, ExecError>> {
-        Box::pin(self.answer(request, None))
-    }
-
-    fn run_streaming<'a>(
-        &'a self,
-        _: &'a HostRef,
-        request: ExecRequest,
-        sink: ExecSink<'a>,
-    ) -> BoxFuture<'a, Result<ExecOutput, ExecError>> {
-        Box::pin(self.answer(request, Some(sink)))
-    }
-
-    fn run_stoppable<'a>(
-        &'a self,
-        _: &'a HostRef,
-        request: ExecRequest,
-        sink: ExecSink<'a>,
-        stop: crate::ports::StopSignal,
-        _escalate: bool,
-        dispatch: crate::ports::Dispatch,
-    ) -> BoxFuture<'a, Result<crate::ports::Run, ExecError>> {
+    ) -> BoxFuture<'a, Result<crate::ports::ExecOutput, crate::ports::ExecError>> {
         Box::pin(async move {
-            let gate = locked(&self.open_gate).clone();
-            if let Some(gate) = gate {
-                self.opening.notify_one();
-                gate.notified().await;
-            }
-            // The dispatch check right before the send, as every adapter makes it.
-            if !dispatch().await {
-                self.refused.fetch_add(1, Ordering::SeqCst);
-                return Ok(crate::ports::Run::NotSent);
-            }
-            if self.spawn_first.load(Ordering::SeqCst) {
-                // The command starts before the stop request is looked at.
-                return self
-                    .answer(request, Some(sink))
-                    .await
-                    .map(crate::ports::Run::Finished);
-            }
-            let mut stop = stop;
-            let stopped = async {
-                if stop.wait_for(|asked| *asked).await.is_err() {
-                    std::future::pending::<()>().await;
+            let stdout = if request.argv.contains(&facts::script()) {
+                let gate = locked(&self.facts_gate).clone();
+                if let Some(gate) = gate {
+                    self.reading_facts.notify_one();
+                    gate.notified().await;
                 }
+                let hook = locked(&self.on_facts).clone();
+                if let Some(hook) = hook {
+                    hook();
+                }
+                let token = request.argv.last().unwrap();
+                let facts = locked(&self.facts).clone();
+                // A login banner before and after, outside the frame the script prints.
+                format!(
+                    "Last login: now\ntauminus-begin {token}\n{facts}tauminus-end {token}\nlogout\n"
+                )
+            } else {
+                let group = crate::preflight::probe_groups()
+                    .into_iter()
+                    .find(|group| {
+                        crate::preflight::probe_argv(OsFamily::Posix, group, None).get(2)
+                            == request.argv.get(2)
+                    })
+                    .unwrap_or_else(|| panic!("a request no test expects: {:?}", request.argv));
+                self.group_output(group)
             };
-            tokio::select! {
-                biased;
-                () = stopped => Ok(crate::ports::Run::Stopped {
-                    confirmed: self.confirm_stops.load(Ordering::SeqCst),
-                }),
-                done = self.answer(request, Some(sink)) => done.map(crate::ports::Run::Finished),
-            }
+            Ok(crate::ports::ExecOutput {
+                code: Some(0),
+                post_pin_error: None,
+                stdout: stdout.into_bytes(),
+                stderr: Vec::new(),
+                truncated: false,
+                stopped_at_cap: false,
+            })
         })
     }
 }
 
 struct Leases {
     host: Arc<Host>,
-    binding: Mutex<Binding>,
     live: AtomicBool,
     family: Mutex<OsFamily>,
-    taken: AtomicUsize,
 }
 
 impl InstallLeases for Leases {
     fn lease<'a>(&'a self, _: &'a HostRef) -> BoxFuture<'a, Result<InstallLease, Refusal>> {
         Box::pin(async {
-            self.taken.fetch_add(1, Ordering::SeqCst);
             if !self.live.load(Ordering::SeqCst) {
                 return Err(Refusal::NoLiveLink);
             }
-            let binding = locked(&self.binding).clone();
             Ok(InstallLease {
                 exec: Arc::clone(&self.host) as Arc<dyn HostExec>,
                 family: *locked(&self.family),
-                endpoint: binding
-                    .as_ref()
-                    .map_or_else(String::new, |b| format!("ops@{b}.example:22")),
-                binding,
+                binding: Some("b1".into()),
             })
         })
-    }
-}
-
-/// The saved list: one host, `web`, until a test removes it.
-struct Hosts(Mutex<Option<String>>);
-
-impl InstallHosts for Hosts {
-    fn label(&self, _: &HostRef) -> Option<String> {
-        locked(&self.0).clone()
     }
 }
 
@@ -656,20 +136,11 @@ impl Clock for TestClock {
 }
 
 #[derive(Default)]
-struct Memory {
-    inventory: Mutex<HostInventory>,
-    on_put: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
-}
-
-impl Memory {
-    fn during_put(&self, hook: impl Fn() + Send + Sync + 'static) {
-        *locked(&self.on_put) = Some(Arc::new(hook));
-    }
-}
+struct Memory(Mutex<HostInventory>);
 
 impl InventoryStore for Memory {
     fn get<'a>(&'a self, _: &'a HostRef) -> BoxFuture<'a, Result<HostInventory, StateError>> {
-        Box::pin(async { Ok(locked(&self.inventory).clone()) })
+        Box::pin(async { Ok(locked(&self.0).clone()) })
     }
     fn put<'a>(
         &'a self,
@@ -678,11 +149,7 @@ impl InventoryStore for Memory {
         _: i64,
     ) -> BoxFuture<'a, Result<(), StateError>> {
         Box::pin(async move {
-            let hook = locked(&self.on_put).clone();
-            if let Some(hook) = hook {
-                hook();
-            }
-            *locked(&self.inventory) = inventory.clone();
+            *locked(&self.0) = inventory.clone();
             Ok(())
         })
     }
@@ -696,250 +163,14 @@ impl HostBindings for Bind {
     }
 }
 
-#[derive(Default)]
-struct Recorder {
-    steps: Mutex<Vec<String>>,
-    lines: Mutex<Vec<String>>,
-}
-
-impl InstallEvents for Recorder {
-    fn step(&self, index: usize, total: usize, command: &str) {
-        locked(&self.steps).push(format!("{index}/{total} {command}"));
-    }
-    fn log(&self, line: &str) {
-        locked(&self.lines).push(line.to_owned());
-    }
-}
-
-/// A write the store refused.
-#[derive(Clone)]
-pub(super) struct Failure {
-    /// It would have created a row that did not exist.
-    creates: bool,
-    /// It closed an interruption: an ended row for an older run, or a row that stops carrying one.
-    closes: bool,
-    ids: Vec<String>,
-}
-
-/// The durable runs, in memory. `fail_puts` makes every write fail, `fail_open` the read.
-#[derive(Default)]
-pub(super) struct Runs {
-    rows: Mutex<Vec<StoredRun>>,
-    fail_puts: AtomicBool,
-    fail_open: AtomicBool,
-    /// While set, a write of a run awaiting a check waits for `release` before it lands.
-    hold_awaiting: AtomicBool,
-    /// `open` answers newest first: recovery must not depend on the order of the rows.
-    reverse_open: AtomicBool,
-    release: Notify,
-    /// While set, a write that closes an interruption waits for `release_close`.
-    hold_closes: AtomicBool,
-    release_close: Notify,
-    /// While set, an atomic write of several rows waits for `release_batch` before it is judged.
-    hold_batches: AtomicBool,
-    release_batch: Notify,
-    /// Writes taken so far, one per `put` or `put_all`.
-    calls: AtomicUsize,
-    /// The write (counted from 1) that fails, once.
-    fail_at: Mutex<Option<usize>>,
-    /// While set, the write that records a new step waits for `release_step`.
-    hold_steps: AtomicBool,
-    release_step: Notify,
-    /// Step records written so far, and the one (counted from 1) that is refused, once.
-    step_writes: AtomicUsize,
-    /// Step records refused so far.
-    step_refusals: AtomicUsize,
-    fail_step: Mutex<Option<usize>>,
-    /// Each write that failed: whether it created a row that did not exist, and the ids in it.
-    failed: Mutex<Vec<Failure>>,
-    /// The next writes that close an interruption are refused, this many of them.
-    fail_closes: AtomicUsize,
-    /// Called with each run as it is written.
-    seen: Mutex<Vec<StoredRun>>,
-    /// The runs of each `put_all`, in order: one entry per atomic write.
-    batches: Mutex<Vec<Vec<(String, RunPhase)>>>,
-}
-
-impl Runs {
-    fn rows(&self) -> Vec<StoredRun> {
-        locked(&self.rows).clone()
-    }
-}
-
-impl Runs {
-    /// Counts one write and says whether the injected failure is this one.
-    fn fails(&self, runs: &[StoredRun]) -> bool {
-        let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
-        let stored = locked(&self.rows).clone();
-        let creates = runs
-            .iter()
-            .any(|run| !stored.iter().any(|r| r.record.id == run.record.id));
-        let closes = !creates
-            && runs.iter().any(|run| {
-                let ends = run.phase == RunPhase::Ended
-                    && run.outcome == Some(StoredOutcome::Interrupted)
-                    && run.why.is_none();
-                let drops = run.record.inherits_since_ms.is_none()
-                    && matches!(run.phase, RunPhase::Running | RunPhase::Held)
-                    && stored.iter().any(|r| {
-                        r.record.id == run.record.id && r.record.inherits_since_ms.is_some()
-                    });
-                ends || drops
-            });
-        let injected = {
-            let mut at = locked(&self.fail_at);
-            if *at == Some(call) {
-                *at = None;
-                true
-            } else {
-                false
-            }
-        };
-        let close_injected = closes
-            && self
-                .fail_closes
-                .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-                .is_ok();
-        if injected || close_injected || self.fail_puts.load(Ordering::SeqCst) {
-            locked(&self.failed).push(Failure {
-                creates,
-                closes,
-                ids: runs.iter().map(|r| r.record.id.clone()).collect(),
-            });
-            return true;
-        }
-        false
-    }
-
-    fn keep(&self, run: StoredRun) {
-        locked(&self.seen).push(run.clone());
-        let mut rows = locked(&self.rows);
-        match rows.iter_mut().find(|r| r.record.id == run.record.id) {
-            Some(old) => *old = run,
-            None => rows.push(run),
-        }
-    }
-}
-
-impl InstallRuns for Runs {
-    fn put(&self, run: StoredRun) -> BoxFuture<'_, Result<(), ()>> {
-        Box::pin(async move {
-            // The write that records a new step: the row is running and carries a token the
-            // stored row does not.
-            let recorded = locked(&self.rows)
-                .iter()
-                .find(|r| r.record.id == run.record.id)
-                .map(|r| r.record.step_token.clone());
-            if run.phase == RunPhase::Running
-                && !run.record.step_token.is_empty()
-                && recorded.as_ref() != Some(&run.record.step_token)
-            {
-                let n = self.step_writes.fetch_add(1, Ordering::SeqCst) + 1;
-                if self.hold_steps.load(Ordering::SeqCst) {
-                    self.release_step.notified().await;
-                }
-                let mut at = locked(&self.fail_step);
-                if *at == Some(n) {
-                    *at = None;
-                    self.step_refusals.fetch_add(1, Ordering::SeqCst);
-                    return Err(());
-                }
-                // A step record is counted by `fail_step` and not by `fail_at`: the writes that
-                // `fail_at` numbers are the same as before steps were recorded first.
-                if self.fail_puts.load(Ordering::SeqCst) {
-                    return Err(());
-                }
-                drop(at);
-                self.keep(run);
-                return Ok(());
-            }
-            if self.fails(std::slice::from_ref(&run)) {
-                return Err(());
-            }
-            if run.phase == RunPhase::AwaitingCheck && self.hold_awaiting.load(Ordering::SeqCst) {
-                self.release.notified().await;
-            }
-            if run.phase == RunPhase::Ended
-                && run.why.is_none()
-                && self.hold_closes.load(Ordering::SeqCst)
-            {
-                self.release_close.notified().await;
-            }
-            self.keep(run);
-            Ok(())
-        })
-    }
-
-    fn put_all(&self, runs: Vec<StoredRun>) -> BoxFuture<'_, Result<(), ()>> {
-        Box::pin(async move {
-            if self.hold_batches.load(Ordering::SeqCst) {
-                self.release_batch.notified().await;
-            }
-            // A batch that closes an interruption of a row that exists waits when asked to.
-            let closes = runs.iter().any(|r| {
-                r.phase == RunPhase::Ended
-                    && r.why.is_none()
-                    && r.outcome == Some(StoredOutcome::Interrupted)
-            }) && runs.iter().all(|r| {
-                locked(&self.rows)
-                    .iter()
-                    .any(|k| k.record.id == r.record.id)
-            });
-            if closes && self.hold_closes.load(Ordering::SeqCst) {
-                self.release_close.notified().await;
-            }
-            if self.fails(&runs) {
-                return Err(());
-            }
-            locked(&self.batches).push(
-                runs.iter()
-                    .map(|r| (r.record.id.clone(), r.phase))
-                    .collect(),
-            );
-            for run in runs {
-                self.keep(run);
-            }
-            Ok(())
-        })
-    }
-
-    fn delete_host(&self, host: &HostRef) -> BoxFuture<'_, Result<(), ()>> {
-        let host = host.clone();
-        Box::pin(async move {
-            locked(&self.rows).retain(|r| r.record.host != host);
-            Ok(())
-        })
-    }
-
-    fn open(&self) -> BoxFuture<'_, Result<Vec<StoredRun>, ()>> {
-        Box::pin(async move {
-            if self.fail_open.load(Ordering::SeqCst) {
-                return Err(());
-            }
-            let mut open: Vec<StoredRun> = locked(&self.rows)
-                .iter()
-                .filter(|r| r.phase != RunPhase::Ended)
-                .cloned()
-                .collect();
-            if self.reverse_open.load(Ordering::SeqCst) {
-                open.reverse();
-            }
-            Ok(open)
-        })
-    }
-}
-
 struct Rig {
     installs: Arc<HostInstalls>,
-    runs: Arc<Runs>,
     host: Arc<Host>,
     leases: Arc<Leases>,
-    hosts: Arc<Hosts>,
     clock: Arc<TestClock>,
     preflight: Arc<Preflight>,
     store: Arc<Memory>,
     bind: Arc<Bind>,
-    events: Arc<Recorder>,
     web: HostRef,
 }
 
@@ -948,98 +179,1009 @@ fn rig(facts: &str) -> Rig {
 }
 
 fn rig_with(facts: &str, releases: Option<Arc<dyn crate::ports::ReleaseRegistry>>) -> Rig {
-    let host = Host::new(facts);
+    let host = Arc::new(Host {
+        facts: Mutex::new(facts.to_owned()),
+        on_facts: Mutex::default(),
+        facts_gate: Mutex::default(),
+        reading_facts: Notify::new(),
+        groups: Mutex::default(),
+    });
     let leases = Arc::new(Leases {
         host: Arc::clone(&host),
-        binding: Mutex::new(Some("b1".into())),
         live: AtomicBool::new(true),
         family: Mutex::new(OsFamily::Posix),
-        taken: AtomicUsize::new(0),
     });
-    let hosts = Arc::new(Hosts(Mutex::new(Some("web".into()))));
     let clock = Arc::new(TestClock(AtomicU64::new(1_000_000)));
-    let store = Arc::new(Memory::default());
     let bind = Arc::new(Bind(Mutex::new(Some("b1".into()))));
+    let store = Arc::new(Memory::default());
     let preflight = Arc::new(Preflight::new(
         Arc::clone(&host) as Arc<dyn HostExec>,
         Arc::clone(&store) as Arc<dyn InventoryStore>,
         Arc::clone(&bind) as Arc<dyn HostBindings>,
     ));
-    let runs = Arc::new(Runs::default());
     let mut installs = HostInstalls::new(
         Arc::clone(&leases) as Arc<dyn InstallLeases>,
-        Arc::clone(&hosts) as Arc<dyn InstallHosts>,
         Arc::clone(&preflight),
         Arc::clone(&clock) as Arc<dyn Clock>,
-        Arc::clone(&runs) as Arc<dyn InstallRuns>,
-    )
-    .with_session_scanner(Arc::new(dependencies_test::Scanner));
+    );
     if let Some(releases) = releases {
         installs = installs.with_release_registry(releases);
     }
-    let installs = Arc::new(installs);
-    installs.observe_checks();
     Rig {
-        installs,
-        runs,
+        installs: Arc::new(installs),
         host,
         leases,
-        hosts,
         clock,
         preflight,
         store,
         bind,
-        events: Arc::default(),
         web: HostRef::Saved(HostId::parse("web").unwrap()),
     }
 }
 
-impl HostInstalls {
-    /// Whether the use case holds a slot for the host at all.
-    fn slots_of(&self, host: &HostRef) -> Option<()> {
-        locked(&self.slots).get(host).map(|_| ())
+#[tokio::test]
+async fn an_offline_host_keeps_its_last_rows_and_a_moved_one_is_refused() {
+    let r = rig("");
+    r.host
+        .has_cli("claude", "/usr/local/bin/claude", "2.1.4 (Claude Code)");
+    r.installs.check_dependencies(&r.web).await.unwrap();
+    r.leases.live.store(false, Ordering::SeqCst);
+    let failed = r.installs.check_dependencies(&r.web).await.unwrap();
+    let claude = dependencies(&failed).remove(0);
+    assert_eq!(claude.status, DependencyStatus::CheckFailed);
+    assert_eq!(claude.version.as_deref(), Some("2.1.4"));
+    // The host now points at another endpoint than the live link.
+    r.leases.live.store(true, Ordering::SeqCst);
+    *locked(&r.bind.0) = Some("b2".into());
+    assert_eq!(
+        r.installs.check_dependencies(&r.web).await.unwrap_err(),
+        Refusal::HostChanged
+    );
+}
+
+#[tokio::test]
+async fn one_check_of_a_host_runs_at_a_time() {
+    let r = rig("");
+    let gate = Arc::new(Notify::new());
+    *locked(&r.host.facts_gate) = Some(Arc::clone(&gate));
+    let installs = Arc::clone(&r.installs);
+    let web = r.web.clone();
+    let first = tokio::spawn(async move { installs.check_dependencies(&web).await });
+    r.host.reading_facts.notified().await;
+    assert_eq!(
+        r.installs.check_dependencies(&r.web).await.unwrap_err(),
+        Refusal::InProgress
+    );
+    gate.notify_one();
+    first.await.unwrap().unwrap();
+    *locked(&r.host.facts_gate) = None;
+    r.installs.check_dependencies(&r.web).await.unwrap();
+}
+
+fn found(group: &str, name: &str, path: &str, version: Option<&str>) -> ProbeResult {
+    ProbeResult {
+        group: group.into(),
+        status: CheckStatus::Found,
+        reason: None,
+        checked_ms: 10,
+        observed_ms: Some(10),
+        data: vec![Discovery {
+            name: name.into(),
+            path: path.into(),
+            version: version.map(Into::into),
+            distro_id: None,
+            signed_in: SignIn::Unknown,
+            login: false,
+            args: Vec::new(),
+            observed_ms: Some(10),
+        }],
     }
 }
 
-impl Rig {
-    /// The inventory a person has after Check environment, with no tmux.
-    async fn checked(self) -> Self {
-        self.rescan().await;
-        self
-    }
+fn status_of(inventory: &HostInventory, id: &str) -> DependencyStatus {
+    dependencies(inventory)
+        .into_iter()
+        .find(|row| row.id == id)
+        .unwrap()
+        .status
+}
 
-    async fn rescan(&self) {
-        let now = i64::try_from(self.clock.unix_ms()).unwrap();
-        self.preflight
-            .run_with(
-                &self.web,
-                OsFamily::Posix,
-                now,
-                Some("b1".into()),
-                &*self.host,
-            )
-            .await
-            .unwrap();
+#[test]
+fn a_host_never_checked_reads_as_not_checked() {
+    let inventory = HostInventory::default();
+    for (_, id) in agent_release::probed_clis() {
+        assert_eq!(
+            status_of(&inventory, id),
+            DependencyStatus::NotChecked,
+            "{id}"
+        );
     }
+}
 
-    async fn plan(&self) -> Result<PlanView, Refused> {
-        self.installs.plan(&self.web, InstallRuntime::Tmux).await
-    }
+#[test]
+fn a_found_agent_cli_reads_as_installed_with_its_version() {
+    let mut inventory = HostInventory::default();
+    inventory.probes.push(found(
+        "claude",
+        "claude",
+        "/usr/local/bin/claude",
+        Some("2.1.4"),
+    ));
+    inventory.probes.push(ProbeResult {
+        group: "codex".into(),
+        status: CheckStatus::NotFound,
+        reason: None,
+        checked_ms: 10,
+        observed_ms: Some(10),
+        data: Vec::new(),
+    });
+    let rows = dependencies(&inventory);
+    let claude = rows.iter().find(|row| row.id == "claude").unwrap();
+    assert_eq!(claude.status, DependencyStatus::Installed);
+    assert_eq!(claude.version.as_deref(), Some("2.1.4"));
+    // No package identified: the path is the whole source, with no warning.
+    assert_eq!(claude.source.as_deref(), Some("/usr/local/bin/claude"));
+    assert_eq!(claude.reason, None);
+    assert_eq!(
+        status_of(&inventory, "codex"),
+        DependencyStatus::NotInstalled
+    );
+    // Not probed in this check: still unread, never shown as missing.
+    assert_eq!(
+        status_of(&inventory, "gemini"),
+        DependencyStatus::NotChecked
+    );
+}
 
-    async fn run(&self, id: &str) -> Result<StatusView, Refused> {
-        self.installs.run(&self.web, id, &*self.events).await
-    }
+#[test]
+fn a_found_agent_cli_from_a_known_package_names_its_manager() {
+    let mut inventory = HostInventory::default();
+    inventory.probes.push(found(
+        "codex",
+        "codex",
+        "/usr/lib/node_modules/.bin/codex",
+        Some("0.9.0"),
+    ));
+    inventory.agent_sources.insert(
+        "codex".into(),
+        ("/usr/lib/node_modules/.bin/codex".into(), "npm".into()),
+    );
+    let row = dependencies(&inventory)
+        .into_iter()
+        .find(|row| row.id == "codex")
+        .unwrap();
+    assert_eq!(row.status, DependencyStatus::Installed);
+    assert_eq!(row.source.as_deref(), Some("npm"));
+    assert_eq!(row.reason, None);
+    assert!(
+        row.instructions
+            .unwrap()
+            .starts_with("Use the npm that provides codex")
+    );
+}
 
-    /// Plans and runs to the end.
-    async fn install(&self) -> StatusView {
-        let plan = self.plan().await.unwrap();
-        self.run(&plan.id).await.unwrap()
-    }
+/// npm as a table: every package asked for is kept in `asked`.
+#[derive(Default)]
+struct Releases {
+    asked: Mutex<Vec<&'static str>>,
+}
 
-    fn tmux_in_inventory(&self) -> Option<String> {
-        locked(&self.store.inventory)
-            .probe("runtimes")
-            .and_then(|p| p.data.iter().find(|d| d.name == "tmux"))
-            .and_then(|d| d.version.clone())
+impl crate::ports::ReleaseRegistry for Releases {
+    fn latest<'a>(
+        &'a self,
+        package: &'a agent_release::CliPackage,
+    ) -> BoxFuture<'a, Result<String, String>> {
+        locked(&self.asked).push(package.name);
+        Box::pin(async move {
+            match package.name {
+                "@anthropic-ai/claude-code" => Ok("2.1.5".to_owned()),
+                "@openai/codex" => Err("npm timed out".to_owned()),
+                "opencode-ai" => Ok("1.0.0".to_owned()),
+                _ => Ok("not a version".to_owned()),
+            }
+        })
     }
+}
+
+#[tokio::test]
+async fn a_check_compares_each_found_cli_with_its_newest_npm_release_and_keeps_it() {
+    let releases = Arc::new(Releases::default());
+    let r = rig_with(
+        &facts_inspecting(&["claude", "codex", "opencode", "gemini"]),
+        Some(Arc::clone(&releases) as Arc<dyn crate::ports::ReleaseRegistry>),
+    );
+    r.host
+        .has_cli("claude", "/usr/local/bin/claude", "2.1.4 (Claude Code)");
+    r.host
+        .has_cli("codex", "/usr/local/bin/codex", "codex-cli 0.9.0");
+    r.host
+        .has_cli("opencode", "/usr/local/bin/opencode", "1.0.0");
+    r.host.has_cli("gemini", "/usr/local/bin/gemini", "0.70.0");
+    let checked = r.installs.check_dependencies(&r.web).await.unwrap();
+    // All four are asked, found or not, so the requests do not tell which the host has.
+    let mut asked = locked(&releases.asked).clone();
+    asked.sort_unstable();
+    assert_eq!(
+        asked,
+        [
+            "@anthropic-ai/claude-code",
+            "@google/gemini-cli",
+            "@openai/codex",
+            "opencode-ai"
+        ]
+    );
+    let saved = r.installs.dependency_inventory(&r.web).await.unwrap();
+    assert_eq!(
+        saved.agent_latest, checked.agent_latest,
+        "kept with the inventory"
+    );
+    let rows = dependencies(&saved);
+    let row = |id: &str| rows.iter().find(|row| row.id == id).unwrap();
+    assert_eq!(row("claude").status, DependencyStatus::UpdateAvailable);
+    assert_eq!(row("claude").available_version.as_deref(), Some("2.1.5"));
+    assert_eq!(row("opencode").status, DependencyStatus::UpToDate);
+    assert_eq!(
+        row("opencode").available_version,
+        None,
+        "nothing newer to name"
+    );
+    assert_eq!(row("codex").status, DependencyStatus::Installed);
+    assert_eq!(
+        row("codex").reason.as_deref(),
+        Some("Could not read the newest release: npm timed out.")
+    );
+    // An answer that is no plain version is a failed read.
+    assert_eq!(row("gemini").status, DependencyStatus::Installed);
+    assert_eq!(
+        row("gemini").reason.as_deref(),
+        Some("Could not read the newest release: the registry gave no plain version.")
+    );
+}
+
+#[tokio::test]
+async fn a_cli_not_found_is_still_asked_for_and_its_answer_dropped() {
+    let (releases, wired) = registry();
+    let r = rig_with(&facts_inspecting(&["claude"]), wired);
+    r.host
+        .has_cli("claude", "/usr/local/bin/claude", "2.1.4 (Claude Code)");
+    let checked = r.installs.check_dependencies(&r.web).await.unwrap();
+    assert_eq!(locked(&releases.asked).len(), 4);
+    let rows = dependencies(&checked);
+    let gemini = rows.iter().find(|row| row.id == "gemini").unwrap();
+    assert_eq!(gemini.status, DependencyStatus::NotInstalled);
+    assert!(!checked.agent_latest.contains_key("gemini"));
+}
+
+#[tokio::test]
+async fn every_check_asks_once_for_each_checked_package_and_never_for_other_products() {
+    use agent_release::checked_packages;
+    use tauminus_domain::agent_product::AgentProduct;
+    let (releases, wired) = registry();
+    let r = rig_with(&facts_inspecting(&["claude", "opencode"]), wired);
+    r.host
+        .has_cli("claude", "/usr/local/bin/claude", "2.1.4 (Claude Code)");
+    r.host
+        .has_cli("opencode", "/usr/local/bin/opencode", "1.0.0");
+    let checked: Vec<_> = checked_packages()
+        .map(|(_, package)| package.name)
+        .collect();
+    for round in 1..=3 {
+        r.clock.0.store(1_000_000 + round, Ordering::SeqCst);
+        r.installs.check_dependencies(&r.web).await.unwrap();
+        let asked = locked(&releases.asked).clone();
+        // One request per checked package per check, no retry, nothing for the other
+        // catalog products, whatever the host has or the registry answers.
+        assert_eq!(asked.len(), checked.len() * usize::try_from(round).unwrap());
+        for chunk in asked.chunks(checked.len()) {
+            let mut chunk = chunk.to_vec();
+            chunk.sort_unstable();
+            let mut want = checked.clone();
+            want.sort_unstable();
+            assert_eq!(chunk, want, "round {round}");
+        }
+    }
+    assert_eq!(checked.len(), 4);
+    assert!(AgentProduct::ALL.len() > checked.len());
+}
+
+#[tokio::test]
+async fn a_native_claude_code_is_not_compared_with_the_npm_release() {
+    // The native installer's link: `~/.local/bin/claude` to a version file of its own.
+    let (releases, wired) = registry();
+    let r = rig_with(
+        &facts_resolving("claude", "/home/me/.local/share/claude/versions/2.1.5"),
+        wired,
+    );
+    // The table answers 2.1.5 for the npm package: the same numbers, another channel.
+    r.host
+        .has_cli("claude", "/usr/local/bin/claude", "2.1.5 (Claude Code)");
+    let checked = r.installs.check_dependencies(&r.web).await.unwrap();
+    assert_eq!(locked(&releases.asked).len(), 4, "asked as on any host");
+    assert!(!checked.agent_latest.contains_key("claude"));
+    let claude = dependencies(&checked).remove(0);
+    assert_eq!(claude.status, DependencyStatus::Installed, "not Up to date");
+    assert_eq!(claude.version.as_deref(), Some("2.1.5"));
+    assert_eq!(claude.available_version, None);
+    assert_eq!(claude.reason, None);
+}
+
+#[tokio::test]
+async fn opencode_from_its_cli_package_is_not_judged_by_opencode_ai() {
+    // The table answers 1.0.0 for `opencode-ai`, the copy's own version too.
+    for (target, status) in [
+        (
+            "/usr/lib/node_modules/@opencode/cli/bin/opencode.exe",
+            DependencyStatus::Installed,
+        ),
+        (
+            "/usr/lib/node_modules/opencode-ai/bin/opencode",
+            DependencyStatus::UpToDate,
+        ),
+        // A lookalike package directory is neither.
+        (
+            "/usr/lib/node_modules/opencode-ai-next/bin/opencode",
+            DependencyStatus::Installed,
+        ),
+    ] {
+        let (_, wired) = registry();
+        let r = rig_with(&facts_resolving("opencode", target), wired);
+        r.host
+            .has_cli("opencode", "/usr/local/bin/opencode", "1.0.0");
+        let checked = r.installs.check_dependencies(&r.web).await.unwrap();
+        let rows = dependencies(&checked);
+        let opencode = rows.iter().find(|row| row.id == "opencode").unwrap();
+        assert_eq!(opencode.status, status, "{target}");
+        assert_eq!(opencode.available_version, None, "{target}");
+        assert_eq!(
+            checked
+                .agent_latest
+                .get("opencode")
+                .map(|read| read.package.as_deref()),
+            (status == DependencyStatus::UpToDate).then_some(Some("opencode-ai")),
+            "{target}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_store_copy_of_an_npm_package_is_not_compared_with_npm() {
+    let node = "lib/node_modules/@google/gemini-cli/dist/index.js";
+    for (target, layout) in [
+        (
+            format!("/nix/store/abc-gemini-cli-0.70.0/{node}"),
+            "Nix store",
+        ),
+        (
+            format!("/opt/homebrew/Cellar/gemini-cli/0.70.0/libexec/{node}"),
+            "Homebrew Cellar",
+        ),
+        // Linuxbrew's older prefix: still a keg, so its row never points at npm.
+        (
+            format!("/home/me/.linuxbrew/Cellar/gemini-cli/0.70.0/libexec/{node}"),
+            "Homebrew Cellar",
+        ),
+    ] {
+        let (_, wired) = registry();
+        let r = rig_with(&facts_resolving("gemini", &target), wired);
+        r.host.has_cli("gemini", "/usr/local/bin/gemini", "0.70.0");
+        let checked = r.installs.check_dependencies(&r.web).await.unwrap();
+        assert!(!checked.agent_latest.contains_key("gemini"), "{target}");
+        let rows = dependencies(&checked);
+        let gemini = rows.iter().find(|row| row.id == "gemini").unwrap();
+        assert_eq!(gemini.status, DependencyStatus::Installed, "{target}");
+        assert_eq!(gemini.source.as_deref(), Some(layout), "{target}");
+        let instructions = gemini.instructions.as_deref().unwrap();
+        assert!(
+            !instructions.contains("Node package"),
+            "{target}: {instructions}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_current_npm_entry_point_shows_its_node_package_beside_its_npm_advice() {
+    let (_, wired) = registry();
+    let target = "/usr/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe";
+    let r = rig_with(&facts_resolving("claude", target), wired);
+    r.host
+        .has_cli("claude", "/usr/local/bin/claude", "2.1.4 (Claude Code)");
+    let checked = r.installs.check_dependencies(&r.web).await.unwrap();
+    assert_eq!(
+        checked
+            .agent_latest
+            .get("claude")
+            .and_then(|read| read.package.as_deref()),
+        Some("@anthropic-ai/claude-code")
+    );
+    let rows = dependencies(&checked);
+    let claude = rows.iter().find(|row| row.id == "claude").unwrap();
+    assert_eq!(claude.source.as_deref(), Some("Node package"));
+    assert!(
+        claude
+            .instructions
+            .as_deref()
+            .unwrap()
+            .starts_with("Use the Node package that provides claude on this host.")
+    );
+    assert!(claude.available_version.is_some() || claude.status == DependencyStatus::UpToDate);
+}
+
+/// npm whose request for `@openai/codex` stops before it answers; the rest answer as
+/// [`Releases`] does.
+#[derive(Default)]
+struct Stopping(Releases);
+
+impl crate::ports::ReleaseRegistry for Stopping {
+    fn latest<'a>(
+        &'a self,
+        package: &'a agent_release::CliPackage,
+    ) -> BoxFuture<'a, Result<String, String>> {
+        let answer = self.0.latest(package);
+        Box::pin(async move {
+            assert_ne!(package.name, "@openai/codex", "the request stops here");
+            answer.await
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_request_that_stops_reads_as_failed_and_the_others_still_land() {
+    let stopping = Arc::new(Stopping::default());
+    let r = rig_with(
+        &facts_inspecting(&["claude", "codex"]),
+        Some(Arc::clone(&stopping) as Arc<dyn crate::ports::ReleaseRegistry>),
+    );
+    r.host
+        .has_cli("claude", "/usr/local/bin/claude", "2.1.4 (Claude Code)");
+    r.host
+        .has_cli("codex", "/usr/local/bin/codex", "codex-cli 0.9.0");
+    let checked = r.installs.check_dependencies(&r.web).await.unwrap();
+    assert_eq!(locked(&stopping.0.asked).len(), 4);
+    let rows = dependencies(&checked);
+    let row = |id: &str| rows.iter().find(|row| row.id == id).unwrap();
+    assert_eq!(row("codex").status, DependencyStatus::Installed);
+    assert_eq!(
+        row("codex").reason.as_deref(),
+        Some("Could not read the newest release: the request did not finish.")
+    );
+    assert_eq!(row("claude").status, DependencyStatus::UpdateAvailable);
+    assert_eq!(row("claude").available_version.as_deref(), Some("2.1.5"));
+}
+
+/// npm that fails every request.
+#[derive(Default)]
+struct Offline {
+    asked: AtomicUsize,
+}
+
+impl crate::ports::ReleaseRegistry for Offline {
+    fn latest<'a>(
+        &'a self,
+        _: &'a agent_release::CliPackage,
+    ) -> BoxFuture<'a, Result<String, String>> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Err("npm could not be reached".to_owned()) })
+    }
+}
+
+#[tokio::test]
+async fn an_unreachable_registry_is_asked_once_per_package_and_each_matched_row_says_so() {
+    let offline = Arc::new(Offline::default());
+    let r = rig_with(
+        &facts_inspecting(&["claude", "codex"]),
+        Some(Arc::clone(&offline) as Arc<dyn crate::ports::ReleaseRegistry>),
+    );
+    r.host
+        .has_cli("claude", "/usr/local/bin/claude", "2.1.4 (Claude Code)");
+    r.host
+        .has_cli("codex", "/usr/local/bin/codex", "codex-cli 0.9.0");
+    let checked = r.installs.check_dependencies(&r.web).await.unwrap();
+    assert_eq!(offline.asked.load(Ordering::SeqCst), 4, "no retry");
+    let rows = dependencies(&checked);
+    for cli in ["claude", "codex"] {
+        let row = rows.iter().find(|row| row.id == cli).unwrap();
+        assert_eq!(row.status, DependencyStatus::Installed, "{cli}");
+        assert_eq!(
+            row.reason.as_deref(),
+            Some("Could not read the newest release: npm could not be reached."),
+            "{cli}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn without_a_registry_a_found_cli_stays_installed() {
+    let r = rig("");
+    r.host
+        .has_cli("claude", "/usr/local/bin/claude", "2.1.4 (Claude Code)");
+    let checked = r.installs.check_dependencies(&r.web).await.unwrap();
+    assert!(checked.agent_latest.is_empty());
+    let claude = dependencies(&checked).remove(0);
+    assert_eq!(claude.id, "claude");
+    assert_eq!(claude.status, DependencyStatus::Installed);
+}
+
+#[tokio::test]
+async fn a_copy_on_its_own_channel_is_still_asked_for_and_its_answer_dropped() {
+    let releases = Arc::new(Releases::default());
+    let facts_text = facts_resolving("codex", "/opt/homebrew/Cellar/codex/0.9.0/bin/codex");
+    let r = rig_with(
+        &facts_text,
+        Some(Arc::clone(&releases) as Arc<dyn crate::ports::ReleaseRegistry>),
+    );
+    r.host
+        .has_cli("codex", "/usr/local/bin/codex", "codex-cli 0.9.0");
+    let checked = r.installs.check_dependencies(&r.web).await.unwrap();
+    assert_eq!(
+        checked.agent_sources["codex"].1, "Homebrew Cellar",
+        "the fixture names the formula layout"
+    );
+    // Four requests, as for any host: the pattern says nothing about the formula.
+    assert_eq!(locked(&releases.asked).len(), 4);
+    assert!(!checked.agent_latest.contains_key("codex"));
+    let rows = dependencies(&checked);
+    let codex = rows.iter().find(|row| row.id == "codex").unwrap();
+    assert_eq!(codex.status, DependencyStatus::Installed);
+    assert_eq!(codex.reason, None);
+}
+
+#[tokio::test]
+async fn a_copy_newer_than_the_registry_says_is_not_called_up_to_date() {
+    let releases = Arc::new(Releases::default());
+    let r = rig_with(
+        &facts_inspecting(&["opencode"]),
+        Some(Arc::clone(&releases) as Arc<dyn crate::ports::ReleaseRegistry>),
+    );
+    // The table answers 1.0.0 for OpenCode.
+    r.host
+        .has_cli("opencode", "/usr/local/bin/opencode", "1.2.0");
+    let checked = r.installs.check_dependencies(&r.web).await.unwrap();
+    let rows = dependencies(&checked);
+    let opencode = rows.iter().find(|row| row.id == "opencode").unwrap();
+    assert_eq!(opencode.status, DependencyStatus::Installed);
+    assert_eq!(opencode.available_version, None);
+}
+
+fn registry() -> (
+    Arc<Releases>,
+    Option<Arc<dyn crate::ports::ReleaseRegistry>>,
+) {
+    let releases = Arc::new(Releases::default());
+    let wired = Some(Arc::clone(&releases) as Arc<dyn crate::ports::ReleaseRegistry>);
+    (releases, wired)
+}
+
+fn codex_from(target: &str) -> String {
+    facts_resolving("codex", target)
+}
+
+/// The entry point of the npm package each CLI's release is read from, under a global
+/// `node_modules`.
+fn npm_target(cli: &str) -> &'static str {
+    match cli {
+        "claude" => "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js",
+        "codex" => "/usr/lib/node_modules/@openai/codex/bin/codex.js",
+        "opencode" => "/usr/lib/node_modules/opencode-ai/bin/opencode",
+        "gemini" => "/usr/lib/node_modules/@google/gemini-cli/dist/index.js",
+        _ => unreachable!("{cli}"),
+    }
+}
+
+/// The facts read, having resolved `cli` at `/usr/local/bin/<cli>` to the file `target`,
+/// with no layout record.
+fn facts_resolving(cli: &str, target: &str) -> String {
+    format!("inspected\t{cli}\t/usr/local/bin/{cli}\ntarget\t{cli}\t{target}\n")
+}
+
+/// The facts read, having resolved each of `clis` at `/usr/local/bin/<cli>` to its npm
+/// package's entry point ([`npm_target`]).
+fn facts_inspecting(clis: &[&str]) -> String {
+    let mut text = String::new();
+    for cli in clis {
+        let _ = write!(
+            text,
+            "inspected\t{cli}\t/usr/local/bin/{cli}\ntarget\t{cli}\t{}\n",
+            npm_target(cli)
+        );
+    }
+    text
+}
+
+#[tokio::test]
+async fn a_copy_found_since_by_a_connect_check_is_not_judged_by_an_older_read() {
+    let (_, wired) = registry();
+    let r = rig_with(&facts_inspecting(&["gemini"]), wired);
+    r.host.has_cli("gemini", "/usr/local/bin/gemini", "0.70.0");
+    r.installs.check_dependencies(&r.web).await.unwrap();
+    // A newer copy arrives after the check; a reconnect's ordinary check reads it.
+    r.host.has_cli("gemini", "/usr/local/bin/gemini", "0.72.0");
+    let later = r
+        .preflight
+        .run_with(
+            &r.web,
+            OsFamily::Posix,
+            2_000_000,
+            Some("b1".into()),
+            &*r.host,
+        )
+        .await
+        .unwrap();
+    assert!(
+        later.agent_latest.contains_key("gemini"),
+        "the old read is kept"
+    );
+    let rows = dependencies(&later);
+    let gemini = rows.iter().find(|row| row.id == "gemini").unwrap();
+    assert_eq!(gemini.status, DependencyStatus::Installed);
+    assert_eq!(gemini.available_version, None);
+    assert_eq!(gemini.reason, None);
+}
+
+#[tokio::test]
+async fn a_copy_that_moves_to_its_own_channel_loses_its_earlier_read() {
+    let (_, wired) = registry();
+    let r = rig_with(&codex_from(npm_target("codex")), wired);
+    r.host
+        .has_cli("codex", "/usr/local/bin/codex", "codex-cli 0.9.0");
+    let first = r.installs.check_dependencies(&r.web).await.unwrap();
+    assert!(first.agent_latest.contains_key("codex"));
+    r.host
+        .set_facts(&codex_from("/opt/homebrew/Cellar/codex/0.9.0/bin/codex"));
+    let second = r.installs.check_dependencies(&r.web).await.unwrap();
+    assert!(!second.agent_latest.contains_key("codex"));
+}
+
+#[tokio::test]
+async fn a_failed_facts_read_keeps_the_reads_of_the_last_check() {
+    let (releases, wired) = registry();
+    let r = rig_with(&facts_inspecting(&["claude"]), wired);
+    r.host
+        .has_cli("claude", "/usr/local/bin/claude", "2.1.4 (Claude Code)");
+    let first = r.installs.check_dependencies(&r.web).await.unwrap();
+    // A later check, whose reads would carry a later time if they were kept.
+    r.clock.0.store(2_000_000, Ordering::SeqCst);
+    r.host.set_facts("not a record\n");
+    let second = r.installs.check_dependencies(&r.web).await.unwrap();
+    // Asked again, as on every check, but nothing of it is kept.
+    assert_eq!(locked(&releases.asked).len(), 8);
+    assert_eq!(second.agent_latest, first.agent_latest);
+}
+
+#[tokio::test]
+async fn a_windows_host_with_no_facts_read_keeps_no_answer() {
+    let (releases, wired) = registry();
+    let r = rig_with("", wired);
+    *locked(&r.leases.family) = OsFamily::Windows;
+    // An answer an earlier version kept there, with no copy or package it was matched to.
+    r.store
+        .put(
+            &r.web,
+            &HostInventory {
+                agent_latest: [("claude".to_owned(), legacy_read())].into(),
+                host_binding: Some("b1".into()),
+                ..HostInventory::default()
+            },
+            1,
+        )
+        .await
+        .unwrap();
+    let before = r.installs.dependency_inventory(&r.web).await.unwrap();
+    assert!(before.agent_latest.contains_key("claude"));
+    let checked = r.installs.check_dependencies(&r.web).await.unwrap();
+    // Asked as on any host, but no install source can be read there yet: a native
+    // installer's copy and an npm one look alike, so no answer is kept, and the old one
+    // goes.
+    assert_eq!(locked(&releases.asked).len(), 4);
+    assert!(checked.agent_latest.is_empty());
+}
+
+/// An answer as an earlier version saved it on Windows: no copy, no package.
+fn legacy_read() -> LatestRelease {
+    LatestRelease {
+        version: Some("2.1.5".into()),
+        failed: None,
+        checked_ms: 10,
+        path: None,
+        package: None,
+    }
+}
+
+/// A Claude Code found at `/usr/local/bin/claude`, version 2.1.4, with `read` kept for it
+/// by the same check.
+fn claude_with(read: LatestRelease) -> HostDependency {
+    let mut inventory = HostInventory::default();
+    inventory.probes.push(found(
+        "claude",
+        "claude",
+        "/usr/local/bin/claude",
+        Some("2.1.4 (Claude Code)"),
+    ));
+    inventory.agent_latest.insert("claude".into(), read);
+    dependencies(&inventory).remove(0)
+}
+
+#[test]
+fn a_read_judges_only_the_copy_and_package_it_was_matched_to() {
+    let matched = LatestRelease {
+        path: Some("/usr/local/bin/claude".into()),
+        package: Some("@anthropic-ai/claude-code".into()),
+        ..legacy_read()
+    };
+    let row = claude_with(matched.clone());
+    assert_eq!(row.status, DependencyStatus::UpdateAvailable);
+    assert_eq!(row.available_version.as_deref(), Some("2.1.5"));
+    for (why, read) in [
+        ("saved before reads named their package", legacy_read()),
+        (
+            "no package",
+            LatestRelease {
+                package: None,
+                ..matched.clone()
+            },
+        ),
+        (
+            "another copy",
+            LatestRelease {
+                path: Some("/opt/claude/claude".into()),
+                ..matched.clone()
+            },
+        ),
+        (
+            "another product's package",
+            LatestRelease {
+                package: Some("@openai/codex".into()),
+                ..matched.clone()
+            },
+        ),
+        (
+            "an earlier check",
+            LatestRelease {
+                checked_ms: 9,
+                ..matched.clone()
+            },
+        ),
+    ] {
+        let row = claude_with(read);
+        assert_eq!(row.status, DependencyStatus::Installed, "{why}");
+        assert_eq!(row.available_version, None, "{why}");
+        assert_eq!(row.reason, None, "{why}");
+    }
+}
+
+#[test]
+fn a_clean_negative_probe_says_not_installed_only_in_its_state() {
+    let mut inventory = HostInventory::default();
+    inventory.probes.push(ProbeResult {
+        group: "codex".into(),
+        status: CheckStatus::NotFound,
+        reason: Some(crate::preflight::Reason::NotInstalled.message().into()),
+        checked_ms: 10,
+        observed_ms: Some(10),
+        data: Vec::new(),
+    });
+    let row = dependencies(&inventory)
+        .into_iter()
+        .find(|row| row.id == "codex")
+        .unwrap();
+    assert_eq!(row.status, DependencyStatus::NotInstalled);
+    assert_eq!(row.reason, None);
+}
+
+#[tokio::test]
+async fn a_facts_read_that_distrusts_its_own_tools_keeps_no_new_reads() {
+    let (_, wired) = registry();
+    let r = rig_with(&facts_inspecting(&["claude"]), wired);
+    r.host
+        .has_cli("claude", "/usr/local/bin/claude", "2.1.4 (Claude Code)");
+    let first = r.installs.check_dependencies(&r.web).await.unwrap();
+    assert!(
+        first.agent_latest.contains_key("claude"),
+        "the first check kept its answer"
+    );
+    // The script stops at `bootstrap bad`, before it looks at any agent path: a Nix or
+    // Homebrew copy would look like one with no source.
+    r.clock.0.store(2_000_000, Ordering::SeqCst);
+    r.host.set_facts("bootstrap\tbad\t\n");
+    let second = r.installs.check_dependencies(&r.web).await.unwrap();
+    assert_eq!(second.agent_latest, first.agent_latest);
+    let rows = dependencies(&second);
+    let claude = rows.iter().find(|row| row.id == "claude").unwrap();
+    assert_eq!(
+        claude.status,
+        DependencyStatus::Installed,
+        "never compared with a read its sources could not back"
+    );
+    assert_eq!(claude.available_version, None);
+}
+
+#[tokio::test]
+async fn a_copy_the_facts_read_could_not_resolve_is_not_compared_with_npm() {
+    // A space in the PATH entry: the read skips the copy before resolving it, so it
+    // may be a Nix or Homebrew copy behind a link. Preflight still finds it.
+    let (releases, wired) = registry();
+    let r = rig_with(&facts_inspecting(&[]), wired);
+    r.host.has_cli(
+        "claude",
+        "/home/me/Agent Tools/claude",
+        "2.1.4 (Claude Code)",
+    );
+    let checked = r.installs.check_dependencies(&r.web).await.unwrap();
+    // Still asked for, so the requests say nothing about the host.
+    assert_eq!(locked(&releases.asked).len(), 4);
+    assert!(!checked.agent_latest.contains_key("claude"));
+    let rows = dependencies(&checked);
+    let claude = rows.iter().find(|row| row.id == "claude").unwrap();
+    assert_eq!(claude.status, DependencyStatus::Installed);
+    assert_eq!(claude.available_version, None);
+}
+
+#[tokio::test]
+async fn an_answer_kept_for_one_copy_never_applies_to_another_found_in_the_same_check() {
+    // The facts read resolves an npm claude first on PATH; by the time the probe runs it
+    // is gone, and the probe finds a Nix copy later on PATH, whose layout was never read.
+    let (_, wired) = registry();
+    let r = rig_with(&facts_inspecting(&["claude"]), wired);
+    r.host.has_cli(
+        "claude",
+        "/home/me/Agent Tools/claude",
+        "2.1.4 (Claude Code)",
+    );
+    let checked = r.installs.check_dependencies(&r.web).await.unwrap();
+    assert!(!checked.agent_latest.contains_key("claude"));
+    let rows = dependencies(&checked);
+    let claude = rows.iter().find(|row| row.id == "claude").unwrap();
+    assert_eq!(claude.status, DependencyStatus::Installed);
+    assert_eq!(claude.available_version, None);
+}
+
+#[tokio::test]
+async fn an_inspected_path_the_read_cannot_keep_leaves_only_that_cli_uncompared() {
+    // A no-break space passes the script's C-locale check but not the path check.
+    let (_, wired) = registry();
+    // Both records the script writes for that copy: inspected, and its target.
+    let text = format!(
+        "inspected\tclaude\t/home/me/Agent\u{a0}Tools/claude\ntarget\tclaude\t{}\n",
+        npm_target("claude")
+    );
+    let r = rig_with(&text, wired);
+    r.host.has_cli(
+        "claude",
+        "/home/me/Agent\u{a0}Tools/claude",
+        "2.1.4 (Claude Code)",
+    );
+    let checked = r.installs.check_dependencies(&r.web).await.unwrap();
+    assert!(!checked.agent_latest.contains_key("claude"));
+    let rows = dependencies(&checked);
+    let claude = rows.iter().find(|row| row.id == "claude").unwrap();
+    assert_eq!(claude.status, DependencyStatus::Installed);
+}
+
+#[tokio::test]
+async fn an_answer_is_dropped_when_the_link_it_was_read_through_now_leads_elsewhere() {
+    // `/usr/local/bin/claude` led to an npm copy when the facts were read, and to a Nix copy
+    // by the time the probe ran it: same entry, new target.
+    let (_, wired) = registry();
+    let r = rig_with(&facts_inspecting(&["claude"]), wired);
+    r.host
+        .has_cli("claude", "/usr/local/bin/claude", "2.1.4 (Claude Code)");
+    let reads = Arc::new(AtomicUsize::new(0));
+    let host = Arc::downgrade(&r.host);
+    let counted = Arc::clone(&reads);
+    r.host.during_facts(move || {
+        if counted.fetch_add(1, Ordering::SeqCst) == 1 {
+            let moved = facts_inspecting(&["claude"]).replace(
+                npm_target("claude"),
+                "/nix/store/abc-claude-2.1.4/lib/node_modules/@anthropic-ai/claude-code/cli.js",
+            );
+            host.upgrade().unwrap().set_facts(&moved);
+        }
+    });
+    let checked = r.installs.check_dependencies(&r.web).await.unwrap();
+    assert_eq!(
+        reads.load(Ordering::SeqCst),
+        2,
+        "the link was read again after the probe"
+    );
+    assert!(!checked.agent_latest.contains_key("claude"));
+    let saved = r.installs.dependency_inventory(&r.web).await.unwrap();
+    assert!(!saved.agent_latest.contains_key("claude"));
+    let rows = dependencies(&saved);
+    let claude = rows.iter().find(|row| row.id == "claude").unwrap();
+    assert_eq!(claude.status, DependencyStatus::Installed);
+    assert_eq!(claude.available_version, None);
+}
+
+#[tokio::test]
+async fn an_answer_whose_link_still_leads_to_the_same_copy_is_kept() {
+    let (_, wired) = registry();
+    let r = rig_with(&facts_inspecting(&["claude"]), wired);
+    r.host
+        .has_cli("claude", "/usr/local/bin/claude", "2.1.4 (Claude Code)");
+    let checked = r.installs.check_dependencies(&r.web).await.unwrap();
+    let rows = dependencies(&checked);
+    let claude = rows.iter().find(|row| row.id == "claude").unwrap();
+    assert_eq!(claude.status, DependencyStatus::UpdateAvailable);
+    assert_eq!(claude.available_version.as_deref(), Some("2.1.5"));
+}
+
+#[tokio::test]
+async fn an_answer_is_saved_only_once_its_link_is_verified() {
+    for cancel in [false, true] {
+        let (_, wired) = registry();
+        let r = rig_with(&facts_inspecting(&["claude"]), wired);
+        r.host
+            .has_cli("claude", "/usr/local/bin/claude", "2.1.4 (Claude Code)");
+        // The first facts read sets the gate, so the second one (the recheck after the
+        // probe) waits on it.
+        let gate = Arc::new(Notify::new());
+        let held = Arc::clone(&gate);
+        let host = Arc::downgrade(&r.host);
+        let reads = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&reads);
+        r.host.during_facts(move || {
+            if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                *locked(&host.upgrade().unwrap().facts_gate) = Some(Arc::clone(&held));
+            }
+        });
+        let installs = Arc::clone(&r.installs);
+        let web = r.web.clone();
+        let check = tokio::spawn(async move { installs.check_dependencies(&web).await });
+        r.host.reading_facts.notified().await;
+        // While the link is being verified, a reopened host shows no npm answer.
+        let saved = r.installs.dependency_inventory(&r.web).await.unwrap();
+        assert!(
+            !saved.agent_latest.contains_key("claude"),
+            "cancel={cancel}"
+        );
+        let claude = dependencies(&saved).remove(0);
+        assert_eq!(
+            claude.status,
+            DependencyStatus::Installed,
+            "cancel={cancel}"
+        );
+        if cancel {
+            check.abort();
+            let _ = check.await;
+            let saved = r.installs.dependency_inventory(&r.web).await.unwrap();
+            assert!(
+                !saved.agent_latest.contains_key("claude"),
+                "nothing left behind"
+            );
+        } else {
+            gate.notify_one();
+            check.await.unwrap().unwrap();
+            let saved = r.installs.dependency_inventory(&r.web).await.unwrap();
+            assert!(saved.agent_latest.contains_key("claude"));
+            let claude = dependencies(&saved).remove(0);
+            assert_eq!(claude.status, DependencyStatus::UpdateAvailable);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_link_whose_target_the_record_cannot_hold_leaves_the_cli_uncompared() {
+    // The script leaves out a target with a tab in it: only `inspected` arrives.
+    let (_, wired) = registry();
+    let r = rig_with("inspected\tclaude\t/usr/local/bin/claude\n", wired);
+    r.host
+        .has_cli("claude", "/usr/local/bin/claude", "2.1.4 (Claude Code)");
+    let checked = r.installs.check_dependencies(&r.web).await.unwrap();
+    assert!(!checked.agent_latest.contains_key("claude"));
+    let claude = dependencies(&checked).remove(0);
+    assert_eq!(claude.status, DependencyStatus::Installed);
+}
+
+/// Agent rows keep their saved ids, the catalog's probe groups.
+#[test]
+fn agent_dependency_rows_are_keyed_by_catalog_probe_groups() {
+    use tauminus_domain::agent_product::{AgentProduct, Key};
+    let rows = dependencies(&HostInventory::default());
+    let agents: Vec<_> = rows
+        .iter()
+        .map(|row| row.id)
+        .filter(|id| AgentProduct::from_key(Key::ProbeGroup, id).is_some())
+        .collect();
+    // Every agent CLI the host check probes has its row, under its saved id.
+    let probed: Vec<_> = agent_release::probed_clis().map(|(_, cli)| cli).collect();
+    assert_eq!(agents, probed);
 }

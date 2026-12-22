@@ -22,7 +22,7 @@ import type { NamedSplits } from "./pane-ratios.ts";
 import { HOME_PROJECT, type WorkspaceSnapshot } from "./workspace.ts";
 
 /** How a pane was launched, as the backend keeps it. O(1). */
-export function launchOf(spec: SessionSpec | undefined, detached = false): PaneLaunchSpec {
+export function launchOf(spec: SessionSpec | undefined): PaneLaunchSpec {
   switch (spec?.kind) {
     case undefined:
       return { kind: "local" };
@@ -39,16 +39,6 @@ export function launchOf(spec: SessionSpec | undefined, detached = false): PaneL
       return { kind: "host", hostId: spec.hostId, transport: "telnet" };
     case "mosh":
       return { kind: "host", hostId: spec.hostId, transport: "mosh" };
-    case "runtime":
-      return {
-        kind: "session",
-        hostId: spec.hostId,
-        instance: spec.key.instance,
-        runtimeId: spec.key.runtimeId,
-        witness: spec.witness,
-        ...(spec.conversation ? { conversation: spec.conversation } : {}),
-        ...(detached ? { detached: true } : {}),
-      };
     case "plain-agent":
       if (spec.conversation) {
         return {
@@ -59,9 +49,6 @@ export function launchOf(spec: SessionSpec | undefined, detached = false): PaneL
         };
       }
       return { kind: "unavailable", label: spec.label, reason: "notRestorable" };
-    case "runtime-new":
-      // Nothing was created yet, and restoring never creates.
-      return { kind: "unavailable", label: spec.label, reason: "notRestorable" };
     case "serial":
       return { kind: "serial", port: spec.port };
     case "unavailable":
@@ -71,84 +58,41 @@ export function launchOf(spec: SessionSpec | undefined, detached = false): PaneL
   }
 }
 
-/** The session a pane belongs to, as one text, or `undefined` for any other pane. */
-function sessionOf(spec: SessionSpec | undefined): string | undefined {
-  return spec?.kind === "runtime"
-    ? `${spec.hostId}\u0000${spec.key.instance}\u0000${spec.key.runtimeId}`
-    : undefined;
-}
-
-/**
- * The tree of panes as kept. The panes that show windows of one session are
- * kept as one, the first, since a restore attaches the key and the host says
- * which windows it has. Every other pane stays where it is, and a split left
- * with one child is that child. O(P).
- */
+/** The tree of panes as kept, and whether it holds the focused pane. O(P). */
 function treeOf(
   root: LayoutNode,
   launch: (pane: PaneId) => PaneLaunchSpec,
   nameOf: (pane: PaneId) => string | undefined,
-  session: (pane: PaneId) => string | undefined,
-  seen: Map<string, PaneLaunchSpec>,
-  isFocused: (pane: PaneId, session: string | undefined) => boolean,
+  focusedPane: PaneId,
   named?: NamedSplits,
-): { tree: PaneTreeSpec; focused: boolean } | undefined {
+): { tree: PaneTreeSpec; focused: boolean } {
   if (root.kind === "pane") {
-    const key = session(root.id);
-    const current = launch(root.id);
-    if (key !== undefined) {
-      const first = seen.get(key);
-      if (first) {
-        // Only one attachment is restored for all these windows. The agent
-        // can be in a later window while the first one displays a shell.
-        if (
-          first.kind === "session" &&
-          current.kind === "session" &&
-          first.witness === current.witness &&
-          !first.conversation &&
-          current.conversation
-        ) {
-          first.conversation = current.conversation;
-        }
-        return undefined;
-      }
-      seen.set(key, current);
-    }
     const name = nameOf(root.id);
     return {
-      tree: { kind: "pane", launch: current, ...(name ? { name } : {}) },
-      focused: isFocused(root.id, key),
+      tree: { kind: "pane", launch: launch(root.id), ...(name ? { name } : {}) },
+      focused: root.id === focusedPane,
     };
   }
-  const kept = root.children.flatMap((child, index) => {
-    const saved = treeOf(child, launch, nameOf, session, seen, isFocused, named);
-    return saved ? [{ ...saved, index }] : [];
-  });
-  if (kept.length === 0) return undefined;
-  const [only] = kept;
-  if (kept.length === 1 && only) return only;
+  const kept = root.children.map((child) => treeOf(child, launch, nameOf, focusedPane, named));
   const focusedChild = kept.findIndex((child) => child.focused);
   const tree: PaneTreeSpec = {
     kind: "split",
     direction: root.direction,
-    sizes: kept.map((k) => root.sizes[k.index] ?? 1),
+    sizes: kept.map((_, index) => root.sizes[index] ?? 1),
     children: kept.map((k) => k.tree),
     ...(focusedChild > 0 ? { focusedChild } : {}),
   };
-  named?.set(root, { tree, indices: kept.map((k) => k.index) });
+  named?.set(root, tree);
   return { tree, focused: focusedChild >= 0 };
 }
 
 /**
  * The open tabs as the backend keeps them, each with its placement. No
- * project's selection is kept yet. A session attached as a tab is kept once,
- * by its key, however many of its windows show as panes: a restore attaches
- * it again and the host says which windows it has. O(P) for P panes.
+ * project's selection is kept yet. O(P) for P panes.
  */
 export function workspaceSpecOf(
   snapshot: WorkspaceSnapshot,
   specOf: (pane: PaneId) => SessionSpec | undefined,
-  detachedOf: (pane: PaneId) => boolean = () => false,
   nameOf: (pane: PaneId) => string | undefined = () => undefined,
   named?: NamedSplits,
 ): WorkspaceSpec {
@@ -157,7 +101,6 @@ export function workspaceSpecOf(
   const activeTab = active?.id;
   return {
     tabs: tabs.map((tab) => {
-      const focusedSession = sessionOf(specOf(tab.focused));
       return {
         id: tab.id,
         // Only a name the user gave is kept. A tab without one is named by
@@ -183,16 +126,7 @@ export function workspaceSpecOf(
                     editorPath: tab.diff.editorPath ?? null,
                   },
                 }
-              : (treeOf(
-                  tab.root,
-                  (pane) => launchOf(specOf(pane), detachedOf(pane)),
-                  nameOf,
-                  (pane) => sessionOf(specOf(pane)),
-                  new Map(),
-                  (pane, session) =>
-                    pane === tab.focused || (session !== undefined && session === focusedSession),
-                  named,
-                )?.tree ?? { kind: "pane", launch: { kind: "local" } }),
+              : treeOf(tab.root, (pane) => launchOf(specOf(pane)), nameOf, tab.focused, named).tree,
       };
     }),
     activeTab: tabs.some((tab) => tab.id === activeTab) ? (activeTab ?? null) : null,

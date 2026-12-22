@@ -13,18 +13,10 @@ import {
   UpdateAvailable,
 } from "@/design/icons.tsx";
 import { isBusy } from "@/features/settings-dialog/write.ts";
-import { InstallDialog } from "@/features/settings-dialog/InstallDialog.tsx";
 import type { HostChoice } from "@/features/settings-dialog/SettingsDialog.tsx";
-import type {
-  HostDependenciesClient,
-  HostDependencyView,
-  InstallClient,
-  InstallRuntime,
-} from "@/ipc/index.ts";
+import type { HostDependenciesClient, HostDependencyView } from "@/ipc/index.ts";
 
 const labels: Record<string, string> = {
-  tmux: "tmux",
-  herdr: "Herdr Core",
   claude: "Claude Code",
   codex: "Codex",
   opencode: "OpenCode",
@@ -38,7 +30,6 @@ const states: Record<HostDependencyView["status"], string> = {
   updateAvailable: "Update available",
   unsupported: "Unsupported",
   checkFailed: "Check failed",
-  unconfirmed: "Unconfirmed",
 };
 
 /** Each state's mark, as the reference draws them. */
@@ -50,16 +41,15 @@ const marks: Record<HostDependencyView["status"], ReactNode> = {
   updateAvailable: <UpdateAvailable aria-hidden="true" />,
   unsupported: <Cancelled aria-hidden="true" />,
   checkFailed: <Offline aria-hidden="true" />,
-  unconfirmed: <NotInstalled aria-hidden="true" />,
 };
 
 /**
  * One line of facts, as the reference writes it: "Installed 3.4, available 3.5.
- * Source: apt. Needs sudo". Facts nobody has read, or that the state already
+ * npm". Facts nobody has read, or that the state already
  * says, are left out. The check time shows only when it differs from the
  * section's (`checked`). The versions keep their own element.
  */
-function facts(row: HostDependencyView, runtime: boolean, checked: number | null): ReactNode {
+function facts(row: HostDependencyView, checked: number | null): ReactNode {
   const parts: ReactNode[] = [];
   const available =
     row.availableVersion && row.availableVersion !== row.version
@@ -77,8 +67,7 @@ function facts(row: HostDependencyView, runtime: boolean, checked: number | null
     // Found, but its version could not be read. Rows where nothing was found say nothing.
     parts.push(<span key="v">Version unknown{available}</span>);
   }
-  if (row.source) parts.push(runtime ? `Source: ${row.source}` : row.source);
-  if (runtime && row.permission) parts.push(`Needs ${row.permission}`);
+  if (row.source) parts.push(row.source);
   if (
     row.checkedMs !== null &&
     (checked === null || checkedAt(row.checkedMs) !== checkedAt(checked))
@@ -99,31 +88,18 @@ function checkedAt(ms: number): string {
 /** States that mean the executable was found on the host. */
 const found = new Set<HostDependencyView["status"]>(["installed", "upToDate", "updateAvailable"]);
 
-function canUpdate(row: HostDependencyView, online: boolean, checking: boolean): string | null {
-  if (!online) return "Host is offline";
-  if (checking) return "A dependency check is running";
-  if (row.status === "checkFailed") return row.reason ?? "Check the host again";
-  if (row.reason) return row.reason;
-  if (row.action === "install" && row.status === "notInstalled") return null;
-  if (row.action === "update" && row.status === "updateAvailable") return null;
-  if (row.status === "installed") return "Check dependencies to look for an update";
-  return states[row.status];
-}
-
 type Checked = ReturnType<HostDependenciesClient["check"]>;
 const pendingChecks = new WeakMap<HostDependenciesClient, Map<string, Checked>>();
 
-type Operation = { runtime: InstallRuntime; operation: "install" | "update"; recover?: boolean };
 interface Props {
   client: HostDependenciesClient;
-  installs?: InstallClient | undefined;
   hosts: readonly HostChoice[];
   scope?: string | undefined;
 }
 
 const local = { id: null, name: "This computer", online: true, ssh: true, endpoint: "" } as const;
 
-export function HostDependenciesSection({ client, installs, hosts, scope }: Props) {
+export function HostDependenciesSection({ client, hosts, scope }: Props) {
   const host = scope === undefined ? local : hosts.find((h) => h.id === scope);
   return (
     <section className="tm-set-upd-section" aria-label="Host dependencies">
@@ -135,7 +111,6 @@ export function HostDependenciesSection({ client, installs, hosts, scope }: Prop
           <HostInventory
             key={JSON.stringify([host.id, host.endpoint])}
             client={client}
-            installs={installs}
             host={host.id}
             endpoint={host.endpoint ?? ""}
             name={host.name}
@@ -148,12 +123,11 @@ export function HostDependenciesSection({ client, installs, hosts, scope }: Prop
 
 function HostInventory({
   client,
-  installs,
   host,
   endpoint,
   name,
   online,
-}: Pick<Props, "client" | "installs"> & {
+}: Pick<Props, "client"> & {
   host: string | null;
   endpoint: string;
   name: string;
@@ -163,26 +137,8 @@ function HostInventory({
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string>();
   const [checkFailed, setCheckFailed] = useState(false);
-  const [dialog, setDialog] = useState<Operation>();
-  const [slot, setSlot] = useState<Operation>();
   const current = useRef<object>(undefined);
   const alive = useRef(false);
-  const slotRead = useRef<object>(undefined);
-  const readSlot = useCallback(() => {
-    const mine = {};
-    slotRead.current = mine;
-    installs?.status(host).then(
-      (status) => {
-        if (!alive.current || mine !== slotRead.current) return;
-        setSlot(
-          status.phase === "idle"
-            ? undefined
-            : { runtime: "tmux", operation: status.plan?.operation ?? "install", recover: true },
-        );
-      },
-      () => undefined,
-    );
-  }, [host, installs]);
   const read = useCallback(
     (check: boolean) => {
       if (!alive.current) return;
@@ -222,7 +178,6 @@ function HostInventory({
             const busy = checkingHost !== undefined && isBusy(cause);
             setError(cause instanceof Error ? cause.message : String(cause));
             setCheckFailed(checkingHost !== undefined && !busy);
-            if (busy) readSlot();
             if (checkingHost) {
               // The failed check may have overtaken the initial read of the saved inventory.
               void client.get(host).then(
@@ -238,28 +193,23 @@ function HostInventory({
           if (current.current === mine) setChecking(false);
         });
     },
-    [client, host, endpoint, readSlot],
+    [client, host, endpoint],
   );
 
   useEffect(() => {
     alive.current = true;
     read(false);
-    readSlot();
     return () => {
       alive.current = false;
       current.current = undefined;
-      slotRead.current = undefined;
     };
-  }, [read, readSlot]);
+  }, [read]);
 
-  const busy = checking || Boolean(slot);
   const blocked = !online
     ? "Host is offline"
     : checking
       ? "A dependency check is running"
-      : slot
-        ? "Review the current operation first"
-        : undefined;
+      : undefined;
   // The newest check of this host, said once beside its button.
   const times = rows.flatMap((row) => (row.checkedMs === null ? [] : [row.checkedMs]));
   const checked = times.length > 0 ? Math.max(...times) : null;
@@ -270,18 +220,15 @@ function HostInventory({
       sharedState={unchecked && !checkFailed}
       row={row}
       checked={checked}
-      blocked={blocked}
       checkFailed={checkFailed}
-      online={online}
-      checking={checking}
-      canInstall={Boolean(installs)}
-      onRun={setDialog}
     />
   );
   return (
     <>
       <div className="tm-set-subhead">
-        <h3 className="tm-set-gh">{host === null ? "Dependencies · This computer" : "Runtime"}</h3>
+        <h3 className="tm-set-gh">
+          {host === null ? "Dependencies · This computer" : "Dependencies"}
+        </h3>
         <span className="tm-set-inline-label flex-wrap">
           {checked !== null && !checking ? <span>Checked {checkedAt(checked)}</span> : null}
           {online && checked === null && unchecked && !checking && !checkFailed ? (
@@ -291,23 +238,18 @@ function HostInventory({
             icon={<Refresh />}
             size="sm"
             busy={checking}
-            disabled={busy || !online}
+            disabled={checking || !online}
             {...(blocked ? { reason: blocked } : {})}
             onClick={() => read(true)}
           >
             {checking ? "Checking…" : "Check dependencies"}
           </Button>
         </span>
-        {slot && installs ? (
-          <Button size="sm" onClick={() => setDialog(slot)}>
-            View operation
-          </Button>
-        ) : null}
       </div>
       {!online ? (
         <p className="tm-set-note">
           {checked === null
-            ? "Connect to " + name + " to check installed runtimes and agent CLIs."
+            ? "Connect to " + name + " to check installed agent CLIs."
             : "Host is offline"}
         </p>
       ) : null}
@@ -317,54 +259,12 @@ function HostInventory({
           {error}
         </p>
       ) : null}
-      <DependencyList
-        title={null}
-        rows={rows.filter((row) => row.id === "tmux" || row.id === "herdr")}
-        render={renderRow}
-      />
-      <DependencyList
-        title="Agent CLIs"
-        rows={rows.filter((row) => row.id !== "tmux" && row.id !== "herdr")}
-        render={renderRow}
-      />
-      {dialog && installs ? (
-        <InstallDialog
-          client={installs}
-          host={host}
-          label={name}
-          runtime={dialog.runtime}
-          operation={dialog.operation}
-          recover={dialog.recover}
-          blocked={!online ? "Host is offline" : undefined}
-          onReleased={readSlot}
-          onEnded={() => {
-            read(false);
-            readSlot();
-          }}
-          onClose={() => {
-            setDialog(undefined);
-            readSlot();
-          }}
-        />
-      ) : null}
-    </>
-  );
-}
-
-function DependencyList({
-  title,
-  rows,
-  render,
-}: {
-  title: string | null;
-  rows: readonly HostDependencyView[];
-  render: (row: HostDependencyView) => ReactNode;
-}) {
-  if (rows.length === 0) return null;
-  return (
-    <>
-      {title ? <h3 className="tm-set-gh">{title}</h3> : null}
-      <div className="tm-deps">{rows.map(render)}</div>
+      {rows.length > 0 && (
+        <>
+          <h3 className="tm-set-gh">Agent CLIs</h3>
+          <div className="tm-deps">{rows.map(renderRow)}</div>
+        </>
+      )}
     </>
   );
 }
@@ -374,28 +274,14 @@ function DependencyRow({
   sharedState,
   row,
   checked,
-  blocked,
   checkFailed,
-  online,
-  checking,
-  canInstall,
-  onRun,
 }: {
   sharedState: boolean;
   row: HostDependencyView;
   checked: number | null;
-  blocked: string | undefined;
   checkFailed: boolean;
-  online: boolean;
-  checking: boolean;
-  canInstall: boolean;
-  onRun: (operation: Operation) => void;
 }) {
   const [how, setHow] = useState(false);
-  const runtime = row.id === "tmux" ? "tmux" : row.id === "herdr" ? "herdr-core" : undefined;
-  const reason =
-    blocked ?? (checkFailed ? "Check the host again" : canUpdate(row, online, checking));
-  const action = row.action;
   const status = checkFailed ? "checkFailed" : row.status;
   const label = labels[row.id] ?? row.id;
   return (
@@ -408,22 +294,9 @@ function DependencyRow({
             {states[status]}
           </output>
         )}
-        <span className="tm-dep-meta">{facts(row, runtime !== undefined, checked)}</span>
-        {runtime && row.compatibility ? (
-          <span className="tm-dep-meta">{row.compatibility}</span>
-        ) : null}
+        <span className="tm-dep-meta">{facts(row, checked)}</span>
       </div>
       <div className="tm-dep-act">
-        {runtime && canInstall && action ? (
-          <Button
-            variant={reason ? "secondary" : "primary"}
-            disabled={Boolean(reason)}
-            {...(reason ? { reason } : {})}
-            onClick={() => onRun({ runtime, operation: action })}
-          >
-            {action === "install" ? "Install" : "Update"}
-          </Button>
-        ) : null}
         {row.instructions ? (
           <Button variant="ghost" aria-expanded={how} onClick={() => setHow(!how)}>
             {how ? "Hide instructions" : "Open instructions"}

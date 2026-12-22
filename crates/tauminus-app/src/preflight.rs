@@ -14,12 +14,12 @@ mod scripts;
 
 pub use outcome::Reason;
 use outcome::{Parsed, merge_probe};
-pub(crate) use scripts::{payload, wire_argv};
+pub(crate) use scripts::wire_argv;
 
 /// The groups and argv of the probe, for the tests of the layers between the script generator
 /// and the wire.
 #[cfg(test)]
-pub(crate) fn probe_groups() -> [&'static str; 8] {
+pub(crate) fn probe_groups() -> [&'static str; 7] {
     scripts::GROUPS
 }
 #[cfg(test)]
@@ -54,23 +54,7 @@ pub trait HostBindings: Send + Sync + 'static {
     fn current<'a>(&'a self, host: &'a HostRef) -> BoxFuture<'a, Result<Option<String>, String>>;
 }
 
-/// Told when a check of a host stored an inventory.
-pub trait CheckObserver: Send + Sync + 'static {
-    /// `started` is the sequence number the check took when it began to sample the host. A
-    /// later `Preflight::sampled` read is never smaller, so "sampled after this moment" is
-    /// `started` greater than a `sampled` read taken at that moment.
-    fn checked<'a>(
-        &'a self,
-        host: &'a HostRef,
-        inventory: &'a HostInventory,
-        started: u64,
-    ) -> BoxFuture<'a, ()>;
-}
-
 pub struct Preflight {
-    /// Counts the checks that began to sample a host, in the order they began.
-    sampling: std::sync::atomic::AtomicU64,
-    observer: std::sync::Mutex<Option<std::sync::Weak<dyn CheckObserver>>>,
     exec: Arc<dyn HostExec>,
     store: Arc<dyn InventoryStore>,
     bindings: Arc<dyn HostBindings>,
@@ -85,28 +69,11 @@ impl Preflight {
         bindings: Arc<dyn HostBindings>,
     ) -> Self {
         Self {
-            sampling: std::sync::atomic::AtomicU64::new(0),
-            observer: std::sync::Mutex::new(None),
             exec,
             store,
             bindings,
             writer: tokio::sync::Mutex::new(()),
         }
-    }
-
-    /// The sequence number the latest check to begin sampling took. A check that begins after
-    /// this call returns takes a larger one; a check that began before has taken a number no
-    /// larger. A monotonic order, not a clock.
-    pub fn sampled(&self) -> u64 {
-        self.sampling.load(std::sync::atomic::Ordering::SeqCst)
-    }
-
-    /// Sets the one observer of stored checks. A later call replaces it; it is held weakly.
-    pub fn observe(&self, observer: std::sync::Weak<dyn CheckObserver>) {
-        *self
-            .observer
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(observer);
     }
 
     /// Facts recorded for another endpoint or account are never returned.
@@ -154,11 +121,6 @@ impl Preflight {
     /// The binding the host resolves to now. `None` when it cannot be resolved.
     pub async fn current_binding(&self, host: &HostRef) -> Option<Option<String>> {
         self.bindings.current(host).await.ok()
-    }
-
-    /// Whether the host still resolves to `binding`. An unresolvable host is not current.
-    pub async fn binding_is_current(&self, host: &HostRef, binding: Option<&str>) -> bool {
-        self.still_current(host, binding).await.is_ok()
     }
 
     /// Recheck only the selected local CLI before an elevated launch. Never
@@ -234,11 +196,6 @@ impl Preflight {
         publish: &(dyn Fn(&mut HostInventory) -> bool + Sync),
     ) -> Result<(HostInventory, bool), StateError> {
         let _guard = self.writer.lock().await;
-        // The check begins to sample the host here: nothing it reads came before this number.
-        let started = self
-            .sampling
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-            + 1;
         // A lease taken for an endpoint that was edited since never writes.
         self.still_current(host, binding.as_deref()).await?;
         // A row that is corrupt or from a newer version counts as no previous inventory and
@@ -280,15 +237,6 @@ impl Preflight {
             return Ok((inventory, false));
         }
         self.store.put(host, &inventory, checked_ms).await?;
-        let observer = self
-            .observer
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-            .and_then(std::sync::Weak::upgrade);
-        if let Some(observer) = observer {
-            observer.checked(host, &inventory, started).await;
-        }
         Ok((inventory, true))
     }
 
@@ -680,54 +628,16 @@ async fn probe_inventory(
             Ok(Ok(output)) => parse_reason(group, &output.stdout),
         };
         let previous = inventory.probes.iter().position(|p| p.group == group);
-        let mut result = merge_probe(
+        let result = merge_probe(
             group,
             previous.map(|i| &inventory.probes[i]),
             parsed,
             checked_ms,
         );
-        update_tmux_probe(host, family, group, exec, inventory, &mut result).await;
         if let Some(i) = previous {
             inventory.probes[i] = result;
         } else {
             inventory.probes.push(result);
-        }
-    }
-}
-
-async fn update_tmux_probe(
-    host: &HostRef,
-    family: OsFamily,
-    group: &str,
-    exec: &dyn HostExec,
-    inventory: &mut HostInventory,
-    result: &mut ProbeResult,
-) {
-    if group == "runtimes"
-        && family == OsFamily::Posix
-        && matches!(host, HostRef::Saved(_))
-        && result.status == CheckStatus::Found
-        && result.data.iter().any(|d| d.name == "tmux")
-    {
-        let request = crate::host_access::server_version_request();
-        let server = tokio::time::timeout(request.timeout, exec.run(host, request))
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .and_then(|out| crate::host_access::read_server_version(&out));
-        if let Some(server) = server {
-            let running = server.running();
-            if let Some(package) = &mut inventory.tmux_package {
-                package.server_version = running.map(str::to_owned);
-            }
-            if running
-                .and_then(tauminus_domain::TmuxVersion::parse)
-                .is_some_and(|v| v < tauminus_domain::TmuxVersion::MIN)
-            {
-                result.reason = Some(tauminus_domain::preflight::TMUX_SERVER_TOO_OLD.into());
-            }
-        } else {
-            result.reason = Some(tauminus_domain::preflight::TMUX_SERVER_UNVERIFIED.into());
         }
     }
 }

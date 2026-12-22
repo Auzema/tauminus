@@ -4,11 +4,8 @@
 //! The M3 exit gate over the saved host's real SSH transport.
 use super::*;
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::Path;
-use tauminus_app::host_links::{
-    CheckedSnapshot, HostLinks, HostSnapshot, LinkFailure, LinkSource, LinkStatus, TmuxSessionScan,
-};
-use tauminus_app::ports::{Clock as _, SshConnection, SystemClock};
+use tauminus_app::host_links::{CheckedSignIn, HostLinks, LinkFailure, LinkSource, LinkStatus};
+use tauminus_app::ports::{Clock as _, SystemClock};
 use tauminus_app::preflight::Preflight;
 use tauminus_app::{Connections, SshHosts};
 use tauminus_domain::HostRef;
@@ -19,7 +16,6 @@ use tokio::time::{Instant, timeout};
 
 struct DemoHost {
     login: Login,
-    access: Arc<SshHosts>,
     revisions: watch::Sender<u64>,
 }
 
@@ -33,36 +29,12 @@ impl LinkSource for DemoHost {
         Box::pin(async { Ok(self.login.clone()) })
     }
 
-    fn refresh<'a>(
-        &'a self,
-        host: &'a HostId,
-        connection: &'a Arc<dyn SshConnection>,
-    ) -> BoxFuture<'a, Result<CheckedSnapshot, String>> {
-        Box::pin(async move {
-            let (tmux, tmux_version) = self
-                .access
-                .scan_tmux_state(host, connection)
-                .await
-                .map_err(|err| err.to_string())?;
-            let (herdr, journal) = self
-                .access
-                .scan_snapshot_sources(host, connection)
-                .await
-                .map_err(|err| err.to_string())?;
-            Ok(CheckedSnapshot::new(
-                Ok(HostSnapshot {
-                    tmux,
-                    tmux_version,
-                    herdr,
-                    journal,
-                }),
-                [],
-            ))
-        })
+    fn refresh<'a>(&'a self, _: &'a HostId) -> BoxFuture<'a, Result<CheckedSignIn, String>> {
+        Box::pin(async { Ok(CheckedSignIn::new([])) })
     }
 }
 
-async fn check_preflight(access: &Arc<SshHosts>, host: &HostRef, scratch: &Scratch, tmux: &Path) {
+async fn check_preflight(access: &Arc<SshHosts>, host: &HostRef, scratch: &Scratch) {
     let db = SqliteStateStore::open(&scratch.path("state")).unwrap();
     let checker = Preflight::new(
         access.clone(),
@@ -101,20 +73,6 @@ async fn check_preflight(access: &Arc<SshHosts>, host: &HostRef, scratch: &Scrat
             );
         }
     }
-    let runtimes = facts.probe("runtimes").unwrap();
-    assert_eq!(runtimes.status, CheckStatus::Found, "{runtimes:?}");
-    let discovered = runtimes.data.iter().find(|r| r.name == "tmux").unwrap();
-    let version = tokio::process::Command::new(tmux)
-        .arg("-V")
-        .output()
-        .await
-        .unwrap();
-    assert!(version.status.success());
-    let output = std::str::from_utf8(&version.stdout).unwrap().trim();
-    assert_eq!(
-        discovered.version.as_deref(),
-        Some(output.strip_prefix("tmux ").unwrap())
-    );
 }
 
 async fn status(
@@ -133,33 +91,21 @@ async fn status(
     })
 }
 
-/// The network goes away for 30 seconds. The real supervisor retires the
-/// transport, retries automatically and fetches the host's changed state.
+/// The network goes away for 30 seconds. The terminal ends with its connection;
+/// the real supervisor retires the transport, retries by itself and a new
+/// terminal opens over the replacement.
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
-    reason = "one outage, reconnect and state refresh story against real sshd"
+    reason = "one outage, reconnect and new terminal story against real sshd"
 )]
-async fn a_thirty_second_outage_is_survived_by_reconnecting_to_tmux() {
+async fn a_thirty_second_outage_is_followed_by_a_reconnect_and_a_new_terminal() {
     let Some(sshd_bin) = sshd_binary() else {
-        return;
-    };
-    let Some(tmux) = which("tmux") else {
-        assert!(
-            std::env::var_os("CI").is_none() || !cfg!(target_os = "linux"),
-            "CI needs tmux"
-        );
         return;
     };
     let client = Client::new("");
     let key = client.user_key("id", "");
     let home = &client.scratch.0;
-    let path = tmux.parent().unwrap().display();
-    let isolated = PrivateTmux {
-        program: tmux.clone(),
-        sockets: home.clone(),
-        marker: home.join("unused-marker"),
-    };
     let sshd = Sshd::start(
         &sshd_bin,
         &[&client.scratch.path("id.pub")],
@@ -168,7 +114,7 @@ async fn a_thirty_second_outage_is_survived_by_reconnecting_to_tmux() {
             extra: vec![
                 "Subsystem sftp internal-sftp".into(),
                 format!(
-                    "SetEnv PATH={path}:/usr/bin:/bin HOME={0} TMUX_TMPDIR={0} XDG_RUNTIME_DIR={0} XDG_STATE_HOME={0} XDG_CONFIG_HOME={0}",
+                    "SetEnv PATH=/usr/bin:/bin HOME={0} XDG_RUNTIME_DIR={0} XDG_STATE_HOME={0} XDG_CONFIG_HOME={0}",
                     home.display(),
                 ),
             ],
@@ -183,8 +129,10 @@ async fn a_thirty_second_outage_is_survived_by_reconnecting_to_tmux() {
         key_auth(&[key]),
     );
     target.tuning.connect_timeout = Duration::from_secs(5);
-    // Reattach to the private fixture session so its original screen survives.
-    target.session.command = Some("exec tmux -f /dev/null -u attach-session -t =work".to_owned());
+    target.session.shell = Some((
+        "/usr/bin/env".into(),
+        vec!["PS1=demo-ready".into(), "/bin/sh".into(), "-i".into()],
+    ));
     let host = HostId::parse("dev-box").unwrap();
     let login = Login::new(host.clone(), target, None, Arc::default());
     let connections = Arc::new(Connections::new(Arc::new(client.connector.clone())));
@@ -196,7 +144,6 @@ async fn a_thirty_second_outage_is_survived_by_reconnecting_to_tmux() {
         connections.clone(),
         Arc::new(DemoHost {
             login: login.clone(),
-            access: access.clone(),
             revisions: watch::channel(0).0,
         }),
     );
@@ -206,40 +153,10 @@ async fn a_thirty_second_outage_is_survived_by_reconnecting_to_tmux() {
             .reconnect(&host, prompter(&ScriptedPrompter::trust()))
             .await
     );
-    let connected = |s: &LinkStatus| matches!(s, LinkStatus::Connected(_));
-    let initial = status(&mut statuses, connected).await;
-    assert!(
-        matches!(&initial, LinkStatus::Connected(s) if s.tmux == TmuxSessionScan::NotRunning),
-        "{initial:?}"
-    );
-    check_preflight(
-        &access,
-        &HostRef::Saved(host.clone()),
-        &client.scratch,
-        &tmux,
-    )
-    .await;
+    let connected = |s: &LinkStatus| *s == LinkStatus::Connected;
+    status(&mut statuses, connected).await;
+    check_preflight(&access, &HostRef::Saved(host.clone()), &client.scratch).await;
 
-    // The prompt proves that the shell has started and the first screen reached
-    // the SSH client. Attaching to the same target can never create a new shell.
-    let started = tokio::process::Command::from(isolated.command())
-        .env("HOME", home)
-        .env("SHELL", "/bin/sh")
-        .env_remove("ENV")
-        .args([
-            "new-session",
-            "-d",
-            "-s",
-            "work",
-            "-e",
-            "PS1=demo-ready",
-            "/bin/sh",
-            "-i",
-        ])
-        .output()
-        .await
-        .unwrap();
-    assert!(started.status.success(), "{started:?}");
     let connection = connections.live(&login).unwrap();
     let mut first = connection
         .open_shell(SIZE(), &login.target.session)
@@ -279,40 +196,24 @@ async fn a_thirty_second_outage_is_survived_by_reconnecting_to_tmux() {
         loop {
             match first.events.recv().await {
                 Some(TerminalEvent::Lost) => break,
-                Some(TerminalEvent::Output(_) | TerminalEvent::Drawn) => {}
+                Some(TerminalEvent::Output(_)) => {}
                 other => panic!("expected transport loss, got {other:?}"),
             }
         }
     })
     .await
     .unwrap();
-    // A change made directly on the fixture while the client cannot reach it
-    // distinguishes a new remote snapshot from the initial cached one.
-    isolated
-        .run(&[
-            "new-session",
-            "-d",
-            "-s",
-            "during-outage",
-            "/bin/sleep",
-            "120",
-        ])
-        .await;
     tokio::time::sleep_until(cut + Duration::from_secs(30)).await;
     proxy.set_cut(false);
 
-    let recovered = status(&mut statuses, connected).await;
-    assert!(
-        matches!(&recovered, LinkStatus::Connected(s) if matches!(&s.tmux, TmuxSessionScan::Sessions(ids) if ids.len() == 2)),
-        "{recovered:?}"
-    );
+    status(&mut statuses, connected).await;
     let replacement = connections.live(&login).unwrap();
     assert!(!Arc::ptr_eq(&connection, &replacement));
     let mut second = replacement
         .open_shell(SIZE(), &login.target.session)
         .await
         .unwrap();
-    output_until(&mut second, "MARK-42").await;
+    output_until(&mut second, "demo-ready").await;
     second
         .input
         .send(TerminalInput::Text("echo BACK-$((40+3))\r".into()))

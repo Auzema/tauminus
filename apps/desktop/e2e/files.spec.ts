@@ -83,7 +83,11 @@ test("keeps the selected host and tool width through every section and terminal 
   /* oxlint-disable no-await-in-loop */
   for (const name of ["Hosts", "Keys & vaults", "Tunnels", "Terminal tools"]) {
     await nav.getByRole("button", { name, exact: true }).click();
-    await expect(target).toHaveAttribute("data-value", host!);
+    if (name === "Keys & vaults") {
+      // Keys belong to this computer, so the page names it in place of the picker.
+      await expect(tools.getByText("This computer", { exact: true })).toBeVisible();
+      await expect(target).toBeHidden();
+    } else await expect(target).toHaveAttribute("data-value", host!);
     await expect(tools).toHaveCSS("width", "980px");
   }
   for (const name of ["Session logs", "History", "Snippets"]) {

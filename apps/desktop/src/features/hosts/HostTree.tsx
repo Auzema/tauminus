@@ -45,15 +45,13 @@ import {
 import { flushSync } from "react-dom";
 import { useFrame } from "@/app/Frame.tsx";
 
-import { Button, IconButton, Spinner } from "@/design/Button.tsx";
+import { IconButton } from "@/design/Button.tsx";
 import { cx } from "@/design/cx.ts";
 import { describedBy } from "@/design/reason.tsx";
 import {
   ChevronRight,
   Folder,
   FolderPlus,
-  HerdrMark,
-  Layers,
   More,
   Plus,
   Server,
@@ -63,7 +61,6 @@ import {
 import { linuxMark, osMark } from "@/design/brand.ts";
 import { BrandMark } from "@/design/BrandMark.tsx";
 import { type MenuProps, useMenu } from "@/design/Menu.tsx";
-import { Pill } from "@/design/Pill.tsx";
 import type { HostTag } from "./host-tag.ts";
 import "./host-tag.css";
 import { TabRenameField } from "@/features/workspace/TabActions.tsx";
@@ -89,13 +86,6 @@ import {
 import { type MoveOutcome, reorderAnnouncement } from "./reorder.ts";
 import type { AvatarStore } from "./avatar-store.ts";
 import { ProjectIcon } from "./ProjectIcon.tsx";
-import {
-  type SessionIndex,
-  type SessionList,
-  type SessionRef,
-  sessionAttachReason,
-  sessionDetail,
-} from "./session-rows.ts";
 import { hostKey, type TreeState } from "./tree-state.ts";
 import { useTreeReorder } from "./use-tree-reorder.ts";
 
@@ -138,12 +128,6 @@ export interface HostTreeProps {
   projects: readonly ProjectView[];
   tabs: readonly TabRef[];
   tree: TreeState;
-  /** Tabs that hold a tmux pane. */
-  sessionTabs?: ReadonlySet<string>;
-  /** The discovered sessions of each host: proposed under their project, or waiting. */
-  sessions?: SessionIndex;
-  /** Tabs whose session the last scan no longer lists: they stay, marked lost. */
-  lostTabs?: ReadonlySet<string>;
   /** Whether a host with no project shows Add project; off while the projects are not in. */
   addProject?: boolean;
   /** Why tabs sit in Missing project: the project was removed, or the list is not in. */
@@ -159,18 +143,8 @@ export interface HostTreeProps {
   onSelectProject: (project: ProjectView) => void;
   onActivateTab: (tabId: string) => void;
   onNewTerminal: (project: ProjectView) => void;
-  /**
-   * Attaches a session by its verified key: in `project`'s tabs for a proposed
-   * row, in the host's own tabs for one that waits. Nothing is stored.
-   */
-  onAssignSession?: (session: SessionRef) => void;
-  onAttachSession?: (session: SessionRef, project: ProjectView | undefined) => void;
-  /** Shows the next page of a host's proposed sessions or of its Unassigned list. */
-  onShowMoreSessions?: (host: HostNode, list: SessionList) => void;
   /** Opens Add project with the host chosen. */
   onAddProject: (host: HostNode) => void;
-  /** Scans the host's sessions again, from the note a failed scan leaves. */
-  onRetryScan?: (host: HostNode) => void;
   /** Clears any host filter before a reveal scrolls to the tab. */
   onRevealStart?: () => void;
   /** A reveal asked for a tab that has no row. */
@@ -179,11 +153,6 @@ export interface HostTreeProps {
   renderHostStatus?: (host: HostNode, descriptionId: string) => ReactNode;
   renderProjectMenu?: (project: ProjectView, host: HostNode, menu: MenuPresentation) => ReactNode;
   renderTabMenu?: (tabId: string, menu: MenuPresentation, rename: () => void) => ReactNode;
-  renderSessionMenu?: (
-    session: SessionRef,
-    project: ProjectView | undefined,
-    menu: MenuPresentation,
-  ) => ReactNode;
   onRenameTab?: (id: string, name: string, unchanged: boolean) => void;
   /** Moves a saved host relative to another host (or after This computer). Absent disables host reorder. */
   onMoveHost?:
@@ -212,8 +181,6 @@ export interface HostTreeProps {
   avatars?: AvatarStore;
 }
 
-const NO_TMUX: ReadonlySet<string> = new Set();
-const NO_SESSIONS: SessionIndex = new Map();
 const noop = () => {};
 
 /** The event started in the row's own DOM, not in a portal it renders. */
@@ -248,9 +215,6 @@ export function HostTree({
   worktrees,
   onOpenWorktree,
   tree,
-  sessionTabs = NO_TMUX,
-  sessions = NO_SESSIONS,
-  lostTabs = NO_TMUX,
   addProject = true,
   missingReason = "The project of these tabs is not in the list",
   activeTab,
@@ -262,18 +226,13 @@ export function HostTree({
   onSelectProject,
   onActivateTab,
   onNewTerminal,
-  onAttachSession,
-  onAssignSession,
-  onShowMoreSessions,
   onAddProject,
-  onRetryScan,
   onRevealStart = noop,
   onRevealMissed = noop,
   renderHostMenu,
   renderHostStatus,
   renderProjectMenu,
   renderTabMenu,
-  renderSessionMenu,
   onRenameTab,
   onMoveHost,
   onStepHost,
@@ -293,12 +252,10 @@ export function HostTree({
   const rows = useMemo(
     () =>
       treeRows(hosts, index, (key) => open.isOpen(key), {
-        sessionTabs,
         addProject,
-        sessions,
         worktrees,
       }),
-    [hosts, index, open, sessionTabs, addProject, sessions, worktrees],
+    [hosts, index, open, addProject, worktrees],
   );
   // Row index and lookup by key, for the tab stop, keys and drag hit-testing. O(V) per change.
   const at = useMemo(() => new Map(rows.map((row, i) => [row.key, i])), [rows]);
@@ -503,22 +460,6 @@ export function HostTree({
       case "addProject":
         onAddProject(row.host);
         return;
-      case "note":
-        // Enter on a failed scan's note is its Retry.
-        if (row.discovery.kind === "failed") onRetryScan?.(row.host);
-        return;
-      case "session":
-        onAttachSession?.(row.session, row.project);
-        return;
-      case "unassignedSession":
-        onAttachSession?.(row.session, undefined);
-        return;
-      case "moreSessions":
-        onShowMoreSessions?.(row.host, row.list);
-        return;
-      // The Unassigned list is no project: it is never selected, and Enter on
-      // it does nothing.
-      case "unassigned":
       case "place":
         return;
     }
@@ -673,20 +614,11 @@ export function HostTree({
         break;
       }
       case "project": {
-        // Marks say what a closed tab list holds; an open one shows it.
-        const herdr = !row.open && row.project.origin.kind === "herdr";
-        const tmux = !row.open && row.tmux;
         items.push(
           <ProjectRow
             key={row.key}
             {...common}
             row={row}
-            herdr={herdr ? `From Herdr on ${row.host.label}` : undefined}
-            tmux={tmux ? "Has tmux tabs" : undefined}
-            description={describedBy(
-              herdr && note(`${noteId}-herdr`, `From Herdr on ${row.host.label}`),
-              tmux && note(`${noteId}-tmux`, "Has tmux tabs"),
-            )}
             selected={row.project.id === selectedProject}
             {...(renderProjectMenu && {
               menu: (props: MenuPresentation) => renderProjectMenu(row.project, row.host, props),
@@ -732,7 +664,6 @@ export function HostTree({
             {...common}
             row={row}
             active={row.tab.id === activeTab}
-            lost={lostTabs.has(row.tab.id)}
             source={titleOf(row.tab.id)}
             icon={renderTabIcon?.(row.tab.id)}
             {...(renderTabMenu && {
@@ -747,107 +678,6 @@ export function HostTree({
           />,
         );
         break;
-      case "session":
-      case "unassignedSession": {
-        const project = row.kind === "session" ? row.project : undefined;
-        const why = row.session.reason;
-        items.push(
-          <SessionRow
-            key={row.key}
-            {...common}
-            row={row}
-            session={row.session}
-            projectName={project?.name}
-            description={why && note(`${noteId}-why`, why)}
-            {...(renderSessionMenu && {
-              menu: (props: MenuPresentation) => renderSessionMenu(row.session, project, props),
-            })}
-            onAttach={() => onAttachSession?.(row.session, project)}
-            onAssign={onAssignSession && (() => onAssignSession(row.session))}
-            canAttach={onAttachSession !== undefined}
-          />,
-        );
-        break;
-      }
-      case "unassigned": {
-        const why = `Sessions on ${row.host.label} that wait for a project. This list is not a project`;
-        items.push(
-          <Item
-            key={row.key}
-            {...common}
-            label={`Unassigned, ${row.count} ${row.count === 1 ? "session" : "sessions"}`}
-            expanded
-            description={note(`${noteId}-why`, why)}
-            className="text-muted"
-          >
-            <span className="w-3.5 shrink-0" />
-            <Layers className="shrink-0 text-faint" size={14} />
-            <span className="min-w-0 truncate" data-tip={why}>
-              Unassigned
-            </span>
-            <span className="shrink-0 text-xs text-faint">{row.count}</span>
-          </Item>,
-        );
-        break;
-      }
-      case "moreSessions": {
-        const text = `Show ${row.count} more ${row.list === "unassigned" ? "unassigned" : "proposed"} ${
-          row.count === 1 ? "session" : "sessions"
-        }`;
-        items.push(
-          <Item
-            key={row.key}
-            {...common}
-            label={text}
-            onActivate={() => activate(row)}
-            className="text-muted"
-          >
-            <span className="w-3.5 shrink-0" />
-            <Plus className="shrink-0 text-faint" size={14} />
-            <span className="min-w-0 truncate">{text}</span>
-          </Item>,
-        );
-        break;
-      }
-      case "note": {
-        const failed = row.discovery.kind === "failed";
-        const text = failed ? row.discovery.message : "Scanning sessions\u2026";
-        items.push(
-          <Item
-            key={row.key}
-            {...common}
-            label={failed ? `Session scan failed: ${text}` : "Scanning sessions"}
-            onActivate={() => activate(row)}
-            className="text-[12px] text-muted"
-          >
-            <span className="w-3.5 shrink-0" />
-            {/* One line, as the reference: a small icon, the dim cause, a text Retry;
-                the whole message in the tooltip. */}
-            {failed ? (
-              <Warning size={12} data-error-icon className="shrink-0 text-error" />
-            ) : (
-              <Spinner className="shrink-0" />
-            )}
-            <span
-              className="min-w-0 truncate"
-              data-tip={failed ? `Can\u2019t list sessions: ${text}` : undefined}
-            >
-              {text}
-            </span>
-            {failed && onRetryScan && (
-              <button
-                type="button"
-                tabIndex={-1}
-                onClick={() => onRetryScan(row.host)}
-                className="h-5 shrink-0 rounded-sm px-1 text-[12px] font-medium text-accent hover:bg-hover hover:text-foreground"
-              >
-                Retry
-              </button>
-            )}
-          </Item>,
-        );
-        break;
-      }
       case "addProject":
         items.push(
           <Item key={row.key} {...common} label="Add project" onActivate={() => activate(row)}>
@@ -1134,15 +964,12 @@ function Item({
 }
 
 /** Buttons at a row's end: shown on hover, on focus, with a menu open and on a coarse pointer. */
-function RowActions({ children, compact }: { children: ReactNode; compact?: boolean }) {
+function RowActions({ children }: { children: ReactNode }) {
   return (
     <span
       data-row-actions
       className={cx(
         "flex shrink-0 items-center opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 has-[[aria-expanded=true]]:opacity-100 pointer-coarse:opacity-100",
-        // A session leaves the room to its name and reason until its buttons are shown.
-        compact &&
-          "w-0 overflow-clip group-focus-within:w-auto group-hover:w-auto pointer-coarse:w-auto",
       )}
     >
       {children}
@@ -1306,7 +1133,8 @@ function HostRow({
             data-tip="Production host"
             aria-label="Production host"
           >
-            <Warning size={12} aria-hidden="true" />
+            {/* On the narrowest touch row the icon would push the tag under the row's buttons. */}
+            <Warning size={12} aria-hidden="true" className="pointer-coarse:hidden" />
             prod
           </span>
         )}
@@ -1327,9 +1155,6 @@ function HostRow({
 
 function ProjectRow({
   row,
-  herdr,
-  tmux,
-  description,
   selected,
   avatars,
   onSelect,
@@ -1337,10 +1162,6 @@ function ProjectRow({
   ...rest
 }: RowProps & {
   row: Extract<Row, { kind: "project" }>;
-  /** The marks' words, for their tooltips; unset hides a mark. */
-  herdr: string | undefined;
-  tmux: string | undefined;
-  description: string | undefined;
   selected: boolean;
   avatars: AvatarStore | undefined;
   onSelect: () => void;
@@ -1353,7 +1174,6 @@ function ProjectRow({
       {...rest}
       row={row}
       label={project.name}
-      description={description}
       expanded={row.open}
       selected={selected}
       onActivate={onSelect}
@@ -1381,33 +1201,13 @@ function ProjectRow({
       >
         {project.name}
       </span>
-      {herdr && (
-        <Marker kind="herdr" text={herdr}>
-          <HerdrMark size={12} />
-        </Marker>
-      )}
-      {tmux && (
-        <Marker kind="tmux" text={tmux}>
-          <Layers size={12} />
-        </Marker>
-      )}
     </Item>
-  );
-}
-
-/** A mark on a project row, with its words in a tooltip; the row's description says them too. */
-function Marker({ kind, text, children }: { kind: string; text: string; children: ReactNode }) {
-  return (
-    <span data-marker={kind} data-tip={text} className="flex shrink-0 text-faint">
-      {children}
-    </span>
   );
 }
 
 function TabRow({
   row,
   active,
-  lost,
   source,
   icon,
   menu,
@@ -1420,8 +1220,6 @@ function TabRow({
   /** The row's icon; the terminal icon without one. */
   icon: ReactNode;
   active: boolean;
-  /** The host no longer lists this tab's session: the tab stays and says so. */
-  lost: boolean;
   source: TitleSource | undefined;
   menu?: (props: MenuPresentation, rename: () => void) => ReactNode;
   onRename?: (name: string, unchanged: boolean) => void;
@@ -1439,7 +1237,7 @@ function TabRow({
     <Item
       {...rest}
       row={row}
-      label={lost ? `${label}, session lost` : label}
+      label={label}
       current={active}
       onActivate={onActivate}
       onKeyDown={(event) => {
@@ -1470,110 +1268,6 @@ function TabRow({
           {label}
         </span>
       )}
-      {lost && (
-        <Pill tone="warn" className="ml-auto shrink-0" icon={<Warning size={11} />}>
-          lost
-        </Pill>
-      )}
-    </Item>
-  );
-}
-
-/**
- * A discovered session: a proposed row under its project, or a row of the
- * host's Unassigned list with its reason. Its Attach opens the session by its
- * verified key, so a session that changed or ended since the scan fails the
- * way a stale attach does and attaches nothing else.
- */
-function SessionRow({
-  row,
-  session,
-  projectName,
-  description,
-  menu,
-  onAttach,
-  onAssign,
-  canAttach,
-  ...rest
-}: RowProps & {
-  row: Extract<Row, { kind: "session" | "unassignedSession" }>;
-  session: SessionRef;
-  projectName: string | undefined;
-  description: string | false | undefined;
-  menu?: ItemProps["menu"];
-  onAttach: () => void;
-  onAssign: (() => void) | undefined;
-  canAttach: boolean;
-}) {
-  const waiting = row.kind === "unassignedSession";
-  const detail = sessionDetail(session);
-  const attachReason =
-    sessionAttachReason(session) ?? (canAttach ? undefined : "Attaching is unavailable");
-  const label = waiting
-    ? `${session.runtime} session ${session.name}, ${detail}, waiting: ${session.reason ?? ""}`
-    : `${session.runtime} session ${session.name}, ${detail}, ${session.confirmed ? "assigned to" : "proposed for"} ${projectName ?? "this project"}`;
-  return (
-    <Item
-      {...rest}
-      row={row}
-      label={label}
-      description={description}
-      onActivate={attachReason === undefined ? onAttach : undefined}
-      menu={menu}
-      className="text-[13px] text-muted"
-    >
-      {session.runtime === "herdr" ? (
-        <HerdrMark size={14} className="shrink-0 text-faint" />
-      ) : (
-        <Layers size={14} className="shrink-0 text-faint" />
-      )}
-      <span
-        className={cx(
-          "truncate",
-          !session.confirmed && "italic",
-          "min-w-0",
-          waiting && "max-w-[45%]",
-        )}
-        data-tip={`${session.runtime} session ${session.name}, ${detail}`}
-      >
-        {session.name}
-      </span>
-      {waiting ? (
-        <span
-          data-testid="session-reason"
-          className="min-w-0 flex-1 truncate text-xs text-faint"
-          data-tip={session.reason}
-        >
-          {session.reason}
-        </span>
-      ) : (
-        <span className="min-w-0 truncate text-xs text-faint">{detail}</span>
-      )}
-      <RowActions compact>
-        {waiting && (
-          <Button
-            size="sm"
-            variant="ghost"
-            tabIndex={-1}
-            disabled={!onAssign}
-            onClick={onAssign}
-            {...(!onAssign && { reason: "Session mappings are unavailable" })}
-          >
-            Assign
-          </Button>
-        )}
-        <Button
-          size="sm"
-          variant="ghost"
-          tabIndex={-1}
-          disabled={attachReason !== undefined}
-          {...(attachReason !== undefined && { reason: attachReason })}
-          aria-label={`Attach ${session.runtime} session ${session.name}`}
-          onClick={onAttach}
-        >
-          Attach
-        </Button>
-      </RowActions>
     </Item>
   );
 }

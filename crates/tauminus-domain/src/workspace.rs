@@ -18,7 +18,7 @@
 //! again is the view's repair when it builds a layout (ADR 0003); here a size
 //! that cannot be used is replaced by an equal share.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use thiserror::Error;
 
@@ -67,7 +67,7 @@ pub enum Direction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Transport {
     Ssh,
-    /// A plain SSH shell, even when the host is configured to join tmux.
+    /// The same shell as `Ssh`. Earlier versions saved it apart, to skip joining tmux.
     PlainSsh,
     Telnet,
     Mosh,
@@ -216,11 +216,6 @@ impl TabKind {
     }
 }
 
-/// Named layout shares for a matching control-mode projection. Keys contain
-/// the window set digest, indexed arrangement, device class and split index.
-/// The arrangement contains only directions and pane ranks, never window IDs.
-pub type WindowRatios = BTreeMap<String, Vec<f64>>;
-
 fn valid_ratios(sizes: &[f64]) -> bool {
     (2..=MAX_PANES_PER_TAB).contains(&sizes.len())
         && sizes.iter().all(|s| *s > 0.0 && *s <= 100.0)
@@ -239,7 +234,6 @@ pub struct SavedTab {
     pub kind: TabKind,
     pub folder: Option<String>,
     pub tree: PaneTree,
-    pub window_ratios: WindowRatios,
 }
 
 impl SavedTab {
@@ -586,32 +580,7 @@ impl WorkspaceDoc {
                     max: max_panes,
                 });
             }
-            let mut window_ratios = tab.window_ratios;
-            if window_ratios.len() > 2 * (MAX_PANES_PER_TAB - 1) {
-                window_ratios.clear();
-            }
-            window_ratios.retain(|key, sizes| {
-                let mut fields = key.split(':');
-                fields.next().is_some_and(|digest| {
-                    digest.len() == 64 && digest.bytes().all(|c| c.is_ascii_hexdigit())
-                }) && fields.next().is_some_and(|shape| {
-                    (2..=256).contains(&shape.len())
-                        && shape
-                            .bytes()
-                            .all(|c| b"0123456789[],\"rowclumn".contains(&c))
-                }) && matches!(fields.next(), Some("desktop" | "phone"))
-                    && fields
-                        .next()
-                        .and_then(|s| s.parse::<usize>().ok())
-                        .is_some_and(|i| i < MAX_PANES_PER_TAB - 1)
-                    && fields.next().is_none()
-                    && valid_ratios(sizes)
-            });
-            tabs.push(SavedTab {
-                tree,
-                window_ratios,
-                ..tab
-            });
+            tabs.push(SavedTab { tree, ..tab });
         }
         if let Some(active) = &self.active_tab {
             id("active tab id", active)?;

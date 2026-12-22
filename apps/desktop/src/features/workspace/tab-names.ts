@@ -95,7 +95,7 @@ export class TabNames<T extends TitledTerminal, S> {
   /** Tab id to shown name. Replaced, never changed in place. */
   getSnapshot = (): ReadonlyMap<string, string> => this.#names;
 
-  /** Live plain session key to its own pane's shown name. */
+  /** Plain session key to its own pane's shown name. */
   getAgentNames = (): ReadonlyMap<string, string> => this.#agentNames;
 
   /** The name `tabId` shows, or "" for a tab that is gone. */

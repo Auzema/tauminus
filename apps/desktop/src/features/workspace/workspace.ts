@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import type { GitDiffScopeSpec } from "@/ipc/git.ts";
-import { type NamedSplits, PaneRatios, type WindowKey } from "./pane-ratios.ts";
+import { type NamedSplits, PaneRatios } from "./pane-ratios.ts";
 import type { LayoutClass, LayoutClient } from "@/ipc/layout.ts";
 import type { SavedTabSpec } from "@/ipc/workspaces.ts";
 
@@ -15,7 +15,6 @@ import {
   balanced,
   closePane,
   countPanes,
-  dropPane,
   fromTemplate,
   neighbor,
   pane,
@@ -57,15 +56,11 @@ export const HOME_PROJECT = "home";
 export const PREVIEW_SPLIT_REASON = "A web preview tab cannot be split.";
 
 /**
- * Why the focused pane of `tab` cannot be split, given what that pane was
- * opened with; undefined when it can. O(1).
+ * Why the focused pane of `tab` cannot be split; undefined when it can. O(1).
  */
-export function splitReason(tab: Tab, spec: { kind: string } | undefined): string | undefined {
+export function splitReason(tab: Tab): string | undefined {
   if (tab.kind === "preview") return PREVIEW_SPLIT_REASON;
   if (tab.diff) return "A diff tab cannot be split.";
-  // A session's tab shows its windows itself; a split would attach it twice.
-  if (spec?.kind === "runtime" || spec?.kind === "runtime-new")
-    return "A tmux tab shows its windows itself: open another with New tmux window";
   return undefined;
 }
 
@@ -108,31 +103,17 @@ export interface Tab extends Placement {
  * can: both are terminal tabs of one strip, other tabs, that can split, and
  * together hold at most `MAX_PANES_PER_TAB` panes. O(p).
  */
-function mergeReason(
-  source: Tab | undefined,
-  target: Tab | undefined,
-  specOf: (tab: Tab) => { kind: string } | undefined,
-): string | undefined {
+function mergeReason(source: Tab | undefined, target: Tab | undefined): string | undefined {
   if (!target) return "No active tab in this project";
   if (!source) return "No such tab";
   if (source.id === target.id) return "Already the active tab";
   if (placeGroup(source) !== placeGroup(target)) return "No active tab in this project";
-  const own = splitReason(source, specOf(source));
+  const own = splitReason(source);
   if (own) return own;
-  if (splitReason(target, specOf(target))) return "The active tab is not a terminal or agent tab";
+  if (splitReason(target)) return "The active tab is not a terminal or agent tab";
   if (countPanes(source.root) + countPanes(target.root) > MAX_PANES_PER_TAB)
     return `A tab holds at most ${String(MAX_PANES_PER_TAB)} panes`;
   return undefined;
-}
-
-/** A spec's kind, for a reason that depends on it; the workspace does not know its specs' type. */
-function kindOf(spec: unknown): { kind: string } | undefined {
-  return typeof spec === "object" &&
-    spec !== null &&
-    "kind" in spec &&
-    typeof spec.kind === "string"
-    ? { kind: spec.kind }
-    : undefined;
 }
 
 /** `a` and `b` side by side (`row`) or stacked (`column`), halves, as one canonical tree. */
@@ -328,7 +309,6 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
     failed: (message: string) => void,
     device: LayoutClass = "desktop",
   ): void {
-    this.#ratios?.cancelRestores();
     this.#ratios = new PaneRatios(client, () => this.#update(this.#snapshot), failed);
     this.#ratios.select(device);
   }
@@ -344,38 +324,8 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
     await this.#ratios?.drain();
   }
 
-  async captureNamedRatios(
-    splits: NamedSplits,
-    copies: readonly SavedTabSpec[],
-    windowKey: WindowKey,
-  ): Promise<void> {
-    await this.#ratios?.captureNamed(this.#snapshot.tabs, splits, copies, windowKey, (id) =>
-      this.#openingRuntime(id),
-    );
-  }
-
-  #openingRuntime(id: PaneId): boolean {
-    return (
-      kindOf(this.specOf(id))?.kind === "runtime" &&
-      this.terminal(id)?.getStatus().kind === "starting"
-    );
-  }
-
-  async restoreWindowRatios(paneId: PaneId, windowKey: WindowKey): Promise<void> {
-    const tab = this.#tabOf(paneId);
-    if (tab)
-      await this.#ratios?.attached(
-        tab,
-        paneId,
-        windowKey,
-        (id) => this.#openingRuntime(id),
-        () => (this.#disposed ? undefined : this.#byId.get(tab.id)),
-        () => this.#id("split"),
-        (root, focused) => {
-          const current = this.#byId.get(tab.id);
-          if (current) this.#replaceTab({ ...current, root, focused });
-        },
-      );
+  async captureNamedRatios(splits: NamedSplits): Promise<void> {
+    await this.#ratios?.captureNamed(this.#snapshot.tabs, splits);
   }
 
   restoreNamedRatios(tabs: readonly SavedTabSpec[]): void {
@@ -680,7 +630,7 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
   mergeTab(sourceId: string, targetId: string, direction: Direction): Opened {
     const source = this.#byId.get(sourceId);
     const target = this.#byId.get(targetId);
-    const why = mergeReason(source, target, (tab) => kindOf(this.specOf(tab.focused)));
+    const why = mergeReason(source, target);
     if (why || !source || !target) return { ok: false, reason: why ?? "No such tab" };
     const root: LayoutNode = canonicalJoin(target.root, source.root, direction, this.#id("split"));
     this.#layoutRevision++;
@@ -740,34 +690,11 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
   }
 
   /**
-   * Adds a pane opening `spec` beside `target` in tab `tabId`, without taking
-   * focus or the active tab. At a pane limit it opens nothing and says why.
-   */
-  splitIn(
-    tabId: string,
-    target: PaneId,
-    direction: Direction,
-    spec: S,
-  ): Opened & { pane?: PaneId } {
-    const tab = this.#byId.get(tabId);
-    if (!tab || !paneIds(tab.root).includes(target)) return NO_TAB;
-    if (tab.kind === "preview") return { ok: false, reason: PREVIEW_SPLIT_REASON };
-    if (countPanes(tab.root) >= MAX_PANES_PER_TAB) return TAB_FULL;
-    if (this.paneCount >= MAX_PANES) return ALL_FULL;
-    const paneId = this.#newPane(spec);
-    const root = splitPane(tab.root, target, direction, paneId, this.#id("split"));
-    this.#replaceTab({ ...tab, root }, target);
-    return { ok: true, pane: paneId };
-  }
-
-  /**
    * Shows `spec` where `paneId` is, with the same place and size. The old
-   * terminal is disposed once `ready` says the new one is up (or failed), so
-   * a session client that serves both never sees a moment with no pane
-   * shown. Without `ready`, or at the pane limit, it is disposed at once and
-   * the new one opens after its session closed. Returns the new pane.
+   * terminal is disposed at once. At the pane limit the new one opens after
+   * the old session closed. Returns the new pane.
    */
-  replacePane(paneId: PaneId, spec: S, ready?: (fresh: T) => Promise<unknown>): PaneId | undefined {
+  replacePane(paneId: PaneId, spec: S): PaneId | undefined {
     const tab = this.#tabOf(paneId);
     if (!tab || this.#disposed) return undefined;
     // At the pane limit a second terminal cannot exist beside the old one,
@@ -779,29 +706,20 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
     const root = renamePane(tab.root, paneId, fresh);
     this.#replaceTab({ ...tab, root, focused: tab.focused === paneId ? fresh : tab.focused });
     const terminal = this.#terminals.get(fresh)?.terminal;
-    if (handoff) {
-      this.#disposePane(paneId);
-      if (terminal && old?.closed) terminal.holdOpenUntil?.(old.closed);
-    } else if (ready && terminal) {
-      void ready(terminal)
-        .catch(() => undefined)
-        .finally(() => this.#disposePane(paneId));
-    } else {
-      this.#disposePane(paneId);
-    }
+    this.#disposePane(paneId);
+    if (handoff && terminal && old?.closed) terminal.holdOpenUntil?.(old.closed);
     return fresh;
   }
 
   /**
    * Closes a pane, the focused one by default. Closing the last pane closes
-   * its tab. With `keepShares` the other panes keep their shares in proportion
-   * to each other, as for a pane that never showed anything.
+   * its tab.
    */
-  closePane(paneId?: PaneId, keepShares = false): void {
+  closePane(paneId?: PaneId): void {
     const tab = paneId ? this.#tabOf(paneId) : this.#byId.get(this.#snapshot.activeTabId ?? "");
     const target = paneId ?? tab?.focused;
     if (!tab || !target) return;
-    const root = keepShares ? dropPane(tab.root, target) : closePane(tab.root, target);
+    const root = closePane(tab.root, target);
     if (!root) {
       this.closeTab(tab.id);
       return;
@@ -832,7 +750,6 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
   focusPane(paneId: PaneId, { focusTerminal = true }: { focusTerminal?: boolean } = {}): void {
     const tab = this.#tabOf(paneId);
     if (!tab) return;
-    this.#ratios?.noteFocus(tab.id, paneId);
     if (tab.focused !== paneId || this.#snapshot.activeTabId !== tab.id) {
       this.#update({
         tabs: this.#snapshot.tabs.map((t) => (t.id === tab.id ? { ...t, focused: paneId } : t)),
@@ -1057,7 +974,6 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
 
   dispose(): void {
     this.#disposed = true;
-    this.#ratios?.cancelRestores();
     for (const id of this.#background.keys()) this.#releaseBackground(id);
     // Deleting the current entry while iterating a Map is safe in JavaScript.
     for (const paneId of this.#terminals.keys()) {
@@ -1073,13 +989,8 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
   }
 
   #watchPane(paneId: PaneId, terminal: T, spec: S | undefined): void {
-    let opening = kindOf(spec)?.kind === "runtime";
     const unsubscribe = terminal.subscribe(() => {
       const status = terminal.getStatus();
-      if (opening && status.kind !== "starting") {
-        opening = false;
-        this.#ratios?.settled(paneId);
-      }
       if (status.kind === "exited" && status.code === 0 && !terminal.keepAfterExit) {
         // Close after the current notification finishes.
         queueMicrotask(() => this.closePane(paneId));
@@ -1157,23 +1068,19 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
     return this.#snapshot.tabs.find((tab) => paneIds(tab.root).includes(paneId));
   }
 
-  #replaceTab(next: Tab, expandedPane?: PaneId): void {
-    this.#update(
-      {
-        ...this.#snapshot,
-        tabs: this.#snapshot.tabs.map((tab) => (tab.id === next.id ? next : tab)),
-      },
-      expandedPane,
-    );
+  #replaceTab(next: Tab): void {
+    this.#update({
+      ...this.#snapshot,
+      tabs: this.#snapshot.tabs.map((tab) => (tab.id === next.id ? next : tab)),
+    });
   }
 
-  #update(snapshot: WorkspaceSnapshot, expandedPane?: PaneId): void {
+  #update(snapshot: WorkspaceSnapshot): void {
     if (!this.#disposed && this.#ratios && this.#snapshot.tabs !== snapshot.tabs) {
       for (const previous of this.#snapshot.tabs) {
         this.#ratios.reconcile(
           previous,
           snapshot.tabs.find((tab) => tab.id === previous.id),
-          expandedPane,
         );
       }
     }

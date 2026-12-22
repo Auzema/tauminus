@@ -16,7 +16,7 @@ use russh::client::{Handle, Msg};
 use russh::{Channel, ChannelMsg, Disconnect};
 use tauminus_app::ports::{
     BoxFuture, ConnectError, ControlChannel, ForwardHandle, ProjectFs, QueueFence, SftpPort,
-    SshConnection, SshLink, TerminalCodec, TerminalStream, TunnelError,
+    SshConnection, SshLink, TerminalStream, TunnelError,
 };
 use tauminus_domain::{Encoding, Forward, HostPath, SessionOptions, TerminalSize};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot, watch};
@@ -376,27 +376,22 @@ impl Connection {
             .folder
             .as_ref()
             .is_some_and(|f| f.family() == tauminus_domain::OsFamily::Windows);
-        match (&options.command, &options.folder) {
-            // An attach the app verified: the session survives the connection.
-            (Some(command), _) => channel
-                .exec(true, command.clone())
-                .await
-                .map_err(protocol)?,
-            (None, Some(folder)) if windows_folder => channel
+        match &options.folder {
+            Some(folder) if windows_folder => channel
                 .exec(true, windows_project_shell(folder, options.shell.as_ref()))
                 .await
                 .map_err(protocol)?,
-            (None, _) if options.shell.is_some() => channel
+            _ if options.shell.is_some() => channel
                 .exec(true, selected_shell(options))
                 .await
                 .map_err(protocol)?,
-            (None, Some(folder)) => channel
+            Some(folder) => channel
                 .exec(true, project_shell(folder))
                 .await
                 .map_err(protocol)?,
-            (None, None) => channel.request_shell(true).await.map_err(protocol)?,
+            None => channel.request_shell(true).await.map_err(protocol)?,
         }
-        if options.command.is_none() && options.folder.is_some() {
+        if options.folder.is_some() {
             let mut opening = CloseOnDrop {
                 channel: Some(channel),
                 runtime: self.runtime.clone(),
@@ -415,14 +410,6 @@ impl Connection {
             ));
         }
         Ok(bridge::spawn(channel, self.lease(), options.encoding, true))
-    }
-
-    /// No PTY, no environment, no agent: the command alone, its output
-    /// passed through as bytes.
-    async fn control(&self, command: &str) -> Result<TerminalStream, ConnectError> {
-        let session = self.session(&|| true).await?;
-        session.exec(command.to_owned()).await?;
-        Ok(Box::new(session).stream())
     }
 
     /// A confirmed session channel with nothing sent on it.
@@ -477,25 +464,7 @@ impl ControlChannel for Session {
     }
 }
 
-struct TerminalTranscoder(tauminus_charset::Transcoder);
-
-impl TerminalCodec for TerminalTranscoder {
-    fn decode(&mut self, bytes: &[u8], last: bool) -> Vec<u8> {
-        self.0.decode(bytes, last)
-    }
-
-    fn encode(&self, text: &str) -> Vec<u8> {
-        self.0.encode(text)
-    }
-}
-
 impl SshConnection for Connection {
-    fn terminal_codec(&self, encoding: Encoding) -> Result<Box<dyn TerminalCodec>, ConnectError> {
-        Ok(Box::new(TerminalTranscoder(
-            tauminus_charset::Transcoder::new(encoding),
-        )))
-    }
-
     fn link(&self) -> Option<&dyn SshLink> {
         Some(self)
     }
@@ -520,13 +489,6 @@ impl SshConnection for Connection {
         options: &'a SessionOptions,
     ) -> BoxFuture<'a, Result<TerminalStream, ConnectError>> {
         Box::pin(self.shell(size, options))
-    }
-
-    fn open_control<'a>(
-        &'a self,
-        command: &'a str,
-    ) -> BoxFuture<'a, Result<TerminalStream, ConnectError>> {
-        Box::pin(self.control(command))
     }
 
     fn open_stdout_control<'a>(
@@ -590,20 +552,6 @@ impl SshConnection for Connection {
         forward: &'a Forward,
     ) -> BoxFuture<'a, Result<ForwardHandle, TunnelError>> {
         Box::pin(tunnel::start(self.lease(), forward))
-    }
-
-    fn open_streamlocal<'a>(
-        &'a self,
-        path: &'a str,
-    ) -> BoxFuture<'a, Result<TerminalStream, ConnectError>> {
-        Box::pin(async move {
-            let channel = self
-                .last()
-                .channel_open_direct_streamlocal(path)
-                .await
-                .map_err(protocol)?;
-            Ok(bridge::spawn(channel, self.lease(), Encoding::Utf8, true))
-        })
     }
 
     fn open_sftp(&self) -> BoxFuture<'_, Result<Arc<dyn SftpPort>, ConnectError>> {

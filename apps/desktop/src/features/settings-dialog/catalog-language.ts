@@ -32,18 +32,10 @@ const entries: Readonly<Record<string, readonly [string, string]>> = {
   "notify.interrupted": ["Bị gián đoạn", "Tác nhân dừng đột ngột khi đang thực hiện nhiệm vụ."],
   "notify.transfer": ["Truyền tệp", "Hoàn tất hoặc thất bại khi truyền tệp."],
   "notify.connection": ["Kết nối", "Máy chủ mất kết nối hoặc kết nối lại."],
-  "notify.install": [
-    "Cài đặt môi trường chạy",
-    "Quá trình cài đặt môi trường chạy hoàn tất hoặc thất bại.",
-  ],
   "notify.sound": ["Âm thanh", "Phát âm báo ngắn khi có thông báo."],
   "notify.os": ["Thông báo hệ thống", "Hiện thông báo trong trung tâm thông báo của hệ điều hành."],
   "notify.quiet": ["Chế độ yên lặng", "Tắt thông báo. Số lượng hoạt động vẫn được cập nhật."],
   "notify.mute": ["Tắt thông báo của máy chủ", "Tắt thông báo cho máy chủ đã chọn."],
-  "agents.defaultRuntime": [
-    "Môi trường chạy mặc định",
-    "Chọn cách chạy phiên tác nhân mới trên máy chủ này.",
-  ],
   "agents.customExecutable": [
     "Lệnh tùy chỉnh",
     "Đường dẫn đầy đủ tới tệp thực thi trên máy chủ. Để trống để ẩn lệnh tùy chỉnh trong Thẻ mới.",

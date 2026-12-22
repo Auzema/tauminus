@@ -611,22 +611,6 @@ details.tm-set-fold {
   gap: var(--tm-space-2);
 }
 
-/* The install dialog: the host, the account and what the commands change. */
-.tm-install-facts {
-  display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: var(--tm-space-1) var(--tm-space-4);
-  margin: 0;
-}
-
-.tm-install-facts dt {
-  color: var(--tm-text2);
-}
-
-.tm-install-facts dd {
-  margin: 0;
-}
-
 /* Updates & dependencies: application update on This computer. */
 .tm-set-upd-section {
   display: flex;
@@ -746,10 +730,6 @@ details.tm-set-fold {
 .tm-set-impact ul {
   margin: 0;
   padding-left: var(--tm-space-4);
-}
-
-.tm-set-impact-remote {
-  color: var(--tm-text2);
 }
 
 .tm-set-ready {

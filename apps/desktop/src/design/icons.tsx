@@ -13,7 +13,6 @@ import {
   AddSquareIcon,
   Alert02Icon,
   AlertCircleIcon,
-  AppWindowIcon,
   ArrowDown01Icon,
   ArrowDown02Icon,
   ArrowExpandIcon,
@@ -34,7 +33,6 @@ import {
   CodeIcon,
   CommandIcon,
   Copy01Icon,
-  CubeIcon,
   Delete02Icon,
   Download01Icon,
   EqualSignIcon,
@@ -145,7 +143,6 @@ export const ArrowDown = adapt(ArrowDown02Icon);
 export const Refresh = adapt(RefreshCwIcon);
 export const Undo = adapt(UndoIcon);
 export const Monitor = adapt(ComputerIcon);
-export const AppMark = adapt(AppWindowIcon);
 export const Funnel = adapt(FilterIcon);
 export const Star = adapt(StarIcon);
 export const Equalize = adapt(EqualSignIcon);
@@ -255,7 +252,6 @@ export const Locked = adapt(LockKeyIcon);
 export const Offline = adapt(WifiOff01Icon);
 /** A saved host whose system is not known yet. */
 export const Server = adapt(ServerStack01Icon);
-/** Tabs that hold tmux panes. */
 export const Layers = adapt(Layers01Icon);
 export const Wrench = adapt(Wrench01Icon);
 /** Host tools sections: Keys & vaults, Tunnels and Terminal tools. */
@@ -268,8 +264,6 @@ export const ScrollMark = adapt(ScrollIcon);
 export const SerialMark = adapt(PlugIcon);
 /** A connection to another machine, as a tab's origin. */
 export const RemoteMark = adapt(GlobeIcon);
-/** A project that came from Herdr. */
-export const HerdrMark = adapt(CubeIcon);
 /** A panel on the left edge; mirrored for the Inspector on the right. */
 export const PanelLeftClosed = adapt(LayoutLeftIcon);
 export function PanelRightClosed(props: IconProps) {

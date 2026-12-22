@@ -7,8 +7,8 @@ type Fact = InventoryView["probes"][number]["data"][number];
 
 /**
  * A program by name and version, as the reference lists them: "bash 5.2.15",
- * not "5.2.15". A version that already starts with the name ("tmux 3.4", as
- * `tmux -V` says it) is kept as it is.
+ * not "5.2.15". A version that already starts with the name ("zsh 5.9", as
+ * `zsh --version` says it) is kept as it is.
  */
 export function factText(fact: Pick<Fact, "name" | "version">): string {
   const name = fact.name.replace(/\.exe$/iu, "");

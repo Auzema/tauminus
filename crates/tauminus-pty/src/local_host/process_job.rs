@@ -637,13 +637,12 @@ fn wait_process(process: &OwnedHandle) -> io::Result<i32> {
 pub(super) fn spawn(
     request: &ExecRequest,
     directory: Option<(&str, DirIdentity)>,
-    permit: Option<&tauminus_app::agents::OrchestrationPermit>,
 ) -> Result<Spawned, ExecError> {
     let program = request
         .argv
         .first()
         .ok_or_else(|| ExecError::Spawn("no command".into()))?;
-    launch(request, program, directory, permit).map_err(|error| match error {
+    launch(request, program, directory).map_err(|error| match error {
         LaunchError::Io(error) => ExecError::Spawn(format!("{program}: {error}")),
         LaunchError::Pin(error) => error,
     })
@@ -664,7 +663,6 @@ fn launch(
     request: &ExecRequest,
     program: &str,
     directory: Option<(&str, DirIdentity)>,
-    permit: Option<&tauminus_app::agents::OrchestrationPermit>,
 ) -> Result<Spawned, LaunchError> {
     // Serialize the brief period during which this adapter owns inheritable handles.
     static INHERITANCE: Mutex<()> = Mutex::new(());
@@ -711,7 +709,7 @@ fn launch(
     verify_pins(&request.dispatch_pins).map_err(LaunchError::Pin)?;
     // SAFETY: Every string is NUL-terminated, the UTF-16 environment is double-NUL terminated,
     // and the attribute list restricts inheritance to the three live standard handles.
-    let created = super::dispatch_for_run(permit, || unsafe {
+    let created = unsafe {
         CreateProcessW(
             program.as_ptr(),
             line.as_mut_ptr(),
@@ -724,8 +722,7 @@ fn launch(
             &raw const startup.startup,
             &raw mut process,
         )
-    })
-    .map_err(LaunchError::Pin)?;
+    };
     drop(attributes);
     if created == 0 {
         return Err(io::Error::last_os_error().into());

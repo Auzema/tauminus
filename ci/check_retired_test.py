@@ -40,7 +40,7 @@ class DeletionMapTest(unittest.TestCase):
                 'const a = __TAURI_INVOKE("ai_preview");\n'
                 'const b = __TAURI_INVOKE<Record<string, number>>("ai_another");\n'
                 'const c = __TAURI_INVOKE("tmux_pane_attach");\n'
-                'const d = __TAURI_INVOKE("agent_start", { label: "ai_preview" });\n',
+                'const d = __TAURI_INVOKE("agent_open_plain", { label: "ai_preview" });\n',
                 encoding="utf-8",
             )
             self.assertEqual(list(findings(root)), [
@@ -48,6 +48,34 @@ class DeletionMapTest(unittest.TestCase):
                 "apps/desktop/src/ipc/bindings.ts:2: retired identifier ai_another",
                 "apps/desktop/src/ipc/bindings.ts:3: retired identifier tmux_pane_attach",
             ])
+
+    def test_runtime_commands_and_types_but_not_the_words_tmux_and_herdr(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subprocess.run(["git", "init", "--quiet", str(root)], check=True)
+            files = {
+                "apps/desktop/src/ipc/bindings.ts": (
+                    '__TAURI_INVOKE("runtime_attach");', "runtime_attach",
+                ),
+                "apps/desktop/src-tauri/src/agents.rs": ("fn agent_start() {}", "agent_start"),
+                "apps/desktop/src/features/workspace/Grid.tsx": ("<WindowBar />", "WindowBar"),
+                "crates/tauminus-app/src/lib.rs": ("pub struct TmuxAgentRuntime;", "TmuxAgentRuntime"),
+                "crates/tauminus-domain/src/runtime.rs": (
+                    'text.starts_with("tmux:") || text.starts_with("herdr:")', None,
+                ),
+                "apps/desktop/src/features/complete/specs/tmux.json": ('{ "n": ["tmux"] }', None),
+            }
+            expected = []
+            for name, (source, identifier) in files.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(source, encoding="utf-8")
+                if identifier:
+                    expected.append(f"{name}:1: retired identifier {identifier}")
+            retired = "crates/tauminus-app/src/tmux"
+            (root / retired).mkdir()
+            expected.append(f"{retired}: retired path is present")
+            self.assertCountEqual(findings(root), expected)
 
     def test_retired_app_paths(self):
         with tempfile.TemporaryDirectory() as directory:

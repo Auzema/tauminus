@@ -23,8 +23,6 @@
 
 import { MAX_FLIPPED, type LayoutClient, type OpenBranchesSpec } from "@/ipc/index.ts";
 
-import { isSpaceProject } from "./session-rows.ts";
-
 /** A branch of the tree: `h:` and a host id (none for This computer), or `p:` and a project id. */
 export type NodeKey = string;
 
@@ -39,13 +37,6 @@ function toSpec(key: NodeKey): OpenBranchesSpec["flipped"][number] {
 function fromSpec(node: OpenBranchesSpec["flipped"][number]): NodeKey {
   return node.kind === "host" ? hostKey(node.id) : projectKey(node.id);
 }
-
-/**
- * Whether a branch is saved. A Herdr space shown as a project lasts while the
- * space is live and its id is no stored project's, so its branch is kept for
- * this run only: saving it would make the whole layout invalid.
- */
-const kept = (key: NodeKey): boolean => !(key.startsWith("p:") && isSpaceProject(key.slice(2)));
 
 /** What the tree reads: a new object after every change, so a view can memoize on it. */
 interface OpenView {
@@ -250,7 +241,7 @@ export class TreeState {
     const spec: OpenBranchesSpec = {
       hostsOpen: this.#hostsOpen,
       projectsOpen: this.#projectsOpen,
-      flipped: [...this.#flipped].filter(kept).map(toSpec),
+      flipped: [...this.#flipped].map(toSpec),
     };
     this.#saving = this.#saving
       .then(() => client.saveOpenBranches(spec, this.#device))

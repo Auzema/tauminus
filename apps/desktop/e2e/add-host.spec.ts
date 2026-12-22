@@ -103,7 +103,6 @@ for (const entry of ["Host tools", "phone Hosts", "phone More"] as const) {
     const input = password.getByLabel("Password", { exact: true });
     await input.fill("secret");
     await input.press("Enter");
-    await wizard.getByRole("radio", { name: /Continue without persistence/ }).click();
     await wizard.getByRole("button", { name: "Review", exact: true }).click();
     await wizard.getByRole("button", { name: "Open prompt" }).click();
     await expect(wizard).toHaveCount(0);
@@ -144,9 +143,6 @@ test("Open from the phone New tab command search hands the keyboard to the first
   await addFromPhoneLauncher(page);
   await field(page, "Quick connect").fill("alice@vault.test");
   await button(page, "Connect & check environment").click();
-  await dialog(page)
-    .getByRole("radio", { name: /Continue without persistence/ })
-    .click();
   await dialog(page)
     .getByRole("button", { name: /^(Save and review|Review)$/u })
     .click();

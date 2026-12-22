@@ -319,8 +319,6 @@ impl PreflightState {
 pub(crate) struct InventoryView {
     probes: Vec<ProbeView>,
     default_shell: Option<String>,
-    tmux_control: CapabilityView,
-    herdr_background_sessions: CapabilityView,
 }
 #[derive(Serialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -346,27 +344,9 @@ struct DiscoveryView {
     args: Vec<String>,
     observed_ms: Option<f64>,
 }
-#[derive(Serialize, Type)]
-#[serde(rename_all = "camelCase")]
-struct CapabilityView {
-    enabled: bool,
-    needs_update: bool,
-    reason: Option<String>,
-}
-impl From<tauminus_domain::preflight::Capability> for CapabilityView {
-    fn from(capability: tauminus_domain::preflight::Capability) -> Self {
-        Self {
-            enabled: capability.enabled,
-            needs_update: capability.needs_update,
-            reason: capability.reason,
-        }
-    }
-}
 impl From<HostInventory> for InventoryView {
     fn from(inventory: HostInventory) -> Self {
         Self {
-            tmux_control: inventory.tmux_control().into(),
-            herdr_background_sessions: inventory.herdr_background_sessions().into(),
             default_shell: inventory
                 .default_shell
                 .filter(|path| tauminus_domain::preflight::can_host_terminal(path)),
@@ -783,7 +763,6 @@ mod tests {
         default: Option<&str>,
     ) -> HostInventory {
         HostInventory {
-            tmux_package: None,
             agent_sources: std::collections::BTreeMap::new(),
             agent_latest: std::collections::BTreeMap::new(),
             probes: vec![ProbeResult {

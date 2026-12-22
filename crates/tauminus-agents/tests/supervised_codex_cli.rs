@@ -47,7 +47,6 @@ fn supervised_codex_keeps_human_approval_on_fresh_and_resumed_threads() {
         args: Vec::new(),
         agent: LaunchToken::from_bytes([1; 16]),
         session: Some(LaunchToken::from_bytes([2; 16])),
-        hook: None,
         family: OsFamily::Posix,
         executable: None,
         conversation: None,

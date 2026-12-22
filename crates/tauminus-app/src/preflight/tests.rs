@@ -91,7 +91,6 @@ fn round(shell: &str) -> Vec<Result<ExecOutput, ExecError>> {
         output("found\tcodex\t/usr/bin/codex\tcodex 1.0\tyes\tno\n"),
         output("found\topencode\t/usr/bin/opencode\t1.0\tunknown\tno\n"),
         output(""),
-        output(""),
     ]
 }
 #[cfg(unix)]
@@ -220,7 +219,7 @@ async fn linux_macos_windows_fixtures_preserve_paths_versions_login_and_readines
             CheckStatus::NotFound
         );
         let requests = fake.requests.lock().unwrap();
-        assert_eq!(requests.len(), 8);
+        assert_eq!(requests.len(), 7);
         for (request, group) in requests.iter().zip(scripts::GROUPS) {
             assert_eq!(request.argv, scripts::argv(family, group));
             assert!(request.live_only);
@@ -412,9 +411,9 @@ fn malformed_probe_output_is_failed_and_unsupported_has_a_reason() {
     }
     // What a host wrote after `unsupported` is never kept: the reason is a fixed message.
     let hostile = b"unsupported\ttoken=abc\n";
-    let result = parse("runtimes", hostile).unwrap();
+    let result = parse("shells", hostile).unwrap();
     assert_eq!(result.0, CheckStatus::Unsupported);
-    let merged = merge_probe("runtimes", None, parse_reason("runtimes", hostile), 1);
+    let merged = merge_probe("shells", None, parse_reason("shells", hostile), 1);
     assert_eq!(
         merged.reason.as_deref(),
         Some(Reason::Unsupported.message())
@@ -442,7 +441,7 @@ async fn a_port_that_never_returns_is_still_bounded_to_fifteen_seconds_per_probe
         .preflight_run(&HostRef::Local, OsFamily::Posix, 0)
         .await
         .unwrap();
-    assert_eq!(result.probes.len(), 8);
+    assert_eq!(result.probes.len(), 7);
     for probe in result.probes {
         assert_eq!(probe.status, CheckStatus::Failed);
         assert_eq!(probe.reason.as_deref(), Some("probe exceeded 15 s"));
@@ -713,7 +712,7 @@ async fn expected_shells(shells_file: &str, path_env: Option<&str>) -> Shells {
         }
         // The test's own rule: every installed shell it knows by name is asked for
         // `--version` with stdin closed, and a version counts when it exits 0 with text.
-        // Other programs listed in /etc/shells (tmux, nologin) get none.
+        // Other programs listed in /etc/shells (nologin) get none.
         let base = path.rsplit('/').next().unwrap_or("");
         let version = if known_shell_names().any(|name| name == base) {
             let out = tokio::process::Command::new(&path)
@@ -863,7 +862,7 @@ async fn transport_failure_is_persisted_without_erasing_last_success_or_preferen
     assert_eq!(failed.default_shell.as_deref(), Some("/bin/fish"));
     assert_eq!(
         fake.requests.lock().unwrap().len(),
-        8,
+        7,
         "cache reads execute nothing"
     );
 }
@@ -918,53 +917,6 @@ async fn checked_under(preflight: &Preflight, binding: &str, at: i64) -> HostInv
         .run_bound(&saved(), OsFamily::Posix, at, Some(binding.into()))
         .await
         .unwrap()
-}
-
-#[tokio::test]
-async fn saved_host_checks_the_live_server_separately_from_the_installed_tmux_client() {
-    let cases = [
-        (
-            "3.1c\n",
-            0,
-            true,
-            Some(tauminus_domain::preflight::TMUX_SERVER_TOO_OLD),
-        ),
-        (
-            "unreadable\n",
-            0,
-            false,
-            Some(tauminus_domain::preflight::TMUX_SERVER_UNVERIFIED),
-        ),
-        (
-            "no server running on /tmp/tmux-1000/default\n",
-            1,
-            false,
-            None,
-        ),
-        ("3.4\n", 0, false, None),
-    ];
-    let mut responses = Vec::new();
-    for (server, code, _, _) in cases {
-        let mut scan = round("found\tfish\t/bin/fish\t4\tunknown\tyes\n");
-        scan[7] = output("found\ttmux\t/usr/bin/tmux\ttmux 3.2\tunknown\tno\n");
-        responses.extend(scan);
-        let mut reply = output(server).unwrap();
-        reply.code = Some(code);
-        responses.push(Ok(reply));
-    }
-    let (preflight, exec, bind) = setup_bound(responses);
-    bind.set("endpoint");
-    for (at, (_, _, needs_update, note)) in cases.into_iter().enumerate() {
-        let inventory = checked_under(&preflight, "endpoint", i64::try_from(at).unwrap()).await;
-        let runtimes = inventory.probe("runtimes").unwrap();
-        assert_eq!(runtimes.data[0].version.as_deref(), Some("3.2"));
-        assert_eq!(runtimes.reason.as_deref(), note);
-        assert_eq!(inventory.tmux_control().needs_update, needs_update);
-        assert_eq!(
-            exec.requests.lock().unwrap().last().unwrap().argv,
-            crate::host_access::server_version_request().argv
-        );
-    }
 }
 
 #[tokio::test]
@@ -1053,7 +1005,7 @@ async fn a_lease_that_finishes_after_the_endpoint_was_edited_writes_nothing() {
         .run_bound(&saved(), OsFamily::Posix, 4, Some("endpoint-a".into()))
         .await;
     assert!(late.is_err(), "the old lease must be discarded");
-    assert_eq!(fake.requests.lock().unwrap().len(), 8, "no probe ran for A");
+    assert_eq!(fake.requests.lock().unwrap().len(), 7, "no probe ran for A");
     let now = preflight.inventory_get(&saved()).await.unwrap();
     assert_eq!(now, chosen);
     assert_eq!(now.default_shell.as_deref(), Some("/bin/zsh"));
@@ -1772,12 +1724,7 @@ impl HostExec for ScriptExec {
 #[tokio::test]
 async fn an_oversized_producer_fails_its_group_whatever_its_exit_status() {
     let flood = "head -c 1100000 /dev/zero | tr '\\0' x";
-    for (stub, group) in [
-        ("tcsh", "shells"),
-        ("bash", "shells"),
-        ("codex", "codex"),
-        ("tmux", "runtimes"),
-    ] {
+    for (stub, group) in [("tcsh", "shells"), ("bash", "shells"), ("codex", "codex")] {
         for exit in [0, 3] {
             let dir = std::env::temp_dir().join(format!(
                 "tauminus-flood-{}-{stub}-{exit}",
@@ -2396,13 +2343,6 @@ fn known(group: &str) -> Vec<Discovery> {
                 false,
             )]
         }
-        "runtimes" => vec![fact(
-            "tmux",
-            "/usr/bin/tmux",
-            Some("3.4"),
-            SignIn::Unknown,
-            false,
-        )],
         "access" => vec![fact("dev", "1000", Some("1000 4"), SignIn::Unknown, false)],
         _ => vec![fact(
             "Linux",
@@ -2699,11 +2639,10 @@ async fn hostile_output_never_reaches_the_inventory() {
             "found\tcodex\t/bin/codex\t{} 1.0\tunknown\tno\n",
             "a".repeat(3000)
         ),
-        format!("found\ttmux\t/usr/bin/tmux\ttmux {secret}\u{1f}soft-3\u{1f}\tunknown\tno\n"),
     ];
     let allowed: std::collections::BTreeSet<_> = Reason::ALL.iter().map(|r| r.message()).collect();
     for payload in payloads {
-        let responses = (0..8).map(|_| output(&payload)).collect();
+        let responses = (0..7).map(|_| output(&payload)).collect();
         let (preflight, _) = setup(responses);
         let inventory = preflight
             .preflight_run(&HostRef::Local, OsFamily::Posix, 1)
@@ -3134,7 +3073,6 @@ fn hostile_tool_cases(secret: &str) -> Vec<BannerCase> {
             "codex-cli 0.20.0",
             "0.20.0",
         ),
-        ("tmux", format!("tmux {secret} extra"), "tmux 3.4", "3.4"),
     ]
 }
 

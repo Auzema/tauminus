@@ -959,13 +959,7 @@ describe("Host tools edit form", () => {
               ? "Connected with 1 session"
               : "Mosh client running with 1 session. Remote health unknown",
           );
-        await expect
-          .element(
-            screen.getByText(
-              protocol === "mosh" ? "Not read for Mosh hosts" : "Not read for Telnet hosts",
-            ),
-          )
-          .toBeVisible();
+        await expect.element(screen.getByText("Live, from open terminals")).toBeVisible();
         const reconnect = screen.getByRole("button", { name: "Reconnect" });
         await expect.element(reconnect).toBeDisabled();
         lose();
@@ -1616,7 +1610,7 @@ describe("Host tools guard helper", () => {
       await expect.element(page.getByText(`${label}.lan`).first()).toBeVisible();
       await expect.element(part).not.toBeInTheDocument();
       expect(page.getByText("Shells", { exact: true }).elements()).toHaveLength(1);
-      expect(page.getByText("Runtimes found", { exact: true }).elements()).toHaveLength(1);
+      expect(page.getByText("Runtimes found", { exact: true }).elements()).toHaveLength(0);
     };
     await expectNoHelper("telnet");
     await choose(picker(page, "Target host"), id("dev"));

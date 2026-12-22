@@ -16,6 +16,7 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import socket
 import statistics
 import subprocess
 import sys
@@ -23,7 +24,92 @@ import tempfile
 import threading
 import time
 
-from bench_session_load import process_sample, rss_kib, running, sshd_fixture, wait_for
+@contextmanager
+def running(argv, log, **options):
+    with log.open("wb") as stream:
+        proc = subprocess.Popen(argv, stdout=stream, stderr=subprocess.STDOUT, **options)
+        try:
+            yield proc
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+
+
+def wait_for(path, proc, seconds):
+    deadline = time.monotonic() + seconds
+    while not path.exists():
+        if proc.poll() is not None or time.monotonic() >= deadline:
+            raise RuntimeError(f"{path.name} missing, {proc.args[0]} exit {proc.poll()}")
+        time.sleep(0.1)
+
+
+def sshd_fixture(scratch, user):
+    for name in ("host", "client"):
+        subprocess.run(
+            ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", name],
+            cwd=scratch, check=True,
+        )
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+    (scratch / "port").write_text(str(port))
+    config = scratch / "sshd_config"
+    config.write_text(
+        f"ListenAddress 127.0.0.1\nPort {port}\nHostKey {scratch}/host\n"
+        f"PidFile {scratch}/sshd.pid\nAuthorizedKeysFile {scratch}/client.pub\n"
+        f"AllowUsers {user}\nForceCommand /bin/cat\nDisableForwarding yes\n"
+        "StrictModes no\nUsePAM no\nAuthenticationMethods publickey\nPermitTTY no\n"
+    )
+    home = scratch / "home"
+    ssh = home / ".ssh"
+    ssh.mkdir(mode=0o700, parents=True)
+    (ssh / "known_hosts").write_text(f"[127.0.0.1]:{port} " + (scratch / "host.pub").read_text())
+    return config, home
+
+
+def process_sample(root):
+    children = defaultdict(list)
+    stats = {}
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            stat = (entry / "stat").read_text(errors="replace")
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            continue
+        name, fields = stat.rsplit(")", 1)
+        fields = fields.split()  # starts with field 3 (state)
+        pid = int(entry.name)
+        children[int(fields[1])].append(pid)
+        stats[pid] = (name.split("(", 1)[1], int(fields[19]), int(fields[11]) + int(fields[12]), int(fields[21]))
+    if root not in stats:
+        raise RuntimeError("desktop exited during sampling")
+    backend = {}
+    webview = {}
+    web_content = False
+    todo = [root]
+    page_kib = os.sysconf("SC_PAGE_SIZE") // 1024
+    while todo:
+        pid = todo.pop()
+        todo.extend(children[pid])
+        name, start, ticks, rss = stats[pid]
+        if pid == root:
+            backend[(pid, start)] = (ticks, rss * page_kib, name)
+        elif name.startswith("WebKit"):
+            webview[(pid, start)] = (ticks, rss * page_kib, name)
+            web_content |= name.startswith("WebKitWeb")
+    if not web_content:
+        raise RuntimeError("no live WebKit web-content process under the desktop")
+    return backend, webview
+
+
+def rss_kib(group):
+    return sum(rss for _, rss, _ in group.values())
 
 
 def read_ready_file(path, expected_pid):

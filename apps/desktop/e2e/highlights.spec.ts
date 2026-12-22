@@ -4,13 +4,18 @@
 // Highlight sets against the in-memory library in `src/ipc/fake-triggers.ts`.
 
 import { type Locator, type Page, expect, test } from "@playwright/test";
-import { dialogs, frame, palette as palettePage } from "./pages/index.ts";
+import { dialogs, frame, palette as palettePage, settings as settingsPage } from "./pages/index.ts";
 
 const screen = (page: Page) => frame(page).focusedScreen;
 const dialog = (page: Page) => dialogs(page).named("Settings");
 
 async function palette(page: Page, command: string) {
   await palettePage(page).run(command, { focused: true });
+}
+
+async function openHighlights(page: Page) {
+  await palette(page, "Highlight sets and triggers");
+  await settingsPage(page).unfold("Highlights");
 }
 
 /** Picks the option labelled `option` in the app-drawn dropdown named `name`. */
@@ -38,7 +43,7 @@ test.beforeEach(async ({ page }) => {
 const coloured = (page: Page) => screen(page).locator("span.xterm-decoration-top");
 
 async function newSet(page: Page, name: string, pattern: string) {
-  await palette(page, "Highlight sets and triggers");
+  await openHighlights(page);
   await dialog(page).getByRole("button", { name: "New set" }).click();
   await dialog(page).getByLabel("Name", { exact: true }).fill(name);
   await dialog(page).getByLabel("Rule 1 pattern").fill(pattern);
@@ -70,14 +75,14 @@ test("a set applied to every session colours what it matches, in every pane", as
   await expect(coloured(page).first()).toHaveCSS("background-color", await themeYellow(page));
 
   // Not applied any more: the colour goes, without new output.
-  await palette(page, "Highlight sets and triggers");
+  await openHighlights(page);
   await dialog(page).getByLabel("Apply Errors to every session").uncheck();
   await dialog(page).getByRole("button", { name: "Close" }).click();
   await expect(coloured(page)).toHaveCount(0);
 });
 
 test("a pattern that cannot be one says why before it is saved", async ({ page }) => {
-  await palette(page, "Highlight sets and triggers");
+  await openHighlights(page);
   await dialog(page).getByRole("button", { name: "New set" }).click();
   await dialog(page).getByLabel("Name", { exact: true }).fill("Broken");
   await dialog(page).getByLabel("Rule 1 pattern").fill("(a)\\1");
@@ -143,7 +148,7 @@ test("assigning a set in Host scope colours only the assigned host's pane", asyn
 test("unsaved rules survive Settings navigation and Keep editing", async ({ page }) => {
   await frame(page).importSshConfig();
   await frame(page).focusedPane.click();
-  await palette(page, "Highlight sets and triggers");
+  await openHighlights(page);
   const settings = dialog(page);
   await settings.getByRole("button", { name: "New set" }).click();
   const name = settings.getByLabel("Name", { exact: true });

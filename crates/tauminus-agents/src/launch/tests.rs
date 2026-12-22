@@ -25,7 +25,6 @@ fn request(cli: AgentCli, args: &[&str]) -> LaunchRequest {
         args: args.iter().map(|&a| a.to_owned()).collect(),
         agent: LaunchToken::parse(AGENT).unwrap(),
         session: Some(LaunchToken::parse(SESSION).unwrap()),
-        hook: None,
         family: OsFamily::Posix,
         executable: None,
         conversation: None,
@@ -224,36 +223,17 @@ fn reserved_approval_flags_stay_refused_in_full_access_mode() {
 }
 
 #[test]
-fn claude_code_gets_its_hooks_as_inline_settings_with_each_word_quoted() {
-    let mut request = request(AgentCli::ClaudeCode, &["fix it"]);
-    request.hook = Some(HookCommand::new("/home/me/.local/bin/hook", &["it's", "status"]).unwrap());
-    let plan = plan("/bin/claude", &request).unwrap();
-    assert_eq!(
-        argv(&plan)[..4],
-        ["/bin/claude", "--permission-mode", "default", "--settings"]
-    );
-    assert_eq!(plan.argv[5], "fix it");
-    assert_eq!(plan.status, Source::Hook);
-    let settings: serde_json::Value = serde_json::from_str(&plan.argv[4]).unwrap();
-    let command = r"'/home/me/.local/bin/hook' 'it'\''s' 'status'";
-    let entry = serde_json::json!([{ "hooks": [{ "type": "command", "command": command }] }]);
-    let hooks = settings["hooks"].as_object().unwrap();
-    assert_eq!(hooks.len(), CLAUDE_HOOK_EVENTS.len());
-    for event in CLAUDE_HOOK_EVENTS {
-        assert_eq!(hooks[event], entry, "{event}");
+fn claude_code_launches_with_its_own_status_reports_and_no_settings() {
+    for (family, program) in [
+        (OsFamily::Posix, "/bin/claude"),
+        (OsFamily::Windows, r"C:\bin\claude.exe"),
+    ] {
+        let mut request = request(AgentCli::ClaudeCode, &[]);
+        request.family = family;
+        let plan = plan(program, &request).unwrap();
+        assert!(!plan.argv.iter().any(|a| a == "--settings"));
+        assert_eq!(plan.status, Source::Osc7501);
     }
-}
-
-#[test]
-fn without_a_hook_or_on_windows_claude_code_falls_back_to_its_status_reports() {
-    let plan_without = plan("claude", &request(AgentCli::ClaudeCode, &[])).unwrap();
-    assert_eq!(plan_without.status, Source::Osc7501);
-    let mut windows = request(AgentCli::ClaudeCode, &[]);
-    windows.family = OsFamily::Windows;
-    windows.hook = Some(HookCommand::new("/usr/bin/hook", &[]).unwrap());
-    let plan_windows = plan(r"C:\bin\claude.exe", &windows).unwrap();
-    assert!(!plan_windows.argv.iter().any(|a| a == "--settings"));
-    assert_eq!(plan_windows.status, Source::Osc7501);
 }
 
 #[test]
@@ -414,44 +394,6 @@ fn arguments_stay_within_their_limits() {
         plan("agent", &request(AgentCli::OpenCode, &["a\0b"])),
         Err(LaunchError::Nul)
     );
-    assert_eq!(HookCommand::new("", &[]), Err(LaunchError::BadHook));
-    // The program is an absolute plain path: never a name found on a PATH (the
-    // project's folder may be on it), never `~`, and nothing that needs quoting.
-    for bad in [
-        "hook",
-        "./hook",
-        "../bin/hook",
-        "~/bin/hook",
-        "$HOME/bin/hook",
-        "/opt/my tools/hook",
-        "/opt/hook;",
-        "/opt/a;b",
-        "/opt/a=b/hook",
-        "/opt/it's/hook",
-        "/opt/a\nb/hook",
-        "/opt/a\tb/hook",
-        "/opt/a\0b/hook",
-        "/opt/\u{e9}/hook",
-        "/opt/$(touch x)/hook",
-    ] {
-        assert_eq!(
-            HookCommand::new(bad, &["status"]),
-            Err(LaunchError::BadHook),
-            "{bad:?}"
-        );
-    }
-    assert!(HookCommand::new("/home/dev/.local/bin/tauminus-guard", &["status"]).is_ok());
-    assert_eq!(
-        HookCommand::new("/usr/bin/hook", &[&"x".repeat(MAX_HOOK_BYTES)]),
-        Err(LaunchError::BadHook)
-    );
-    // Each word costs its quotes and a space, so empty words count too.
-    let empty = vec![""; MAX_HOOK_BYTES / 3];
-    assert_eq!(
-        HookCommand::new("/usr/bin/hook", &empty),
-        Err(LaunchError::BadHook)
-    );
-    assert!(HookCommand::new("/usr/bin/hook", &[""; 8]).is_ok());
 }
 
 #[test]
@@ -505,13 +447,11 @@ fn the_matrix_follows_the_host_os_for_claude_code_hooks() {
     let posix = capabilities(AgentCli::ClaudeCode, Some(OsFamily::Posix));
     assert_eq!(posix.status, Source::Hook);
     assert_eq!(posix.pre_tool_hook, Support::Available);
-    // A Windows host gets no hook in its plan, so the matrix shows none.
     let windows = capabilities(AgentCli::ClaudeCode, Some(OsFamily::Windows));
     assert_eq!(windows.status, Source::Osc7501);
     assert!(matches!(windows.pre_tool_hook, Support::Unavailable(_)));
     let mut request = request(AgentCli::ClaudeCode, &[]);
     request.family = OsFamily::Windows;
-    request.hook = Some(HookCommand::new("/usr/bin/hook", &[]).unwrap());
     assert_eq!(plan("claude.exe", &request).unwrap().status, windows.status);
     // Before the host's OS is known, the hook is limited to POSIX hosts.
     let unknown = capabilities(AgentCli::ClaudeCode, None);

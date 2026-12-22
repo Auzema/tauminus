@@ -140,9 +140,7 @@ export function Rail({ shell }: RailProps) {
     setAgentsFly(null);
     if (refocus && was?.isConnected) was.focus();
   }, []);
-  // The Agents row open lives in the rail, so closing the flyout mid-scan
-  // does not drop the attach or the Herdr confirm dialog with it.
-  const agentsRow = useOpenRow(shell, () => closeAgents(false));
+  const openAgentRow = useOpenRow(shell, () => closeAgents(false));
   const focusFirst = useCallback(() => {
     const hostList = list.current;
     if (!hostList) return;
@@ -402,8 +400,7 @@ export function Rail({ shell }: RailProps) {
           store={shell.agentSessions}
           shell={shell}
           opener={agentsFly.opener}
-          open={(target) => void agentsRow.open(target)}
-          opening={agentsRow.opening}
+          open={openAgentRow}
           needsInput={needsInput}
           onPin={() => {
             closeAgents(false);
@@ -414,7 +411,6 @@ export function Rail({ shell }: RailProps) {
           onClose={closeAgents}
         />
       )}
-      {agentsRow.dialog}
       {editing && (
         <ProjectDialog shell={shell} mode={editing} onClose={() => setEditing(undefined)} />
       )}

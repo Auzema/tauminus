@@ -132,26 +132,6 @@ export const fakeZmodem: ZmodemClient = {
   async reveal() {},
 };
 
-/** First-screen marks held back, while tests hold them. */
-let holdingMarks = false;
-const heldMarks: (() => void)[] = [];
-
-/** Holds the first-screen marks of the shells that open, for tests. */
-export const fakeShellMarks = {
-  hold() {
-    holdingMarks = true;
-  },
-  /** Sends every mark held, and holds no more. */
-  release() {
-    holdingMarks = false;
-    for (const send of heldMarks.splice(0)) send();
-  },
-  reset() {
-    holdingMarks = false;
-    heldMarks.length = 0;
-  },
-};
-
 class FakeShell implements TerminalSession {
   readonly id: number;
   readonly #events: SessionEvents;
@@ -180,10 +160,6 @@ class FakeShell implements TerminalSession {
     return `\u001b]133;A\u0007${cwd}${PROMPT}\u001b]133;B\u0007`;
   }
 
-  /**
-   * `drawn`: as the backend's tmux panes, an empty chunk marks that the first
-   * screen (the banner and the prompt) is complete.
-   */
   readonly #project: string | undefined;
   readonly #folder: string | undefined;
   readonly #directoryHost: string;
@@ -193,7 +169,6 @@ class FakeShell implements TerminalSession {
     size: GridSize,
     events: SessionEvents,
     banner = "",
-    drawn = false,
     project?: string,
     folder?: string,
     directoryHost = "localhost",
@@ -206,12 +181,6 @@ class FakeShell implements TerminalSession {
     this.#events = events;
     queueMicrotask(() => {
       this.#print(banner + this.#prompt);
-      if (!drawn) return;
-      const mark = () => {
-        if (!this.#ended) events.onOutput(new Uint8Array(0));
-      };
-      if (holdingMarks) heldMarks.push(mark);
-      else mark();
     });
   }
 
@@ -496,18 +465,16 @@ function fail(code: CommandError["code"], message: string): SessionCommandError 
  */
 /**
  * Runs fake SSH host-key and authentication prompts for the named test hosts.
- * When `allowUnknown` is true (used by saved-host runtime commands), unknown
- * hostnames pass without prompts rather than failing DNS resolution.
  */
-export async function fakeHostAuth(
+async function fakeHostAuth(
   destination: EndpointSpec,
   onPrompt: PromptHandler | undefined,
-  allowUnknown = false,
 ): Promise<string> {
   const ask = onPrompt ?? (async () => ({ kind: "cancel" }) as const);
   const { host, port } = destination;
   const endpoint = `${destination.user || "me"}@${host}`;
-  if (host === "reconnect.test") return `Welcome to ${host}\r\n`;
+  // Add host trusts the key of `auth.test` and signs in before its shell opens.
+  if (host === "reconnect.test" || host === "auth.test") return `Welcome to ${host}\r\n`;
   if (host === "changed.test") {
     throw fail(
       "host_key_changed",
@@ -526,7 +493,6 @@ export async function fakeHostAuth(
     return `Welcome to ${host}, signed in from the vault\r\n`;
   }
   if (host !== "prompt.test" && host !== "kbd.test") {
-    if (allowUnknown) return "";
     throw fail("connect_failed", `could not resolve ${host}`);
   }
   const trust = await ask({
@@ -572,8 +538,6 @@ async function fakeSsh(
     | { kind: "telnet" }
     | { kind: "mosh" }
     | { kind: "serial" }
-    | { kind: "runtime" }
-    | { kind: "runtime-new" }
     | { kind: "unavailable" }
   >,
   events: SessionEvents,
@@ -594,20 +558,13 @@ export const fakeSessions: SessionClient = {
     if (spec.kind === "unavailable") {
       throw new SessionCommandError({ code: "not_found", message: spec.message });
     }
-    if (spec.kind === "runtime" || spec.kind === "runtime-new") {
-      const { fakeRuntime } = await import("./fake-runtime.ts");
-      return fakeRuntime.open(spec, size, events, (banner, record, drawn = true) => {
-        const id = nextId;
-        nextId += 1;
-        fakeOutputTaps.set(id, record);
-        return new FakeShell(id, size, events, banner, drawn, spec.project);
-      });
-    }
     if (spec.kind === "plain-agent") {
       const request = spec.takeRequest?.();
       if (!request) throw fail("not_allowed", "Start this agent again from New tab.");
-      const { fakeAgents } = await import("./fake-agents.ts");
+      const { connectFakeQuestion, fakeAgents, nextSeedQuestion } =
+        await import("./fake-agents.ts");
       const key = fakeAgents.openPlain(request);
+      const question = nextSeedQuestion(request);
       const ready = globalThis.tauminusSeed?.idleAgent;
       if (
         ready &&
@@ -615,7 +572,6 @@ export const fakeSessions: SessionClient = {
         ready.projectId === request.projectId &&
         ready.cli === request.cli
       ) {
-        fakeAgents.trackHooks(key.hostId);
         fakeAgents.report(key, { activity: "idle", source: "hook" });
       }
       const id = nextId++;
@@ -633,11 +589,26 @@ export const fakeSessions: SessionClient = {
             events.onExit(code, lost);
           },
         },
-        "\u001b[?2004h",
+        `\u001b[?2004h${question ? `\u001b]0;${question.name}\u0007` : ""}`,
       );
       session.userSendGate = (_data, _guards, confirmed, offerConfirmation) =>
         fakeAgents.receiveUserSend(id, confirmed, offerConfirmation);
-      return Object.assign(session, { agentKey: key });
+      if (question) {
+        fakeAgents.report(key, {
+          activity: "needsInput",
+          inputKind: "question",
+          source: "osc7501",
+          question: question.text,
+        });
+      }
+      return Object.assign(session, {
+        agentKey: key,
+        ...(question && {
+          answerQuestion: connectFakeQuestion({ key, keys: question.keys }, session, (bytes) =>
+            events.onOutput(bytes),
+          ),
+        }),
+      });
     }
     const banner =
       spec.kind === "local"
@@ -658,7 +629,6 @@ export const fakeSessions: SessionClient = {
       size,
       events,
       banner,
-      false,
       "project" in spec ? spec.project : undefined,
       "folder" in spec ? spec.folder : undefined,
       spec.kind === "host" ? spec.target?.destination.host : "localhost",

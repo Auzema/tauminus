@@ -12,7 +12,6 @@ export function AgentModeInfo({ shell, paneId }: { shell: Workbench; paneId: Pan
     (listener: () => void) => {
       const stops = [
         shell.agentSessions?.subscribe(listener),
-        shell.runtimeTabs.subscribe(listener),
         terminal?.subscribeSpec(listener),
         terminal?.subscribe(listener),
       ];
@@ -22,15 +21,7 @@ export function AgentModeInfo({ shell, paneId }: { shell: Workbench; paneId: Pan
     },
     [shell, terminal],
   );
-  const row = useSyncExternalStore(subscribe, () => {
-    const candidate = paneAgent(shell, paneId, "last-known");
-    if (!candidate || terminal?.spec.kind === "plain-agent") return candidate;
-    // A PTY can show any window in its session. Only a bound control pane
-    // identifies which process the launch settings belong to.
-    const boundPane =
-      terminal?.getStatus().kind === "cached" ? terminal.lastAttachedTmuxPane : terminal?.tmuxPane;
-    return boundPane !== undefined && candidate.pane === boundPane ? candidate : undefined;
-  });
+  const row = useSyncExternalStore(subscribe, () => paneAgent(shell, paneId, "last-known"));
   if (!row) return null;
   return (
     <fieldset aria-label="Agent mode" className="mt-4 grid gap-2 text-[13px]">

@@ -1106,7 +1106,6 @@ impl Inventory {
             forward_agent: chain.iter().find_map(|s| s.forward_agent).unwrap_or(false),
             env: env.into_values().cloned().collect(),
             encoding: chain.iter().find_map(|s| s.encoding).unwrap_or_default(),
-            command: None,
             folder: None,
             shell: None,
         })

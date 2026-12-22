@@ -3,7 +3,8 @@
 
 import { useSyncExternalStore } from "react";
 import type { Workbench } from "@/app/workbench.ts";
-import { AgentsList, AgentGrouping, type OpenRow } from "@/features/agents/AgentsRegion.tsx";
+import { AgentsList, AgentGrouping } from "@/features/agents/AgentsRegion.tsx";
+import type { AgentRowView } from "@/ipc/agents.ts";
 import { inputCountLabel } from "@/features/agents/agents-list.ts";
 import type { AgentsStore } from "@/features/agents/agents-store.ts";
 
@@ -15,9 +16,7 @@ interface AgentsFlyoutProps {
   /** The rail button that opened it: the flyout sits beside it and gives it focus back. */
   opener: HTMLElement;
   /** Opens a row; a successful open closes the flyout through the owner's dismiss. */
-  open: (target: OpenRow) => void;
-  /** The key of the row being opened, so its line shows "Attaching…". */
-  opening: string | null;
+  open: (row: AgentRowView) => void;
   /** How many sessions are waiting for input, shown in the head when above 0. */
   needsInput: number;
   /** Shows the full sidebar with the Agents region expanded, then closes. */
@@ -38,7 +37,6 @@ export function AgentsFlyout({
   shell,
   opener,
   open,
-  opening,
   needsInput,
   onPin,
   onClose,
@@ -73,14 +71,7 @@ export function AgentsFlyout({
       }
     >
       {(menuId) => (
-        <AgentsList
-          byHost={byHost}
-          store={store}
-          shell={shell}
-          open={open}
-          opening={opening}
-          menuId={menuId}
-        />
+        <AgentsList byHost={byHost} store={store} shell={shell} open={open} menuId={menuId} />
       )}
     </Flyout>
   );

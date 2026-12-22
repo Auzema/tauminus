@@ -4,17 +4,16 @@
 /**
  * How a saved host's status reads in the view (spec 2.4, 4.3, 4.6).
  *
- * Connection, runtime and freshness are separate axes: each comes from its
- * own field of the stream and changes without the others.
+ * Connection and freshness are separate axes: each comes from its own field
+ * of the stream and changes without the other.
  */
 
 import type {
   ConnectionView,
   ErrorClassView,
   ErrorCode,
-  KnownView,
+  FreshnessView,
   LinkView,
-  HostRuntimeView,
 } from "@/ipc/index.ts";
 
 export type HostStatusView = Extract<LinkView, { kind: "status" }>;
@@ -24,26 +23,6 @@ export function connectionOf(link: LinkView | undefined): ConnectionView | undef
   return link?.kind === "status" ? link.connection : undefined;
 }
 
-/** A host's live state: when it was read, and the persistent runtimes it confirmed running. */
-export interface LiveState {
-  /** `null` only when the backend could not give the time. */
-  readonly atMs: number | null;
-  readonly runtimes: readonly string[];
-  /** The host's Herdr core is outside the supported range: it was not asked for its terminals. */
-  readonly herdrNeedsUpdate: boolean;
-}
-
-/** The live state of a connected host whose state is fresh, if it is. */
-export function liveState(link: LinkView | undefined): LiveState | undefined {
-  if (link?.kind !== "status" || link.connection.kind !== "connected") return undefined;
-  if (link.freshness.kind !== "live") return undefined;
-  return {
-    atMs: link.freshness.atMs,
-    runtimes: link.runtimes,
-    herdrNeedsUpdate: link.runtime.kind === "needsUpdate" && link.runtime.name === "herdr",
-  };
-}
-
 /** What the user can do about a failure. */
 type FixAction =
   | "reconnect"
@@ -51,7 +30,6 @@ type FixAction =
   | "reviewSignIn"
   | "reviewHostKey"
   | "reviewPermission"
-  | "openUpdates"
   | "showRequirements";
 
 interface ClassCopy {
@@ -60,7 +38,7 @@ interface ClassCopy {
   readonly label: string;
 }
 
-/** Each of the eight classes has its own message and action (spec 4.3-R1). */
+/** Each of the seven classes has its own message and action (spec 4.3-R1). */
 export const ERROR_CLASSES: Readonly<Record<ErrorClassView, ClassCopy>> = {
   networkOrDns: {
     message: "The host name did not resolve or the network did not reach the host.",
@@ -91,11 +69,6 @@ export const ERROR_CLASSES: Readonly<Record<ErrorClassView, ClassCopy>> = {
     message: "This device is not allowed to open the connection.",
     action: "reviewPermission",
     label: "Review access",
-  },
-  runtimeNeedsUpdate: {
-    message: "The runtime on the host needs an update.",
-    action: "openUpdates",
-    label: "Open updates",
   },
   unsupportedPlatform: {
     message: "The host's platform is not supported.",
@@ -168,92 +141,17 @@ export function connectionDetail(connection: ConnectionView): string {
   }
 }
 
-export function runtimeText(runtime: HostRuntimeView): string {
-  switch (runtime.kind) {
-    case "unchecked":
-      return "Runtime not checked yet";
-    case "running":
-      return runtime.version ? `Running ${runtime.version}` : "Running";
-    case "notRunning":
-      return "Not running";
-    case "notInstalled":
-      return runtime.reason;
-    case "needsUpdate":
-      if (runtime.reason) return runtime.reason;
-      return runtime.version ? `${runtime.version} needs update` : "Needs update";
-    default:
-      return `Check failed: ${runtime.reason}`;
-  }
+/** When the host was last confirmed; `nowMs` tells today's times from older ones. */
+export function freshnessText(freshness: FreshnessView, nowMs = Date.now()): string {
+  if (freshness.kind === "neverRead") return "Not read yet";
+  const at = freshness.atMs === null ? undefined : observedAt(freshness.atMs, nowMs);
+  if (freshness.kind === "live") return at === undefined ? "Live" : `Live, read at ${at}`;
+  return at === undefined ? "Cached" : `Cached at ${at}`;
 }
 
-/** What the runtime axis offers to fix its issue. */
-interface RuntimeFix {
-  readonly heading: string;
-  readonly message: string;
-  readonly action: "openUpdates";
-  readonly label: string;
-}
-
-/**
- * The fix of a host's runtime axis, whatever its connection (spec 2.4-R3,
- * 4.3-R1). Updates and dependencies installs and updates tmux and Herdr
- * Core on the host, so it is where both issues are fixed. Down, the axis
- * is the runtime last read, and its fix still holds.
- *
- * | Runtime        | Fix                                       |
- * | -------------- | ----------------------------------------- |
- * | `unchecked`    | none                                      |
- * | `running`      | none                                      |
- * | `notRunning`   | none: a stopped server is no issue        |
- * | `notInstalled` | Open updates, to install a runtime        |
- * | `needsUpdate`  | Open updates, to update the runtime named |
- * | `checkFailed`  | none: the next read checks again          |
- */
-export function runtimeFix(runtime: HostRuntimeView): RuntimeFix | undefined {
-  switch (runtime.kind) {
-    case "needsUpdate":
-      return {
-        heading: "Update the runtime",
-        message: ERROR_CLASSES.runtimeNeedsUpdate.message,
-        action: "openUpdates",
-        label: ERROR_CLASSES.runtimeNeedsUpdate.label,
-      };
-    case "notInstalled":
-      return {
-        heading: "Install a runtime",
-        message: "tmux is not on the host and Herdr does not run.",
-        action: "openUpdates",
-        label: ERROR_CLASSES.runtimeNeedsUpdate.label,
-      };
-    default:
-      return undefined;
-  }
-}
-
-/** The runtime issue that stops a terminal on a connected host (spec 2.4-R3). */
-export function runtimeIssue(runtime: HostRuntimeView): string | undefined {
-  return runtime.kind === "notInstalled" ||
-    runtime.kind === "needsUpdate" ||
-    runtime.kind === "checkFailed"
-    ? runtimeText(runtime)
-    : undefined;
-}
-
-export function freshnessText(status: HostStatusView): string {
-  switch (status.freshness.kind) {
-    case "live":
-      return "Live";
-    case "cached": {
-      const at = shownTime(status.freshness.atMs);
-      return at === undefined ? "Cached" : `Cached at ${at}`;
-    }
-    default:
-      return "Not read yet";
-  }
-}
-
-export function knownText(value: KnownView): string {
-  return value === "yes" ? "Yes" : value === "no" ? "No" : "Unknown";
+/** Why a connected host's saved sign-in is not confirmed; `undefined` when it is. */
+export function unconfirmedText(status: HostStatusView): string | undefined {
+  return status.unconfirmed === null ? undefined : `Could not be confirmed: ${status.unconfirmed}`;
 }
 
 /** The tooltip and Host tools text: one line per axis (spec 2.4-R1, 4.6-R12). */
@@ -264,10 +162,9 @@ export function statusLines(status: HostStatusView): string[] {
       ? status.connection.reason
       : undefined;
   if (reason) lines.push(reason);
-  lines.push(runtimeText(status.runtime), freshnessText(status));
-  lines.push(
-    `Survives logout: ${knownText(status.survivesLogout)}. Survives reboot: ${knownText(status.survivesReboot)}.`,
-  );
+  const unconfirmed = unconfirmedText(status);
+  if (unconfirmed) lines.push(`Sign-in: ${unconfirmed}`);
+  lines.push(freshnessText(status.freshness));
   return lines;
 }
 
@@ -283,7 +180,8 @@ type RowStatus =
       kind: "dot";
       name: ConnectionName;
       tone: "live" | "pending";
-      runtimeIssue?: string;
+      /** Why the saved sign-in is not confirmed. */
+      unconfirmed?: string;
       fix?: RowFix;
     }
   | { kind: "reconnect"; name: "Unreachable"; fix?: RowFix }
@@ -313,12 +211,12 @@ export function rowStatus(status: HostStatusView): RowStatus {
     case "disabled":
       return { kind: "disabled" };
     case "connected": {
-      const issue = runtimeIssue(status.runtime);
+      const unconfirmed = unconfirmedText(status);
       return {
         kind: "dot",
         name: "Connected",
         tone: "live",
-        ...(issue === undefined ? {} : { runtimeIssue: issue }),
+        ...(unconfirmed === undefined ? {} : { unconfirmed }),
       };
     }
     default:
@@ -399,8 +297,8 @@ export function errorClassOf(code: ErrorCode | undefined): ErrorClassView | unde
       return "authentication";
     case "not_allowed":
       return "missingPermission";
-    // Only a platform the host cannot run on; a missing or old runtime, or an
-    // action this host cannot take, is not one.
+    // Only a platform the host cannot run on; an action this host cannot
+    // take is not one.
     case "unsupported_platform":
       return "unsupportedPlatform";
     default:

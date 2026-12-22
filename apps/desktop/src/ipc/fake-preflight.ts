@@ -5,7 +5,7 @@
 // rules: a default shell must be one a successful check found, a failed check keeps
 // the last known facts, and a terminal launch reads the default at the moment it opens.
 
-import type { CapabilityView, DiscoveryView, InventoryView, ProbeView } from "./bindings.ts";
+import type { DiscoveryView, InventoryView, ProbeView } from "./bindings.ts";
 import type { PreflightClient } from "./preflight.ts";
 import { type LocalShellView, SessionCommandError } from "./sessions.ts";
 
@@ -51,12 +51,6 @@ const probe = (
   data: data.map((d) => ({ ...d, observedMs: now })),
 });
 
-const capability = (enabled: boolean, reason: string | null): CapabilityView => ({
-  enabled,
-  needsUpdate: false,
-  reason,
-});
-
 function foundProbes(host: string | null, now: number): ProbeView[] {
   const shells =
     host === null
@@ -70,7 +64,6 @@ function foundProbes(host: string | null, now: number): ProbeView[] {
     probe("codex", "found", now, [fact("codex", "/usr/bin/codex", "codex 1.0", "signedIn")]),
     probe("opencode", "found", now, [fact("opencode", "/usr/bin/opencode", "1.0")]),
     probe("gemini", "notFound", now, [], "not installed"),
-    probe("runtimes", "found", now, [fact("tmux", "/usr/bin/tmux", "tmux 3.4")]),
   ];
 }
 
@@ -96,15 +89,9 @@ export class FakeInventory implements PreflightClient {
 
   #view(host: string | null): InventoryView {
     const stored = this.#hosts.get(host) ?? { probes: [], defaultShell: null };
-    const checked = stored.probes.some((p) => p.group === "runtimes" && p.status === "found");
     return {
       probes: stored.probes.map((p) => ({ ...p, data: p.data.map((d) => ({ ...d })) })),
       defaultShell: stored.defaultShell,
-      tmuxControl: capability(checked, checked ? null : "runtime has not been checked"),
-      herdrBackgroundSessions: capability(
-        false,
-        "Herdr session discovery requires an explicit rescan",
-      ),
     };
   }
 
@@ -117,16 +104,7 @@ export class FakeInventory implements PreflightClient {
     const before = this.#hosts.get(host);
     if (this.failChecksWith !== undefined) {
       const reason = this.failChecksWith;
-      const groups = [
-        "os",
-        "shells",
-        "access",
-        "claude",
-        "codex",
-        "opencode",
-        "gemini",
-        "runtimes",
-      ];
+      const groups = ["os", "shells", "access", "claude", "codex", "opencode", "gemini"];
       const probes = groups.map((group) => {
         const old = before?.probes.find((p) => p.group === group);
         return {

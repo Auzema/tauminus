@@ -14,11 +14,9 @@ import {
   type RowFix,
   connectionDetail,
   freshnessText,
-  knownText,
   rowStatus,
-  runtimeFix,
-  runtimeText,
   statusLines,
+  unconfirmedText,
 } from "./host-status.ts";
 
 export function useHostLink(
@@ -225,14 +223,14 @@ export function HostLinkStatus({
           data-status={link.connection.kind}
         >
           {/* It shortens before the host's name does; the tooltip holds all of it. */}
-          {row.runtimeIssue && (
-            <span className="min-w-0 truncate text-xs text-warn">{row.runtimeIssue}</span>
+          {row.unconfirmed && (
+            <span className="min-w-0 truncate text-xs text-warn">Sign-in: {row.unconfirmed}</span>
           )}
           {fixButton(row.fix)}
           <span
             aria-hidden="true"
             className={`size-1.5 shrink-0 rounded-full ${
-              row.runtimeIssue || row.tone === "pending" ? "bg-warn" : "bg-accent"
+              row.unconfirmed || row.tone === "pending" ? "bg-warn" : "bg-accent"
             } ${row.tone === "pending" ? "ring-1 ring-warn/40" : ""}`}
           />
           <span className="tm-sr">{row.name}</span>
@@ -247,14 +245,13 @@ const HEADINGS = {
   reviewSignIn: "Sign in",
   reviewHostKey: "Review host key",
   reviewPermission: "Review access",
-  openUpdates: "Update the runtime",
   showRequirements: "Unsupported platform",
 } as const;
 
 /**
  * A host's connection details and the fixes its axes offer (spec 2.4-R1,
  * 2.4-R2, 2.4-R3, 4.3-R1): connection with attempt, next try and reason,
- * runtime, freshness and survival. A changed host key opens this review,
+ * and freshness. A changed host key opens this review,
  * never a toast, and goes on only to Verify identity, which compares the
  * saved key with the one presented and replaces it only on the person's
  * decision: an ordinary reconnect would only meet the same changed key
@@ -266,13 +263,9 @@ const HEADINGS = {
  * | connection | connecting                                  | Reconnect |
  * | connection | connected, disabled                         | none |
  * | connection | reconnecting, needsAttention, unreachable   | the class's action (`ERROR_CLASSES`); Reconnect too, except for a sign-in or access review, whose button reconnects, and a changed host key |
- * | runtime    | needsUpdate, notInstalled                   | Open updates (`runtimeFix`) |
- * | runtime    | unchecked, running, notRunning, checkFailed | none |
  * | freshness  | any                                         | none: a link that is up reads the host again |
- * | survival   | any                                         | none: a fact about the host |
  *
- * The heading names the connection's fix when it has one, else the
- * runtime's.
+ * The heading names the connection's fix when it has one.
  */
 export function HostFixDialog({
   name,
@@ -280,7 +273,6 @@ export function HostFixDialog({
   onReconnect,
   onVerifyIdentity,
   onEditHost,
-  onOpenUpdates,
   onClose,
 }: {
   name: string;
@@ -289,16 +281,12 @@ export function HostFixDialog({
   /** Opens the host's Verify identity step, which connects as it opens. */
   onVerifyIdentity: () => void;
   onEditHost: () => void;
-  /** Opens Updates and dependencies for this host, where its runtime updates. */
-  onOpenUpdates: () => void;
   onClose: () => void;
 }) {
   const connection = status.connection;
   const klass = "class" in connection ? connection.class : undefined;
   const copy = klass ? ERROR_CLASSES[klass] : undefined;
   const action = copy?.action;
-  const runtime = runtimeFix(status.runtime);
-  const openUpdates = action === "openUpdates" || runtime !== undefined;
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string>();
   const [requirements, setRequirements] = useState(false);
@@ -341,20 +329,13 @@ export function HostFixDialog({
   };
   return (
     <Dialog
-      title={
-        action
-          ? `${HEADINGS[action]}: ${name}`
-          : runtime
-            ? `${runtime.heading}: ${name}`
-            : `Connection: ${name}`
-      }
+      title={action ? `${HEADINGS[action]}: ${name}` : `Connection: ${name}`}
       size="sm"
       onClose={onClose}
       footer={
         <>
           <Button onClick={onClose}>Close</Button>
           {action === "editJumpHosts" && <Button onClick={leave(onEditHost)}>Edit host</Button>}
-          {openUpdates && <Button onClick={leave(onOpenUpdates)}>Open updates</Button>}
           {action === "showRequirements" && (
             <Button
               aria-expanded={requirements}
@@ -384,7 +365,6 @@ export function HostFixDialog({
     >
       <div className="flex flex-col gap-2 text-sm">
         {copy && <p>{copy.message}</p>}
-        {runtime && action !== "openUpdates" && <p>{runtime.message}</p>}
         {action === "showRequirements" && requirements && (
           <PlatformRequirements id={requirementsId} onEditHost={leave(onEditHost)} />
         )}
@@ -422,12 +402,13 @@ function PlatformRequirements({ id, onEditHost }: { id: string; onEditHost: () =
 
 /**
  * A host's status on its axes, as Host tools and the fix dialog show it
- * (spec 2.4-R1, 2.4-R2): connection with attempt, next try and reason,
- * runtime, freshness and survival.
+ * (spec 2.4-R1, 2.4-R2): connection with attempt, next try and reason, and
+ * freshness.
  */
 function HostStatusDetails({ status }: { status: HostStatusView }) {
   const connection = status.connection;
   const reason = "reason" in connection && connection.reason ? connection.reason : undefined;
+  const unconfirmed = unconfirmedText(status);
   return (
     <dl
       aria-label="Connection status"
@@ -441,14 +422,14 @@ function HostStatusDetails({ status }: { status: HostStatusView }) {
           <dd className="font-mono break-words">{reason}</dd>
         </>
       )}
-      <dt className="text-muted">Runtime</dt>
-      <dd>{runtimeText(status.runtime)}</dd>
+      {unconfirmed && (
+        <>
+          <dt className="text-muted">Sign-in</dt>
+          <dd>{unconfirmed}</dd>
+        </>
+      )}
       <dt className="text-muted">Freshness</dt>
-      <dd>{freshnessText(status)}</dd>
-      <dt className="text-muted">Survives logout</dt>
-      <dd>{knownText(status.survivesLogout)}</dd>
-      <dt className="text-muted">Survives reboot</dt>
-      <dd>{knownText(status.survivesReboot)}</dd>
+      <dd>{freshnessText(status.freshness)}</dd>
     </dl>
   );
 }

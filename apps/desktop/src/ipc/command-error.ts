@@ -36,7 +36,6 @@ const ERROR_CODES: ReadonlySet<string> = new Set<ErrorCode>([
   "unconfirmed",
   "stale",
   "internal",
-  "host_offline",
 ]);
 
 function isErrorCode(value: string): value is ErrorCode {

@@ -59,6 +59,63 @@ REMOVED = {
     "apps/desktop/src/features/sync/SyncDialog.test.tsx",
     "apps/desktop/src/features/triggers/TriggersDialog.tsx",
     "apps/desktop/src/features/triggers/CapturesDialog.tsx",
+    # The tmux and Herdr session runtimes (#1079, ADR 0052).
+    "crates/tauminus-app/src/agents/run_requests.rs",
+    "crates/tauminus-app/src/host_access/herdr_cli",
+    "crates/tauminus-app/src/host_access/herdr_cli.rs",
+    "crates/tauminus-app/src/host_access/herdr_scan",
+    "crates/tauminus-app/src/host_access/herdr_scan.rs",
+    "crates/tauminus-app/src/host_access/journal_scan",
+    "crates/tauminus-app/src/host_access/journal_scan.rs",
+    "crates/tauminus-app/src/host_access/run_channel.rs",
+    "crates/tauminus-app/src/host_access/tmux_scan.rs",
+    "crates/tauminus-app/src/host_install/commands.rs",
+    "crates/tauminus-app/src/host_install/log.rs",
+    "crates/tauminus-app/src/host_install/machine.rs",
+    "crates/tauminus-app/src/host_install/record.rs",
+    "crates/tauminus-app/src/host_install/run.rs",
+    "crates/tauminus-app/src/host_settings.rs",
+    "crates/tauminus-app/src/inventory",
+    "crates/tauminus-app/src/inventory.rs",
+    "crates/tauminus-app/src/projects/worktrees/remote.rs",
+    "crates/tauminus-app/src/recording/timeline.rs",
+    "crates/tauminus-app/src/tmux",
+    "crates/tauminus-app/src/tmux.rs",
+    "crates/tauminus-domain/src/pane_paste.rs",
+    "crates/tauminus-domain/src/placement.rs",
+    "crates/tauminus-domain/src/tmux_control.rs",
+    "crates/tauminus-domain/src/tmux_session.rs",
+    "crates/tauminus-pty/src/local_host/streaming.rs",
+    "crates/tauminus-runtime/src/tmux",
+    "crates/tauminus-runtime/src/tmux.rs",
+    "crates/tauminus-ssh/src/connection/exec_capture_tests/herdr.rs",
+    "crates/tauminus-store/src/install_runs.rs",
+    "crates/tauminus-store/src/sessions.rs",
+    "apps/desktop/e2e/demo-m4.spec.ts",
+    "apps/desktop/e2e/sessions-scan.spec.ts",
+    "apps/desktop/src-tauri/src/agents/session_load.rs",
+    "apps/desktop/src-tauri/src/inventory",
+    "apps/desktop/src-tauri/src/inventory.rs",
+    "apps/desktop/src-tauri/src/runtime_install.rs",
+    "apps/desktop/src-tauri/src/runtime_sessions",
+    "apps/desktop/src-tauri/src/runtime_sessions.rs",
+    "apps/desktop/src/app/runtime-tabs.ts",
+    "apps/desktop/src/features/hosts/AssignSessionDialog.tsx",
+    "apps/desktop/src/features/hosts/HerdrAttachDialog.tsx",
+    "apps/desktop/src/features/hosts/inventory-store.ts",
+    "apps/desktop/src/features/hosts/session-rows.ts",
+    "apps/desktop/src/features/settings-dialog/AgentRuntimeSetting.tsx",
+    "apps/desktop/src/features/settings-dialog/InstallDialog.tsx",
+    "apps/desktop/src/features/settings-dialog/logTail.ts",
+    "apps/desktop/src/features/terminal/HerdrWaiting.tsx",
+    "apps/desktop/src/features/terminal/screen-compare.ts",
+    "apps/desktop/src/features/workspace/WindowBar.tsx",
+    "apps/desktop/src/features/workspace/runtime-layout.ts",
+    "apps/desktop/src/ipc/fake-install.ts",
+    "apps/desktop/src/ipc/fake-inventory.ts",
+    "apps/desktop/src/ipc/fake-runtime.ts",
+    "apps/desktop/src/ipc/inventory.ts",
+    "apps/desktop/src/ipc/runtime-install.ts",
 }
 
 # Historical settings and database migrations still read old documents.
@@ -67,6 +124,27 @@ IDENTIFIERS = re.compile(
     r"\b(AiSettingsStore|AiTransport|AiKey|SnippetHosts|session_probe|ssh_open|"
     r"sftp_edit|edit_done|edits_status|tmux_open|tmux_pane_attach|"
     r"tmux_new_window|tmux_detach)\b"
+)
+# The commands and types of the tmux and Herdr runtimes (#1079). The bare words stay
+# valid: stored panes, completion specs and a person's own sessions use them.
+RUNTIMES = re.compile(
+    r"\b("
+    r"agent_orchestration_active|agent_orchestration_end_run|agent_orchestration_grant|"
+    r"agent_orchestration_revoke|agent_orchestration_spawn_worker|agent_resume|agent_start|"
+    r"inventory_herdr_spaces|inventory_scan|inventory_sessions_get|inventory_set_mapping|"
+    r"project_orchestrated_create_worktree|runtime_attach|runtime_create|runtime_detach|"
+    r"runtime_end|runtime_herdr_screen|runtime_herdr_start|runtime_install|"
+    r"runtime_install_cancel|runtime_install_dismiss|runtime_install_plan|"
+    r"runtime_install_postpone|runtime_install_recheck|runtime_install_status|"
+    r"runtime_pane_attach|runtime_rename|runtime_screen_check|runtime_update_plan|"
+    r"runtime_window_new|runtime_window_resolve|runtime_windows|AgentTmux|AgentTmuxStart|"
+    r"HerdrOriginView|HerdrScan|HerdrScreenView|HerdrSession|HerdrTerminal|HostRuntimeView|"
+    r"InstallPlanView|InstallRuns|InstallRuntime|InventoryState|PaneDirectoryView|"
+    r"RuntimeAttachedView|RuntimeCreateRequest|SessionInventoryView|StateInstallRuns|"
+    r"StateSessions|TmuxAgentRuntime|TmuxPackage|TmuxScanner|TmuxSessionScan|TmuxSessions|"
+    r"TmuxVersion|WindowPageView|WorkerSpawnView|HerdrAttachDialog|HerdrWaiting|WindowBar|"
+    r"AgentRuntimeSetting|InstallDialog|AssignSessionDialog"
+    r")\b"
 )
 # Action, reconnect and settings checks from pho-veteran/tauminus@3c3bff72.
 # These names are still valid in migrations or unrelated modules.
@@ -179,9 +257,10 @@ def findings(root):
             for pattern in local_patterns:
                 for identifier in pattern.findall(line):
                     yield f"{path.as_posix()}:{line_no}: retired identifier {identifier}"
-            match = IDENTIFIERS.search(line)
-            if match:
-                yield f"{path.as_posix()}:{line_no}: retired identifier {match[0]}"
+            for names in (IDENTIFIERS, RUNTIMES):
+                match = names.search(line)
+                if match:
+                    yield f"{path.as_posix()}:{line_no}: retired identifier {match[0]}"
             if path == GENERATED_BINDINGS:
                 for command in AI_INVOKE.findall(line):
                     yield f"{path.as_posix()}:{line_no}: retired identifier {command}"

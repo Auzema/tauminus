@@ -3,7 +3,7 @@
 
 import { Button } from "@/design/Button.tsx";
 import { Dialog } from "@/design/Dialog.tsx";
-import { CheckCircle, Offline, Power, WarningCircle } from "@/design/icons.tsx";
+import { Power, WarningCircle } from "@/design/icons.tsx";
 
 import type { QuitImpact } from "./quit-impact.ts";
 
@@ -20,9 +20,8 @@ interface QuitDialogProps {
 /**
  * Quit confirmation dialog (spec 10-R13, 25.3).
  *
- * Lists everything that stops on This computer and the honest state of
- * persistent runtimes (tmux / Herdr) on remote hosts. "Keep running" takes
- * initial focus and "Quit tauminus" is the danger button.
+ * Lists everything that stops on This computer. "Keep running" takes initial
+ * focus and "Quit tauminus" is the danger button.
  */
 export function QuitDialog({ impact, onKeepRunning, onConfirmQuit }: QuitDialogProps) {
   const transfersLoading = impact.transfersStatus.kind === "loading";
@@ -94,33 +93,6 @@ export function QuitDialog({ impact, onKeepRunning, onConfirmQuit }: QuitDialogP
                 </span>
               </li>
             ))}
-          </ul>
-        </section>
-
-        <section aria-label="On remote hosts">
-          <h3 className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted">
-            On remote hosts
-          </h3>
-          <ul className="space-y-1.5">
-            {impact.keeping.map((host) => (
-              <li key={host.hostId} className="flex items-center gap-2">
-                <CheckCircle className="shrink-0 text-ok" />
-                <span>
-                  {host.hostName}: {host.runtime} session keeps running
-                </span>
-              </li>
-            ))}
-            {impact.unknown.map((host) => (
-              <li key={host.hostId} className="flex items-center gap-2">
-                <Offline className="shrink-0 text-muted" />
-                <span>
-                  {host.hostName}: {host.text}
-                </span>
-              </li>
-            ))}
-            {impact.keeping.length === 0 && impact.unknown.length === 0 && (
-              <li className="text-muted">No host uses tmux or Herdr</li>
-            )}
           </ul>
         </section>
       </div>

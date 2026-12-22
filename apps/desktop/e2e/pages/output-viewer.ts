@@ -30,7 +30,7 @@ export class OutputViewerPage {
   }
   /** In Settings, how much is kept. */
   static usage(settings: Locator): Locator {
-    return settings.getByText(/^\d+ commands? · /u);
+    return settings.getByText(/ · \d+ commands? · /u);
   }
   /** In Settings, deletes all full output, confirmed. */
   static async deleteAll(settings: Locator): Promise<void> {

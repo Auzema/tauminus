@@ -12,26 +12,22 @@ import {
   type HostLinkClient,
   type HostsView,
   type LifecycleClient,
-  type InstallClient,
   type HostDependenciesClient,
   type PreflightClient,
   type SessionSpec,
   type RecordingsClient,
   type SerialClient,
-  type RuntimeClient,
 } from "@/ipc/index.ts";
 import { type Keymap, type Platform, detectPlatform } from "@/features/keymap/keymap.ts";
 import { loadKeymap } from "@/features/keymap/editing.ts";
 import type { TerminalController } from "@/features/terminal/controller.ts";
 import { ZmodemHub } from "@/features/terminal/zmodem.ts";
 import { TabNames } from "@/features/workspace/tab-names.ts";
-import { isLive } from "@/features/workspace/close-tab.ts";
 import { paneIds } from "@/features/workspace/layout.ts";
 import type { Workspace } from "@/features/workspace/workspace.ts";
 import { type Opened } from "@/features/workspace/workspace.ts";
 import { HostsStore } from "@/features/hosts/hosts-store.ts";
 import { CloudMachinesStore } from "@/features/hosts/cloud-machines-store.ts";
-import { InventoryStore } from "@/features/hosts/inventory-store.ts";
 import { AgentsStore } from "@/features/agents/agents-store.ts";
 import { AvatarStore } from "@/features/hosts/avatar-store.ts";
 import { HostSystems } from "@/features/hosts/host-systems.ts";
@@ -47,7 +43,6 @@ import { CapturesStore } from "@/features/triggers/captures-store.ts";
 import { INSPECTOR_WIDTH } from "@/app/frame.ts";
 import { CommandRegistry, registerCommands } from "@/app/commands.ts";
 import { MigrationNoticeStore } from "@/app/migration-notice-store.ts";
-import { RuntimeTabs } from "@/app/runtime-tabs.ts";
 import { SettingsHub } from "@/features/settings-dialog/hub.ts";
 import { StartStore } from "@/features/start/start-store.ts";
 import type { PaletteScope, WindowState, LocalOs, WorkbenchOptions } from "@/app/window-state.ts";
@@ -118,18 +113,12 @@ export class Workbench {
     this.agents = options.agents ?? agentsClient;
     this.guard = options.guard ?? guardClient;
     this.dependencies = options.dependencies;
-    this.installs = options.installs;
     this.hosts = new HostsStore(options.hosts);
     this.cloudMachines = options.cloudMachines
       ? new CloudMachinesStore(options.cloudMachines)
       : undefined;
     this.hostLinks = options.hostLinks;
     this.lifecycle = options.lifecycle;
-    this.inventory = options.inventory
-      ? new InventoryStore(options.inventory, options.hostLinks, (message) =>
-          this.hosts.notify(message),
-        )
-      : undefined;
     this.agentSessions = options.agentSessions
       ? new AgentsStore(options.agentSessions, options.initialLayoutClass)
       : undefined;
@@ -177,9 +166,7 @@ export class Workbench {
     this.serial = options.serial;
     this.recordings = options.recordings;
     this.zmodem = options.zmodem ? new ZmodemHub(options.zmodem) : undefined;
-    this.runtime = options.runtime;
     this.#state = {
-      unshownWindowActivity: new Map(),
       needsInputOpen: false,
       paletteOpen: false,
       paletteScope: "all",
@@ -208,8 +195,6 @@ export class Workbench {
       closeBehavior: "tray",
       minimizeBehavior: "taskbar",
       hostLinks: new Map(),
-      lastConfirmedRuntimes: new Map(),
-      lastLive: new Map(),
       quitTransfers: { kind: "ready", transfers: [] },
     };
     this.settings = new SettingsHub(
@@ -268,20 +253,6 @@ export class Workbench {
         (why) => this.hosts.notify(`Pane sizes could not be stored or read: ${why}`),
         options.initialLayoutClass,
       );
-    this.runtimeTabs = new RuntimeTabs({
-      refreshAgentCheckout: (host, selection) =>
-        this.projects.refreshAgentCheckout(host, selection),
-      workspace: this.workspace,
-      client: this.runtime,
-      notify: (message) => this.hosts.notify(message),
-      toast: (message) => this.toast(message),
-      folderOf: (tab, hostId) =>
-        tab.host === hostId
-          ? this.projects
-              .getSnapshot()
-              .projects.find((p) => p.id === tab.project && p.host === tab.host)?.path
-          : undefined,
-    });
     this.migration = options.migrationNotice
       ? new MigrationNoticeStore(options.migrationNotice)
       : undefined;
@@ -289,7 +260,8 @@ export class Workbench {
     this.tabNames = new TabNames(this.workspace, (terminal) => {
       const spec = terminal.spec;
       if (spec.kind !== "plain-agent") return undefined;
-      return spec.key && isLive(terminal.getStatus().kind) ? agentKeyId(spec.key) : null;
+      // A lost agent keeps its row, and its pane still names it.
+      return spec.key && terminal.getStatus().kind !== "exited" ? agentKeyId(spec.key) : null;
     });
     this.agentActivity.watchSessions();
     this.workspace.subscribe(() => this.tabs.syncWatched());
@@ -324,9 +296,6 @@ export class Workbench {
   readonly hostLinks: HostLinkClient | undefined;
 
   readonly lifecycle: LifecycleClient | undefined;
-
-  /** The tmux sessions of each saved host, and the scans that read them. */
-  readonly inventory: InventoryStore | undefined;
 
   /**
    * The agent sessions of every host, as the Agents region reads them; without
@@ -389,12 +358,6 @@ export class Workbench {
   /** Files hosts send with `sz`, for every pane. */
   readonly zmodem: ZmodemHub | undefined;
 
-  /** Attached persistent sessions, when this window can reach them. */
-  readonly runtime: RuntimeClient | undefined;
-
-  /** The tabs of persistent sessions: one live tab per key, and the window bars. */
-  readonly runtimeTabs: RuntimeTabs;
-
   readonly preflight: PreflightClient | undefined;
 
   /** Each saved host's operating system, as its last check found it, for the host rows' marks. */
@@ -407,8 +370,6 @@ export class Workbench {
   readonly guard: () => Promise<GuardClient>;
 
   readonly dependencies: HostDependenciesClient | undefined;
-
-  readonly installs: InstallClient | undefined;
 
   readonly platform: Platform;
 
@@ -492,13 +453,11 @@ export class Workbench {
 
   dispose(): void {
     this.terminalInput.automaticInput.dispose();
-    this.tabs.cancelClose();
     this.savedWorkspaces.dispose();
     this.terminalTools.dispose();
     this.windowLifecycle.dispose();
     this.#stopScheme?.();
     this.#stopHostSystems();
-    this.inventory?.dispose();
     this.agentActivity.dispose();
     this.agentSleep.dispose();
     this.agentSessions?.dispose();

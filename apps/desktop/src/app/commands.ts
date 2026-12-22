@@ -4,7 +4,7 @@
 import type { Action } from "@/features/keymap/keymap.ts";
 import { LAYOUT_CHOICES, layoutReason, neighbor, paneIds } from "@/features/workspace/layout.ts";
 import { splitReason } from "@/features/workspace/workspace.ts";
-import type { ImportKind, RuntimeClient } from "@/ipc/index.ts";
+import type { ImportKind } from "@/ipc/index.ts";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
 
 import type { Workbench } from "@/app/workbench.ts";
@@ -317,7 +317,7 @@ export function registerCommands(shell: Workbench): void {
     needTab,
   );
 
-  const noSplit = () => needTab() ?? (w.activeTab && splitReason(w.activeTab, w.focusedSpec()));
+  const noSplit = () => needTab() ?? (w.activeTab && splitReason(w.activeTab));
   add(
     "pane.splitRight",
     "Split pane right",
@@ -432,7 +432,7 @@ export function registerCommands(shell: Workbench): void {
       available: () => {
         const tab = w.activeTab;
         if (!tab) return NO_TAB;
-        if (splitReason(tab, w.focusedSpec())) return splitReason(tab, w.focusedSpec());
+        if (splitReason(tab)) return splitReason(tab);
         return layoutReason(id, paneIds(tab.root).length);
       },
     });
@@ -589,66 +589,6 @@ export function registerCommands(shell: Workbench): void {
     () => shell.terminalTools.toggleRecording(),
     () => missing(shell.recordings, "Recording") ?? needTerminal(),
   );
-  const noControl = () =>
-    missing(shell.runtime, "tmux") ??
-    (shell.tabs.focusedRuntime()?.kind === "control"
-      ? undefined
-      : "The focused pane is not a tmux session in control mode");
-  const noRuntime = () =>
-    missing(shell.runtime, "tmux") ??
-    (shell.tabs.focusedRuntime() === undefined
-      ? "The focused pane is not a tmux session"
-      : undefined);
-  const runtimeCall =
-    (call: (client: RuntimeClient, control: number) => Promise<unknown>) => () => {
-      const focused = shell.tabs.focusedRuntime();
-      if (focused?.kind !== "control" || !shell.runtime) return;
-      call(shell.runtime, focused.control).catch((error: unknown) =>
-        shell.hosts.notify(`tmux: ${messageOf(error)}`),
-      );
-    };
-  add(
-    "tmux.newWindow",
-    "New tmux window",
-    "Terminal & agents",
-    [],
-    runtimeCall((client, control) => client.newWindow(control)),
-    noControl,
-  );
-  add(
-    "tmux.detach",
-    "Detach from tmux, leaving its windows running",
-    "Terminal & agents",
-    [],
-    () => {
-      const focused = shell.tabs.focusedRuntime();
-      if (focused?.kind === "pty") {
-        // tmux's own client ends with its terminal, and the session goes on.
-        const tab = shell.workspace.activeTab;
-        if (tab) shell.workspace.closeTab(tab.id);
-      } else {
-        shell.tabs.detachRuntime();
-      }
-    },
-    () => (shell.tabs.focusedDetached() ? "This tab is detached already" : noRuntime()),
-  );
-  add(
-    "tmux.fullView",
-    "Open full tmux view, with all the panes of a split window",
-    "Terminal & agents",
-    ["split", "panes"],
-    () => shell.tabs.openFullTmuxView(),
-    noControl,
-  );
-  add(
-    "tmux.attachAgain",
-    "Attach this tmux session again",
-    "Terminal & agents",
-    ["reattach"],
-    () => shell.tabs.attachRuntimeAgain(),
-    () => (shell.tabs.focusedDetached() ? undefined : "This tab is not detached"),
-  );
-
   // ~/.ssh/config opens Add host on its list, where the hosts are chosen.
   add("hosts.import", "Import hosts from ~/.ssh/config", "Host tools", ["import", "migrate"], () =>
     shell.hostActions.addHost("sshConfig"),

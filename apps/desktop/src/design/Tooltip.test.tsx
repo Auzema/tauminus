@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
@@ -29,6 +29,9 @@ async function shownAfter(start = performance.now()): Promise<number> {
   await expect.poll(tip, { timeout: 2000, interval: 10 }).not.toBeNull();
   return performance.now() - start;
 }
+
+const enter = (el: Element) =>
+  el.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }));
 
 const tip = () => document.body.querySelector<HTMLElement>('[role="tooltip"]');
 
@@ -142,6 +145,22 @@ describe("Tooltip", () => {
       .dispatchEvent(new PointerEvent("pointerout", { bubbles: true, pointerType: "mouse" }));
     await sleep(TOOLTIP_DELAY_MS + 100);
     expect(tip()).toBeNull();
+  });
+
+  it("keeps the running delay when the pointer meets a new icon in the same control", async () => {
+    const screen = await render(<Page />);
+    await settle();
+    const button = screen.getByRole("button", { name: "More actions" }).element();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      enter(button);
+      vi.advanceTimersByTime(TOOLTIP_DELAY_MS - 100);
+      enter(button.querySelector("svg")!);
+      vi.advanceTimersByTime(100);
+    } finally {
+      vi.useRealTimers();
+    }
+    await expect.poll(tip).not.toBeNull();
   });
 
   it("does not show for touch, and hides when the pointer leaves", async () => {

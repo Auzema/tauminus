@@ -40,7 +40,6 @@ async fn an_upgraded_split_with_the_old_tmux_leaf_loads_whole_and_saves() {
     let state: Arc<dyn StateStore> = Arc::new(SqliteStateStore::open(&directory.0).unwrap().store);
     let workspaces = Workspaces::new(state.clone(), Arc::new(JsonPaneTrees), None);
     let tab = SavedTab {
-        window_ratios: std::collections::BTreeMap::new(),
         id: "t1".into(),
         title: "Old".into(),
         host: HostRef::Local,

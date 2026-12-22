@@ -6,6 +6,10 @@ use std::collections::HashSet;
 use super::*;
 use crate::hosts::HostId;
 
+fn stored(text: &str) -> RuntimeInstance {
+    RuntimeInstance::parse(text).unwrap()
+}
+
 fn key(host: HostRef, instance: RuntimeInstance, id: &str) -> SessionKey {
     SessionKey::new(host, instance, RuntimeId::parse(id).unwrap())
 }
@@ -14,9 +18,9 @@ fn key(host: HostRef, instance: RuntimeInstance, id: &str) -> SessionKey {
 fn same_name_on_two_instances_gives_two_keys() {
     // A restarted tmux server counts from $0 again: `$3` on the old server is
     // another session than `$3` on the new one.
-    let before = key(HostRef::Local, RuntimeInstance::tmux(100, 1_000), "$3");
-    let after = key(HostRef::Local, RuntimeInstance::tmux(100, 2_000), "$3");
-    let other_pid = key(HostRef::Local, RuntimeInstance::tmux(101, 1_000), "$3");
+    let before = key(HostRef::Local, stored("tmux:100:1000"), "$3");
+    let after = key(HostRef::Local, stored("tmux:100:2000"), "$3");
+    let other_pid = key(HostRef::Local, stored("tmux:101:1000"), "$3");
     assert_ne!(before, after);
     assert_ne!(before, other_pid);
     let set: HashSet<_> = [before.clone(), after, other_pid, before].into();
@@ -25,7 +29,7 @@ fn same_name_on_two_instances_gives_two_keys() {
 
 #[test]
 fn key_differs_by_host_and_by_runtime_id() {
-    let i = RuntimeInstance::tmux(1, 1);
+    let i = stored("tmux:1:1");
     let host = HostRef::Saved(HostId::parse("h1").unwrap());
     assert_ne!(
         key(HostRef::Local, i.clone(), "$1"),
@@ -44,16 +48,8 @@ fn key_ignores_agent_ref() {
     let a = AgentRef::parse("conv-1").unwrap();
     let b = AgentRef::parse("conv-2").unwrap();
     assert_ne!(a, b);
-    let k1 = key(
-        HostRef::Local,
-        RuntimeInstance::herdr("core-1").unwrap(),
-        "t7",
-    );
-    let k2 = key(
-        HostRef::Local,
-        RuntimeInstance::herdr("core-1").unwrap(),
-        "t7",
-    );
+    let k1 = key(HostRef::Local, stored("herdr:core-1"), "t7");
+    let k2 = key(HostRef::Local, stored("herdr:core-1"), "t7");
     assert_eq!(k1, k2);
     let mut paired = vec![(k1.clone(), Some(a)), (k2, Some(b)), (k1, None)];
     paired.dedup_by(|x, y| x.0 == y.0);
@@ -61,21 +57,16 @@ fn key_ignores_agent_ref() {
 }
 
 #[test]
-fn instance_round_trips_through_text() {
-    for i in [
-        RuntimeInstance::tmux(4242, 1_764_000_000),
-        RuntimeInstance::tmux(0, 0),
-        RuntimeInstance::tmux(u32::MAX, u64::MAX),
-        RuntimeInstance::herdr("a1B2-c_3.d").unwrap(),
+fn a_stored_instance_keeps_its_text() {
+    for text in [
+        "tmux:4242:1764000000",
+        "tmux:0:0",
+        "tmux:4294967295:18446744073709551615",
+        "herdr:a1B2-c_3.d",
     ] {
-        assert_eq!(RuntimeInstance::parse(i.as_str()).unwrap(), i);
+        assert_eq!(stored(text).as_str(), text);
+        assert_eq!(stored(text).to_string(), text);
     }
-    assert_eq!(RuntimeInstance::tmux(7, 9).to_string(), "tmux:7:9");
-    assert_eq!(RuntimeInstance::tmux(7, 9).kind(), RuntimeKind::Tmux);
-    assert_eq!(
-        RuntimeInstance::herdr("x").unwrap().kind(),
-        RuntimeKind::Herdr
-    );
 }
 
 #[test]
@@ -96,6 +87,9 @@ fn instance_refuses_other_spellings() {
         "tmux:1:18446744073709551616",
         "herdr:",
         "herdr:a b",
+        "herdr:a/b",
+        // A plain agent ends with its terminal: its instance is never read back.
+        "plain:0123456789abcdef0123456789abcdef",
         "herdr:a:b",
         "Herdr:abc",
         "screen:1:2",
@@ -110,9 +104,7 @@ fn instance_refuses_other_spellings() {
 }
 
 #[test]
-fn core_id_and_runtime_id_limits() {
-    assert_eq!(RuntimeInstance::herdr(""), Err(RuntimeError::CoreId));
-    assert_eq!(RuntimeInstance::herdr("a/b"), Err(RuntimeError::CoreId));
+fn runtime_id_limits() {
     assert!(RuntimeId::parse("$3").is_ok());
     assert!(RuntimeId::parse("t7").is_ok());
     assert!(RuntimeId::parse(&"x".repeat(64)).is_ok());
@@ -133,81 +125,4 @@ fn agent_ref_limits() {
     for bad in ["", "a\u{0}b", "a\nb", &"x".repeat(MAX_AGENT_REF + 1)] {
         assert_eq!(AgentRef::parse(bad), Err(RuntimeError::AgentRef), "{bad:?}");
     }
-}
-
-#[test]
-fn herdr_addresses_count_as_herdr_core_counts_them() {
-    // herdr-core v0.1.22's own examples (`terminals.rs`).
-    for (address, number) in [
-        ("t1", 1),
-        ("t9", 9),
-        ("t10", 10),
-        ("t19", 19),
-        ("t1b", 20),
-        ("t1z", 39),
-        ("t20", 40),
-        ("t9z", 279),
-        ("t100", 280),
-        ("t65jk", 148_377),
-    ] {
-        assert_eq!(herdr_terminal_number(address), Some(number), "{address}");
-    }
-    for bad in [
-        "",
-        "t",
-        "t0",
-        "t01",
-        "tb",
-        "t1l",
-        "t1a",
-        "T1",
-        "t1B",
-        "x1",
-        "tmp",
-        "t3po",
-        "$1",
-        "t1 ",
-        "t9zzzzzzzzzz",
-    ] {
-        assert_eq!(herdr_terminal_number(bad), None, "{bad:?}");
-    }
-    // herdr-core's encoder, read back for every number around each length
-    // change and at the end of u32.
-    let address = |n: u64| {
-        let (mut rest, mut size, mut len) = (n - 1, 9u64, 0u32);
-        while rest >= size {
-            rest -= size;
-            size *= 30;
-            len += 1;
-        }
-        let tail_base = 30u64.pow(len);
-        let (lead, mut tail) = (rest / tail_base, rest % tail_base);
-        let mut digits = vec![b'0'; len as usize];
-        for slot in digits.iter_mut().rev() {
-            *slot = HERDR_SYMBOLS[usize::try_from(tail % 30).unwrap()];
-            tail /= 30;
-        }
-        format!("t{}{}", lead + 1, String::from_utf8(digits).unwrap())
-    };
-    for n in (1..=1_000)
-        .chain(8_000..8_200)
-        .chain([u64::from(u32::MAX) - 1, u64::from(u32::MAX)])
-    {
-        assert_eq!(
-            herdr_terminal_number(&address(n)).map(u64::from),
-            Some(n),
-            "{n}"
-        );
-    }
-    assert_eq!(
-        herdr_terminal_number(&address(u64::from(u32::MAX) + 1)),
-        None
-    );
-}
-
-#[test]
-fn a_key_names_its_runtime() {
-    let k = key(HostRef::Local, RuntimeInstance::tmux(1, 2), "$0");
-    assert_eq!(k.kind(), RuntimeKind::Tmux);
-    assert_ne!(RuntimeKind::Plain, k.kind());
 }

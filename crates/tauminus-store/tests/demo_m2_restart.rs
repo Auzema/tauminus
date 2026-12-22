@@ -286,7 +286,6 @@ fn demo_workspace(first: &tauminus_domain::Project) -> WorkspaceDoc {
     WorkspaceDoc {
         tabs: vec![
             SavedTab {
-                window_ratios: std::collections::BTreeMap::new(),
                 id: "build".into(),
                 title: "Build".into(),
                 host: HostRef::Local,
@@ -296,7 +295,6 @@ fn demo_workspace(first: &tauminus_domain::Project) -> WorkspaceDoc {
                 tree: pane.clone(),
             },
             SavedTab {
-                window_ratios: std::collections::BTreeMap::new(),
                 id: "review".into(),
                 title: "Review".into(),
                 host: HostRef::Local,
@@ -321,7 +319,6 @@ fn demo_workspace(first: &tauminus_domain::Project) -> WorkspaceDoc {
                 },
             },
             SavedTab {
-                window_ratios: std::collections::BTreeMap::new(),
                 id: "agent".into(),
                 title: "Review agent".into(),
                 host: HostRef::Local,

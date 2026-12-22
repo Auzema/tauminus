@@ -40,10 +40,6 @@ pub enum FillError {
     Vault(#[from] VaultError),
     #[error("this session runs an agent: no password is filled into it")]
     AgentPane,
-    #[error(
-        "this session is tmux's own client, which shows whichever pane is active: no password is filled into it"
-    )]
-    TmuxClient,
     #[error("this session is not a saved host's: no vault password goes to it")]
     NoHost,
     #[error("the host names no vault identity to log in with")]
@@ -117,11 +113,6 @@ impl Fill {
         let meta = self.sessions.meta(id)?;
         if meta.agent {
             return Err(FillError::AgentPane);
-        }
-        // A tmux client on a PTY: whichever pane is active receives the bytes,
-        // and that can be an agent's pane that was moved in after the attach.
-        if meta.tmux_client {
-            return Err(FillError::TmuxClient);
         }
         if meta.kind == SessionKind::Telnet {
             return Err(FillError::Telnet);

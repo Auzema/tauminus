@@ -1,11 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// The Agents rows as the sidebar shows them: a row opens its session, a
-// finished result is marked seen once it is shown, and a row menu offers Open,
-// Mark read/unread, Session info and Cancel task. The shell, the tree, the
-// runtime tabs and the inventory are the real ones; the host, its sessions,
-// the scans and the agent list are fakes.
+// The Agents rows as the sidebar shows them: a row shows the pane its agent
+// runs in, a finished result is marked seen once it is shown, and a row menu
+// offers Open, Mark read/unread, Session info and Cancel task. The shell and
+// the tree are the real ones; the host and the agents are fakes.
 
 import "@/app/styles.css";
 
@@ -24,23 +23,18 @@ import type { AgentKeyView } from "@/ipc/agents.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeProjects } from "@/ipc/fake-projects.ts";
-import { fakeRuntimeClient, fakeRuntimeControls } from "@/ipc/fake-runtime.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
 import { fakeWorkspace } from "@/ipc/fake-workspace.ts";
-import { FakeSessionInventory } from "@/ipc/fake-inventory.ts";
-import type { SessionInventoryClient } from "@/ipc/inventory.ts";
 import { connectedLink, reconnectingLink } from "@/features/hosts/test-support.ts";
 import type { HostLinkClient, LinkView } from "@/ipc/host-links.ts";
 import { type PaneId, paneIds } from "@/features/workspace/layout.ts";
 import { HOME_TERMINAL } from "@/features/workspace/workspace.ts";
 import { workspaceSpecOf } from "@/features/workspace/persist.ts";
 
-import { AgentsStore } from "./agents-store.ts";
-
 const shells: Workbench[] = [];
-beforeEach(() => fakeRuntimeControls.reset());
+beforeEach(() => fakeAgents.reset());
 afterEach(async () => {
-  // An attach the fake host is still answering would log into the next test.
+  // An open the fake host is still answering would log into the next test.
   await new Promise((resolve) => setTimeout(resolve, 60));
   for (const made of shells.splice(0)) made.dispose();
 });
@@ -73,7 +67,6 @@ interface SetupOptions {
   readonly files?: FilesClient;
   readonly links?: HostLinkClient;
   readonly agents?: FakeAgents;
-  readonly inventory?: SessionInventoryClient;
 }
 
 async function setup(options: SetupOptions = {}) {
@@ -85,18 +78,15 @@ async function setup(options: SetupOptions = {}) {
     folders: [{ host: null, path: "/home/me" }],
     hosts: () => saved.map((host) => host.id),
   });
-  const agents = options.agents ?? new FakeAgents();
+  const agents = options.agents ?? fakeAgents;
   const lifecycle = new FakeLifecycle();
-  const inventory = options.inventory ?? new FakeSessionInventory();
   const app = new Workbench({
     sessions: fakeSessions,
     lifecycle,
-    runtime: fakeRuntimeClient,
     projects,
     hosts,
     agentSessions: agents,
     agents: () => Promise.resolve(agents),
-    inventory,
     vault: fakeVault(),
     userAgent: "test",
     storage: localStorage,
@@ -111,7 +101,7 @@ async function setup(options: SetupOptions = {}) {
   await Promise.all([app.projects.load(), app.tree.load()]);
   const host = app.hosts.getSnapshot().view.hosts[0];
   if (!host) throw new Error("the fake saved a host");
-  return { app, agents, inventory, host, projects, lifecycle };
+  return { app, agents, host, projects, lifecycle };
 }
 
 async function show(app: Workbench, width = 1400) {
@@ -137,60 +127,39 @@ const startRequest = {
   executable: null,
 };
 
-/** A connected saved host with one listed session, the one the row names. */
-async function hostRow() {
-  const links = new DrivenLinks();
-  const { app, agents, host, lifecycle } = await setup({ links });
-  links.emit(connectedLink());
-  const key = await agents.start({ ...startRequest, hostId: host.id });
-  const id = key.runtimeId;
-  const instance = fakeRuntimeControls.instance(host.id);
-  fakeRuntimeControls.setSessions(host.id, [
-    { id, name: "work", witness: 1_700_000_800, windows: [{ index: 0, name: "shell", panes: 1 }] },
-  ]);
-  return { links, app, agents, host, key, id, instance, lifecycle };
-}
-
-/** The tmux pane the agent runs in, in the agent's own window. */
-const AGENT_PANE = 7000;
-
 /**
- * A connected saved host whose agent session has `count` windows: the agent
- * runs in the last one, the others are shells the person added.
+ * An agent named "work" that runs in a tab of its own on a connected saved
+ * host, shown in the whole window `width` px wide.
  */
-async function agentWithShells(count: number, client?: FakeAgents) {
+async function hostRow({ width, ...options }: SetupOptions & { width?: number } = {}) {
   const links = new DrivenLinks();
-  const { app, agents, host } = await setup({ links, ...(client && { agents: client }) });
+  const made = await setup({ links, ...options });
   links.emit(connectedLink());
-  const instance = fakeRuntimeControls.instance(host.id);
-  const id = "$5";
-  const key = { hostId: host.id, instance, runtimeId: id };
-  const windows = Array.from({ length: count }, (_, index) =>
-    index === count - 1
-      ? { index, name: "claude", panes: 1, pane: AGENT_PANE }
-      : { index, name: `shell${index}`, panes: 1 },
+  const { tabId } = openWork(made.app, made.host.id);
+  await show(made.app, width);
+  return { ...made, links, tabId, ...(await agentIn(made.app, tabId)) };
+}
+
+/** Opens an agent named `name` on the host in a new tab. */
+function openWork(app: Workbench, hostId: string, name = "work", projectId: string | null = null) {
+  expect(app.tabs.openPlainAgent({ ...startRequest, hostId, projectId }, name, "dev").ok).toBe(
+    true,
   );
-  const session = { id, name: "work", witness: 1_700_000_900, windows };
-  fakeRuntimeControls.setSessions(host.id, [session]);
-  agents.restore(key, "claude-code", AGENT_PANE);
-  agents.report(key, { activity: "working" });
-  return { app, agents, host, key, session, agentWindow: count - 1 };
+  return { tabId: app.workspace.activeTab!.id };
 }
 
-/** The pane of the active tab that draws `window` of the session, if one does. */
-function paneOfWindow(app: Workbench, window: number): PaneId | undefined {
-  const tab = app.workspace.activeTab;
-  if (!tab) return undefined;
-  return paneIds(tab.root).find((pane) => {
-    const spec = app.workspace.terminal(pane)?.spec;
-    return spec?.kind === "runtime" && spec.window === window;
-  });
+/** The pane and the key of the agent of `tabId`, once it runs. */
+async function agentIn(app: Workbench, tabId: string) {
+  const pane = await plainAgentRunning(app, tabId);
+  const spec = app.workspace.terminal(pane)?.spec;
+  if (spec?.kind !== "plain-agent" || !spec.key) throw new Error("missing plain agent key");
+  return { pane, key: spec.key };
 }
 
-/** The pane of the active tab beside `pane`: the shell's, in a tab of two. */
-function siblingOf(app: Workbench, pane: PaneId): PaneId | undefined {
-  const tab = app.workspace.activeTab;
-  return tab ? paneIds(tab.root).find((other) => other !== pane) : undefined;
+/** Splits a shell beside the agent, which takes the focus. */
+function shellBeside(app: Workbench): PaneId {
+  expect(app.workspace.split("row", { kind: "local", project: "home" }).ok).toBe(true);
+  return app.workspace.activeTab!.focused;
 }
 
 /** Every pane of the active tab holds a running client. */
@@ -201,6 +170,12 @@ async function allRunning(app: Workbench, panes: number) {
       tab && paneIds(tab.root).map((p) => app.workspace.terminal(p)?.getStatus().kind),
     ).toEqual(Array.from({ length: panes }, () => "running"));
   });
+}
+
+/** Shows another tab, so the agent's is hidden. */
+function leave(app: Workbench): string {
+  app.workspace.newTab(HOME_TERMINAL);
+  return app.workspace.activeTab!.id;
 }
 
 /** The pane of the tab `tabId` that holds a plain agent's session. */
@@ -227,10 +202,9 @@ async function plainAgentRunning(app: Workbench, tabId: string): Promise<PaneId>
 
 /**
  * Clicks the plain agent's row: its own pane takes the focus in its own tab,
- * and nothing attaches and no second agent starts.
+ * and no second agent starts.
  */
 async function clickRowOwnPane(app: Workbench, tabId: string, session: string): Promise<void> {
-  const attach = vi.spyOn(app.tabs, "attachRuntimeSession");
   const starts = fakeAgents.starts.length;
   await region()
     .getByRole("button", { name: `${session}. Claude Code,`, exact: false })
@@ -241,30 +215,7 @@ async function clickRowOwnPane(app: Workbench, tabId: string, session: string): 
   expect(app.workspace.activeTab?.focused).toBe(pane);
   const view = document.querySelector(`[data-pane-id="${pane}"]`);
   await waitFor(() => expect(view?.contains(document.activeElement)).toBe(true));
-  expect(attach).not.toHaveBeenCalled();
   expect(fakeAgents.starts.length).toBe(starts);
-}
-
-/**
- * A session inventory whose scans wait on a promise the test releases, so a
- * scan can be held open while clicks land. `scans` counts the scans that
- * actually reached the real inventory.
- */
-function deferredInventory() {
-  const inner = new FakeSessionInventory();
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const client: SessionInventoryClient = {
-    get: (hostId) => inner.get(hostId),
-    scan: async (hostId) => {
-      await gate;
-      return inner.scan(hostId);
-    },
-    setMapping: (hostId, key, projectId) => inner.setMapping(hostId, key, projectId),
-  };
-  return { client, scans: inner.scans, release };
 }
 
 describe("Needs input", () => {
@@ -317,8 +268,8 @@ describe("Needs input", () => {
 
   it("returns Escape to the trigger after the focused request disappears", async () => {
     const { app, agents } = await setup();
-    const key = await agents.start(startRequest);
-    const other = await agents.start({ ...startRequest, cli: "codex" });
+    const key = agents.openPlain(startRequest);
+    const other = agents.openPlain({ ...startRequest, cli: "codex" });
     agents.report(key, { activity: "needsInput", inputKind: "permission", changedMs: 100 });
     agents.report(other, { activity: "needsInput", inputKind: "question", changedMs: 200 });
     await show(app);
@@ -338,10 +289,13 @@ describe("Needs input", () => {
   });
 
   it("opens running agent and marked tab events and reveals a lost host without reconnecting", async () => {
-    const { app, agents, host, key, links } = await hostRow();
-    await app.inventory!.scan(host.id);
+    const { app, agents, host, key, links, tabId } = await hostRow();
     agents.report(key, { activity: "working" });
-    await show(app);
+    const shellTab = leave(app);
+    const terminalTab = app.workspace.getSnapshot().tabs.find((tab) => tab.id === shellTab)!;
+    app.workspace.renameTab(terminalTab.id, "Build log");
+    const terminal = app.workspace.terminal(terminalTab.focused)!;
+    await allRunning(app, 1);
     const trigger = page.getByRole("button", { name: "Nothing needs input", exact: true });
     await trigger.click();
     const dialog = page.getByRole("dialog", { name: "Needs input", exact: true });
@@ -349,15 +303,7 @@ describe("Needs input", () => {
       .getByRole("region", { name: "Running sessions" })
       .getByRole("button", { name: /work/ })
       .click();
-    await allRunning(app, 1);
-    const running = app.workspace.activeTab!;
-    expect(app.runtimeTabs.openTab(host.id, key)?.id).toBe(running.id);
-    app.workspace.newTab(HOME_TERMINAL);
-    const terminalTab = app.workspace.activeTab!;
-    app.workspace.renameTab(terminalTab.id, "Build log");
-    const terminal = app.workspace.terminal(terminalTab.focused)!;
-    await allRunning(app, 1);
-    app.tabs.showTab(running.id);
+    expect(app.workspace.activeTab?.id).toBe(tabId);
     app.windowLayout.setSidebarForm("rail");
     await expect.element(page.getByRole("tree")).not.toBeInTheDocument();
     await trigger.click();
@@ -400,9 +346,9 @@ describe("Needs input", () => {
   it("shares its count with the Agents region, rail and palette, and sorts questions by their time", async () => {
     const links = new DrivenLinks();
     const { app, agents, host } = await setup({ links });
-    const a = await agents.start(startRequest);
-    const b = await agents.start({ ...startRequest, cli: "codex" });
-    const c = await agents.start({ ...startRequest, cli: "opencode" });
+    const a = agents.openPlain(startRequest);
+    const b = agents.openPlain({ ...startRequest, cli: "codex" });
+    const c = agents.openPlain({ ...startRequest, cli: "opencode" });
     agents.report(a, { activity: "needsInput", changedMs: null });
     agents.report(b, { activity: "needsInput", inputKind: "permission", changedMs: 200 });
     agents.report(c, {
@@ -412,7 +358,7 @@ describe("Needs input", () => {
       askedMs: 100,
       changedMs: 300,
     });
-    const failed = await agents.start({ ...startRequest, cli: "custom" });
+    const failed = agents.openPlain({ ...startRequest, cli: "custom" });
     agents.report(failed, { activity: "idle", result: "failed" });
     await show(app);
     await expect
@@ -508,42 +454,37 @@ describe("Needs input", () => {
   });
 
   it("uses a replayed failed row as a baseline without marking the hidden pane", async () => {
-    const client = new FakeAgents();
-    const list = client.list.bind(client);
+    const list = fakeAgents.list.bind(fakeAgents);
     let replay!: Parameters<FakeAgents["list"]>[0];
-    vi.spyOn(client, "list").mockImplementation((receive) => {
+    const listed = vi.spyOn(fakeAgents, "list").mockImplementation((receive) => {
       replay = receive;
       return list(receive);
     });
-    const { app, host, key, agentWindow } = await agentWithShells(2, client);
-    await show(app);
-    await rowButton(/^work/).click();
-    await allRunning(app, 2);
-    const pane = app.workspace.terminal(paneOfWindow(app, agentWindow)!)!;
-    expect(app.tabs.connectHost(host).ok).toBe(true);
-    const row = client.rows().find((item) => item.key.runtimeId === key.runtimeId)!;
-    const failed = {
-      ...row,
-      activity: "idle",
-      result: "failed",
-      resultSerial: "7",
-      unseen: true,
-    } as const;
-    replay({ kind: "rows", rows: [failed] });
-    expect(pane.getActivity()).toBe("idle");
-    replay({ kind: "row", row: { ...failed, resultSerial: "8" }, attention: "failed" });
-    await expect.poll(pane.getActivity).toBe("error");
+    try {
+      const { app, agents, host, pane: agentPane } = await hostRow();
+      const pane = app.workspace.terminal(agentPane)!;
+      expect(app.tabs.connectHost(host).ok).toBe(true);
+      const failed = {
+        ...agents.rows()[0]!,
+        activity: "idle",
+        result: "failed",
+        resultSerial: "7",
+        unseen: true,
+      } as const;
+      replay({ kind: "rows", rows: [failed] });
+      expect(pane.getActivity()).toBe("idle");
+      replay({ kind: "row", row: { ...failed, resultSerial: "8" }, attention: "failed" });
+      await expect.poll(pane.getActivity).toBe("error");
+    } finally {
+      listed.mockRestore();
+    }
   });
 
   it("marks an offscreen agent pane for fresh input and failure, and clears its mark when shown", async () => {
-    const { app, agents, host, key, agentWindow } = await agentWithShells(2);
-    await show(app);
-    await rowButton(/^work/).click();
-    await allRunning(app, 2);
+    const { app, agents, host, key, pane } = await hostRow();
     const tab = app.workspace.activeTab!;
-    const pane = paneOfWindow(app, agentWindow)!;
     const terminal = app.workspace.terminal(pane)!;
-    expect(app.tabs.connectHost(host).ok).toBe(true);
+    openWork(app, host.id, "other");
     const other = app.workspace.activeTab!;
     agents.report(key, { activity: "needsInput", inputKind: "question" }, "needsInput");
     await expect.poll(terminal.getActivity).toBe("waiting");
@@ -559,7 +500,7 @@ describe("Needs input", () => {
     await expect.poll(terminal.getActivity).toBe("idle");
     app.tabs.showTab(other.id);
     agents.report(key, { activity: "working" });
-    expect(agents.rows().find((row) => row.key.runtimeId === key.runtimeId)?.result).toBe("failed");
+    expect(agents.rows()[0]?.result).toBe("failed");
     expect(terminal.getActivity()).toBe("idle");
     agents.report(key, { activity: "idle", result: "failed", unseen: true }, "failed");
     await expect.element(page.getByRole("img", { name: "Error", exact: true })).toBeVisible();
@@ -575,74 +516,36 @@ describe("Needs input", () => {
     await expect.poll(terminal.getActivity).toBe("unread");
   });
 
-  it("marks an offscreen session tab while the agent's tmux window is outside the pane tree", async () => {
-    const { app, agents, host, key, agentWindow } = await agentWithShells(5);
-    await show(app);
-    await rowButton(/^work/).click();
-    await allRunning(app, 1);
-    const tab = app.workspace.activeTab!;
-    await app.runtimeTabs.switchWindow(tab.id, 0);
-    await waitFor(() => expect(paneOfWindow(app, 0)).toBeDefined());
-    expect(paneOfWindow(app, agentWindow)).toBeUndefined();
-    const shell = app.workspace.terminal(app.workspace.activeTab!.focused)!;
-    expect(app.tabs.connectHost(host).ok).toBe(true);
-    agents.report(
-      key,
-      { activity: "needsInput", inputKind: "permission", source: "hook" },
-      "needsInput",
-    );
-    const mark = page.getByRole("img", { name: "Asks for input" });
-    await expect.element(mark).toBeVisible();
-    expect(shell.getActivity()).not.toBe("waiting");
-    app.tabs.showTab(tab.id);
-    await expect.element(mark).not.toBeInTheDocument();
-    expect(paneOfWindow(app, 0)).toBeDefined();
-  });
-
   it.each(["tree", "rail", "closed sheet"] as const)(
-    "Enter attaches the selected agent and reveals its tab from the %s",
+    "Enter shows the selected agent and reveals its tab from the %s",
     async (from) => {
       const links = new DrivenLinks();
       const { app, agents, host, projects } = await setup({ links });
       projects.setFolder({ host: host.id, path: "/srv/ops" });
       const { added } = await app.projects.add({ host: host.id, path: "/srv/ops", name: "Ops" });
       links.emit(connectedLink());
-      const key = {
-        hostId: host.id,
-        instance: fakeRuntimeControls.instance(host.id),
-        runtimeId: "$7",
-      };
-      fakeRuntimeControls.setSessions(host.id, [
-        {
-          id: key.runtimeId,
-          name: "work",
-          witness: 30,
-          windows: [
-            { index: 0, name: "shell", panes: 1 },
-            { index: 1, name: "agent", panes: 1, pane: AGENT_PANE },
-          ],
-        },
-      ]);
-      await app.inventory!.scan(host.id);
-      await app.inventory!.setMapping(host.id, key, added.id);
-      agents.restore(key, "codex", AGENT_PANE);
-      agents.report(key, { activity: "needsInput", inputKind: "permission" });
+      const { tabId } = openWork(app, host.id, "work", added.id);
       app.windowLayout.setSidebarForm(from === "rail" ? "rail" : "tree");
       await show(app, from === "closed sheet" ? 540 : 1400);
+      const { pane, key } = await agentIn(app, tabId);
+      agents.report(key, { activity: "needsInput", inputKind: "permission" });
+      shellBeside(app);
+      leave(app);
       await expect.poll(() => page.getByRole("tree").elements().length > 0).toBe(from === "tree");
       app.tree.collapseAll();
       const revealed: string[] = [];
       const off = app.tree.onReveal((id) => revealed.push(id));
       await page.getByRole("button", { name: "1 needs input", exact: true }).click();
       const dialog = page.getByRole("dialog", { name: "Needs input", exact: true });
-      const row = dialog.getByRole("button", { name: /Codex.*Ops on dev/ });
+      const row = dialog.getByRole("button", { name: /Claude Code.*Ops on dev/ });
       await expect.element(row).toBeVisible();
       expect(document.activeElement).toBe(row.element());
       await userEvent.keyboard("{Enter}");
       await expect.element(dialog).not.toBeInTheDocument();
       await allRunning(app, 2);
-      await waitFor(() => expect(app.workspace.activeTab?.focused).toBe(paneOfWindow(app, 1)));
+      await waitFor(() => expect(app.workspace.activeTab?.focused).toBe(pane));
       const tab = app.workspace.activeTab!;
+      expect(tab.id).toBe(tabId);
       expect(tab.project).toBe(added.id);
       expect(app.tabs.tabPlace(tab).host).toBe(host.id);
       expect(app.tree.isOpen(hostKey(host.id))).toBe(true);
@@ -668,99 +571,56 @@ describe("Needs input", () => {
 });
 
 describe("opening an Agents row", () => {
-  it("skips terminal enumeration when checking a tmux row for a plain pane", async () => {
-    const { app, key } = await hostRow();
-    expect(app.workspace.newTab(HOME_TERMINAL).ok).toBe(true);
-    const terminal = vi.spyOn(app.workspace, "terminal");
-    expect(app.agentActivity.plainAgentPane(key)).toBeUndefined();
-    expect(terminal).not.toHaveBeenCalled();
-  });
-
-  it("labels and attaches a rediscovered agent under its inventory project", async () => {
+  it("labels an agent with its project, also in the palette, and shows it there", async () => {
     const links = new DrivenLinks();
-    const { app, agents, host, projects } = await setup({ links });
+    const { app, host, projects } = await setup({ links });
     projects.setFolder({ host: host.id, path: "/srv/ops" });
     const { added } = await app.projects.add({ host: host.id, path: "/srv/ops", name: "Ops" });
     links.emit(connectedLink());
-    const key = {
-      hostId: host.id,
-      instance: fakeRuntimeControls.instance(host.id),
-      runtimeId: "$5",
-    };
-    fakeRuntimeControls.setSessions(host.id, [
-      {
-        id: key.runtimeId,
-        name: "work",
-        witness: 30,
-        windows: [{ index: 0, name: "shell", panes: 1 }],
-      },
-    ]);
-    await app.inventory!.scan(host.id);
-    await app.inventory!.setMapping(host.id, key, added.id);
-    agents.restore(key, "codex", null);
+    const { tabId } = openWork(app, host.id, "work", added.id);
     await show(app);
+    await agentIn(app, tabId);
+    leave(app);
     const row = rowButton(/^work.*Ops on dev/);
     await expect.element(row).toBeVisible();
     app.setPaletteOpen(true);
     const search = page.getByRole("combobox");
-    await search.fill("codex");
-    await expect.element(page.getByRole("option", { name: /work/i })).toBeVisible();
+    await search.fill("claude code");
+    await expect.element(page.getByRole("option", { name: /work.*Ops on dev/i })).toBeVisible();
     await search.fill("Ops");
-    await expect.element(page.getByRole("option", { name: /work/i })).toBeVisible();
+    // The agent and its tab.
+    await expect
+      .poll(() => page.getByRole("option", { name: /work.*Ops on dev/i }).elements())
+      .toHaveLength(2);
     app.setPaletteOpen(false);
     await row.click();
-    await waitFor(() => expect(app.workspace.activeTab?.project).toBe(added.id));
+    await waitFor(() => expect(app.workspace.activeTab?.id).toBe(tabId));
+    expect(app.workspace.activeTab?.project).toBe(added.id);
   });
 
   it("opens the notified session through the window lifecycle event", async () => {
-    const { app, host, key, lifecycle } = await hostRow();
-    await show(app);
-    expect(app.runtimeTabs.openTab(host.id, key)).toBeUndefined();
+    const { app, key, lifecycle, tabId } = await hostRow();
+    leave(app);
     lifecycle.openAgentNotice(key);
-    await waitFor(() => {
-      const tab = app.runtimeTabs.openTab(host.id, key);
-      expect(tab).toBeDefined();
-      expect(app.workspace.activeTab?.id).toBe(tab?.id);
-    });
+    await waitFor(() => expect(app.workspace.activeTab?.id).toBe(tabId));
   });
 
-  it("opens the second notified session after the first inventory lookup finishes", async () => {
-    const links = new DrivenLinks();
-    const held = deferredInventory();
-    const scan = vi.spyOn(held.client, "scan");
-    const { app, agents, host, lifecycle } = await setup({ links, inventory: held.client });
-    links.emit(connectedLink());
-    const first = await agents.start({ ...startRequest, hostId: host.id });
-    const second = await agents.start({ ...startRequest, hostId: host.id });
-    fakeRuntimeControls.setSessions(
-      host.id,
-      [first, second].map((key, index) => ({
-        id: key.runtimeId,
-        name: `work-${index}`,
-        witness: 1_700_000_800 + index,
-        windows: [{ index: 0, name: "shell", panes: 1 }],
-      })),
-    );
-    await show(app);
+  it("opens the notified sessions one after the other", async () => {
+    const { app, host, key: first, lifecycle } = await hostRow();
+    const { tabId } = openWork(app, host.id, "review");
+    const { key: second } = await agentIn(app, tabId);
+    leave(app);
     lifecycle.openAgentNotice(first);
-    await waitFor(() => expect(scan).toHaveBeenCalledOnce());
     lifecycle.openAgentNotice(second);
-    await settle();
-    expect(app.getState().notificationTarget).toEqual(second);
-    expect(app.runtimeTabs.openTab(host.id, second)).toBeUndefined();
-    held.release();
-    await waitFor(() => {
-      expect(app.runtimeTabs.openTab(host.id, first)).toBeDefined();
-      const secondTab = app.runtimeTabs.openTab(host.id, second);
-      expect(secondTab).toBeDefined();
-      expect(app.workspace.activeTab?.id).toBe(secondTab?.id);
-    });
-    expect(app.getState().notificationTarget).toBeUndefined();
-    expect(scan).toHaveBeenCalledOnce();
+    await waitFor(() => expect(app.workspace.activeTab?.id).toBe(tabId));
+    await waitFor(() => expect(app.getState().notificationTarget).toBeUndefined());
+    expect(app.workspace.activeTab?.id).toBe(tabId);
   });
 
   it("reports the selected pane in order and waits for window focus to mark a result seen", async () => {
     const { app, agents, key } = await hostRow();
+    leave(app);
+    await settle();
     let release!: () => void;
     const pending = new Promise<void>((resolve) => {
       release = resolve;
@@ -772,7 +632,6 @@ describe("opening an Agents row", () => {
     Object.assign(agents, { noticePane });
     const focused = vi.spyOn(document, "hasFocus").mockReturnValue(false);
     try {
-      await show(app);
       await rowButton(/^work/).click();
       await waitFor(() => expect(noticePane.mock.calls).toEqual([[key]]));
       agents.report(key, { activity: "idle", result: "completed", unseen: true });
@@ -788,270 +647,140 @@ describe("opening an Agents row", () => {
     } finally {
       release();
       focused.mockRestore();
+      Reflect.deleteProperty(agents, "noticePane");
     }
   });
 
-  it("focuses an attached row's pane and leaves the tree's open state unchanged", async () => {
-    const { app, agents, host, key, id, instance } = await hostRow();
+  it("focuses a row's pane and leaves the tree's open state unchanged", async () => {
+    const { app, agents, key, tabId, pane } = await hostRow();
     agents.report(key, { activity: "working" });
-    await show(app);
-    // Open the row; the attach brings up its tab.
-    const attach = vi.spyOn(app.tabs, "attachRuntimeSession");
-    await rowButton(/^work/).click();
-    await waitFor(() => expect(attach).toHaveBeenCalledTimes(1));
-    // Wait until the session's tab holds a live client.
-    const sessionTab = () => app.runtimeTabs.openTab(host.id, { instance, runtimeId: id });
-    await waitFor(() => expect(sessionTab()).toBeDefined());
-    const sessionTabId = sessionTab()!.id;
     const saved = workspaceSpecOf(
       app.workspace.getSnapshot(),
-      (pane) => app.workspace.terminal(pane)?.spec,
+      (id) => app.workspace.terminal(id)?.spec,
     );
     await expect(fakeWorkspace().save(saved)).resolves.toBeUndefined();
     // Another tab becomes the active one.
-    app.workspace.newTab(HOME_TERMINAL);
+    leave(app);
     await settle();
     const treeBefore = app.tree.getSnapshot();
     const tabsBefore = app.workspace.getSnapshot().tabs.length;
-    attach.mockClear();
-    // Click the row: it shows its own tab again, attaching nothing.
+    // Click the row: it shows its own tab again and starts nothing.
     await rowButton(/^work/).click();
     await settle();
-    expect(app.workspace.activeTab?.id).toBe(sessionTabId);
-    expect(app.runtimeTabs.focused()).toBeDefined();
+    expect(app.workspace.activeTab?.id).toBe(tabId);
+    expect(app.workspace.activeTab?.focused).toBe(pane);
     expect(app.workspace.getSnapshot().tabs.length).toBe(tabsBefore);
-    expect(attach).not.toHaveBeenCalled();
+    expect(agents.starts).toHaveLength(1);
     expect(app.tree.getSnapshot()).toEqual(treeBefore);
   });
 
   it("focuses the agent's own pane when a sibling pane of its tab had the focus", async () => {
-    const { app, host, key, agentWindow } = await agentWithShells(2);
-    await show(app);
-    await rowButton(/^work/).click();
-    await waitFor(() => expect(app.runtimeTabs.openTab(host.id, key)).toBeDefined());
-    await allRunning(app, 2);
-    const sessionTabId = app.workspace.activeTab!.id;
-    const agentPane = paneOfWindow(app, agentWindow)!;
-    const shellPane = siblingOf(app, agentPane)!;
-    expect(agentPane).toBeDefined();
-    expect(shellPane).toBeDefined();
+    const { app, tabId, pane } = await hostRow();
     // The person works in the shell beside the agent, then in another tab.
-    app.workspace.focusPane(shellPane);
-    app.workspace.newTab(HOME_TERMINAL);
+    expect(shellBeside(app)).not.toBe(pane);
+    leave(app);
     await settle();
     const treeBefore = app.tree.getSnapshot();
     await rowButton(/^work/).click();
-    await waitFor(() => expect(app.workspace.activeTab?.focused).toBe(agentPane));
-    expect(app.workspace.activeTab?.id).toBe(sessionTabId);
+    await waitFor(() => expect(app.workspace.activeTab?.focused).toBe(pane));
+    expect(app.workspace.activeTab?.id).toBe(tabId);
     // The keyboard reaches the agent: its terminal holds the document focus.
-    const view = document.querySelector(`[data-pane-id="${agentPane}"]`);
+    const view = document.querySelector(`[data-pane-id="${pane}"]`);
     await waitFor(() => expect(view?.contains(document.activeElement)).toBe(true));
     expect(app.tree.getSnapshot()).toEqual(treeBefore);
   });
 
   it("focuses the agent's pane while its tab is already the one shown", async () => {
-    const { app, host, key, session, agentWindow } = await agentWithShells(2);
-    await show(app);
-    await rowButton(/^work/).click();
-    await waitFor(() => expect(app.runtimeTabs.openTab(host.id, key)).toBeDefined());
-    await allRunning(app, 2);
-    const agentPane = paneOfWindow(app, agentWindow)!;
-    app.workspace.focusPane(siblingOf(app, agentPane)!);
-    expect(app.workspace.activeTab?.focused).not.toBe(agentPane);
-    fakeRuntimeControls.setSessions(host.id, [{ ...session, name: "Release review" }]);
-    await app.inventory!.scan(host.id);
+    const { app, pane } = await hostRow();
+    shellBeside(app);
+    expect(app.workspace.activeTab?.focused).not.toBe(pane);
+    app.workspace.renamePane(pane, "Release review");
     const renamed = rowButton(/^Release review\./u);
     await expect.element(renamed.getByText("Release review", { exact: true })).toBeVisible();
     await renamed.click();
-    await waitFor(() => expect(app.workspace.activeTab?.focused).toBe(agentPane));
-  });
-
-  it("shows the agent's window from under the bar and focuses it", async () => {
-    // Five windows: the tab shows one pane under a window bar.
-    const { app, host, key, agentWindow } = await agentWithShells(5);
-    await show(app);
-    await rowButton(/^work/).click();
-    await waitFor(() => expect(app.runtimeTabs.openTab(host.id, key)).toBeDefined());
-    await allRunning(app, 1);
-    // The person shows a shell window in the bar's one pane.
-    await app.runtimeTabs.switchWindow(app.workspace.activeTab!.id, 0);
-    await waitFor(() => expect(paneOfWindow(app, 0)).toBeDefined());
-    app.workspace.newTab(HOME_TERMINAL);
-    await settle();
-    await rowButton(/^work/).click();
-    await waitFor(() => expect(paneOfWindow(app, agentWindow)).toBeDefined());
-    await waitFor(() =>
-      expect(app.workspace.activeTab?.focused).toBe(paneOfWindow(app, agentWindow)),
-    );
-  });
-
-  it("lands on the agent's pane when the click attaches the session", async () => {
-    const { app, agentWindow } = await agentWithShells(2);
-    await show(app);
-    await rowButton(/^work/).click();
-    await allRunning(app, 2);
-    await waitFor(() =>
-      expect(app.workspace.activeTab?.focused).toBe(paneOfWindow(app, agentWindow)),
-    );
-  });
-
-  it("finds the launch pane beyond the first 256 tmux windows", async () => {
-    const { app, agentWindow } = await agentWithShells(258);
-    await show(app);
-    await rowButton(/^work/).click();
-    await waitFor(() => {
-      const pane = paneOfWindow(app, agentWindow);
-      expect(pane).toBeDefined();
-      expect(app.workspace.activeTab?.focused).toBe(pane);
-    });
+    await waitFor(() => expect(app.workspace.activeTab?.focused).toBe(pane));
   });
 
   it("focuses the agent's pane from the Open item of the row menu", async () => {
-    const { app, host, key, agentWindow } = await agentWithShells(2);
-    await show(app);
-    await rowButton(/^work/).click();
-    await waitFor(() => expect(app.runtimeTabs.openTab(host.id, key)).toBeDefined());
-    await allRunning(app, 2);
-    const agentPane = paneOfWindow(app, agentWindow)!;
-    app.workspace.focusPane(siblingOf(app, agentPane)!);
-    expect(app.workspace.activeTab?.focused).not.toBe(agentPane);
-    app.workspace.newTab(HOME_TERMINAL);
+    const { app, pane } = await hostRow();
+    shellBeside(app);
+    leave(app);
     await settle();
     await region()
       .getByRole("button", { name: /^Actions for/ })
       .click();
     await page.getByRole("menuitem", { name: "Open" }).click();
-    await waitFor(() => expect(app.workspace.activeTab?.focused).toBe(agentPane));
+    await waitFor(() => expect(app.workspace.activeTab?.focused).toBe(pane));
   });
 
-  it("opens the row as an agent tab whose strip shows the agent's status", async () => {
-    const { app, agents, key } = await hostRow();
+  it("runs in an agent tab whose strip shows the agent's status", async () => {
+    const { app, agents, key, tabId } = await hostRow();
     agents.report(key, { activity: "working" });
-    await show(app);
-    const attach = vi.spyOn(app.tabs, "attachRuntimeSession");
-    await rowButton(/^work/).click();
-    await waitFor(() => expect(attach).toHaveBeenCalledTimes(1));
-    // The opened tab is an agent tab, not a terminal one.
-    const agentTab = () => app.workspace.getSnapshot().tabs.find((t) => t.kind === "agent");
-    await waitFor(() => expect(agentTab()).toBeDefined());
-    // Its tab in the strip shows the agent's live status.
-    const status = () => document.getElementById(`tab-agent-status-${agentTab()!.id}`);
-    await waitFor(() => expect(status()?.textContent).toBe("Working"));
+    expect(app.workspace.activeTab).toMatchObject({ id: tabId, kind: "agent" });
+    await waitFor(() => expect(tabMark(tabId)?.textContent).toBe("Working"));
   });
 
-  it("attaches a detached row exactly once on a double click and starts nothing", async () => {
-    const links = new DrivenLinks();
-    const { app, agents, host } = await setup({ links });
-    links.emit(connectedLink());
-    const key = await agents.start({ ...startRequest, hostId: host.id });
-    // A host of the test's own: one session, the one the row names.
-    const id = key.runtimeId;
-    const instance = fakeRuntimeControls.instance(host.id);
-    fakeRuntimeControls.setSessions(host.id, [
-      {
-        id,
-        name: "work",
-        witness: 1_700_000_500,
-        windows: [{ index: 0, name: "shell", panes: 1 }],
-      },
-    ]);
-    await app.inventory?.scan(host.id);
-    // The agent row names the session the inventory lists.
-    const rowKey = { hostId: host.id, instance, runtimeId: id };
-    agents.report(rowKey, { activity: "working", stale: false });
-    await show(app);
+  it("shows one tab on a double click and starts nothing", async () => {
+    const { app, agents, tabId } = await hostRow();
+    leave(app);
     const button = rowButton(/^work/);
     const treeBefore = app.tree.getSnapshot();
     const tabsBefore = app.workspace.getSnapshot().tabs.length;
-    // Count the attach attempts: a second click while one is opening must not.
-    const attach = vi.spyOn(app.tabs, "attachRuntimeSession");
     await button.click();
     await button.click();
-    // Exactly one attach, and the agent list was never asked to start one.
-    await waitFor(() => expect(attach).toHaveBeenCalledTimes(1));
+    expect(app.workspace.activeTab?.id).toBe(tabId);
     expect(agents.starts).toHaveLength(1);
-    // One tab was added and the tree's open state is untouched.
-    expect(app.workspace.getSnapshot().tabs.length).toBe(tabsBefore + 1);
+    expect(app.workspace.getSnapshot().tabs.length).toBe(tabsBefore);
     expect(app.tree.getSnapshot()).toEqual(treeBefore);
   });
 
-  it("scans once and attaches once when two clicks land while the scan is held", async () => {
-    const links = new DrivenLinks();
-    const held = deferredInventory();
-    const { app, agents, host } = await setup({ links, inventory: held.client });
-    links.emit(connectedLink());
-    const key = await agents.start({ ...startRequest, hostId: host.id });
-    const id = key.runtimeId;
-    const instance = fakeRuntimeControls.instance(host.id);
-    fakeRuntimeControls.setSessions(host.id, [
-      {
-        id,
-        name: "work",
-        witness: 1_700_000_500,
-        windows: [{ index: 0, name: "shell", panes: 1 }],
-      },
-    ]);
-    // The agent row names the session the inventory will list after the scan.
-    agents.report(
-      { hostId: host.id, instance, runtimeId: id },
-      { activity: "working", stale: false },
-    );
-    await show(app);
-    const button = rowButton(/^\$1/);
-    const attach = vi.spyOn(app.tabs, "attachRuntimeSession");
-    // Two clicks while the scan is held: the second must not start another.
-    await button.click();
-    await button.click();
-    await settle();
-    // The scan is still held: nothing has attached yet.
-    expect(attach).not.toHaveBeenCalled();
-    held.release();
-    // One scan reached the host, and exactly one attach followed.
-    await waitFor(() => expect(attach).toHaveBeenCalledTimes(1));
-    expect(held.scans).toHaveLength(1);
-    expect(agents.starts).toHaveLength(1);
-  });
-
-  it("keeps a row on a host that is not connected and explains why on click", async () => {
-    const links = new DrivenLinks();
-    const { app, agents, host } = await setup({ links });
-    // The link never comes up: the host is not connected.
-    const key = await agents.start({ ...startRequest, hostId: host.id });
-    const id = key.runtimeId;
-    fakeRuntimeControls.setSessions(host.id, [
-      {
-        id,
-        name: "work",
-        witness: 1_700_000_500,
-        windows: [{ index: 0, name: "shell", panes: 1 }],
-      },
-    ]);
-    // Populate the inventory so the row names the session "work".
-    await app.inventory?.scan(host.id);
-    agents.attach(key);
-    // The link drops: the attached row is stale, the last known.
-    agents.loseLink(host.id);
-    await show(app);
-    const row = region().getByRole("listitem").element();
-    expect(row.textContent).toContain("last known");
-    const before = app.workspace.getSnapshot().tabs.length;
-    // The toast is app-wide; listen for it.
+  it("keeps the row of an agent whose connection was lost and shows its pane", async () => {
+    const { app, agents, links, tabId, pane } = await hostRow();
+    app.workspace.terminal(pane)!.type("drop\r");
+    links.emit(reconnectingLink(1, null));
+    await waitFor(() => expect(agents.rows()[0]).toMatchObject({ stale: true, attached: false }));
+    leave(app);
+    const row = region().getByRole("listitem");
+    await expect.element(row.getByText("last known").first()).toBeVisible();
     const toasts: string[] = [];
     const off = app.onToast((m) => toasts.push(m));
     await rowButton(/^work/).click();
+    await waitFor(() => expect(app.workspace.activeTab?.id).toBe(tabId));
     await settle();
     off();
-    // Nothing attached, the row stays.
+    expect(app.workspace.activeTab?.focused).toBe(pane);
+    expect(toasts).toEqual([]);
+    expect(agents.starts).toHaveLength(1);
+    await expect.element(row).toBeVisible();
+  });
+
+  it("drops the row of an agent whose terminal ended", async () => {
+    const { app, agents, pane } = await hostRow();
+    await expect.element(rowButton(/^work/)).toBeVisible();
+    app.workspace.terminal(pane)!.type("exit\r");
+    await waitFor(() => expect(agents.rows()).toEqual([]));
+    await expect.element(region().getByRole("listitem")).not.toBeInTheDocument();
+  });
+
+  it("says an agent's terminal is closed, and opens and starts nothing", async () => {
+    const { app, agents } = await setup();
+    // Another window holds its terminal.
+    agents.openPlain(startRequest);
+    await show(app);
+    const before = app.workspace.getSnapshot().tabs.length;
+    const toasts: string[] = [];
+    const off = app.onToast((m) => toasts.push(m));
+    await rowButton(/^pty/).click();
+    await settle();
+    off();
+    expect(toasts).toEqual(["This agent's terminal is closed."]);
     expect(app.workspace.getSnapshot().tabs.length).toBe(before);
-    expect(toasts).toContain(
-      "Cannot attach work: dev is not connected. Last known status: Unknown",
-    );
+    expect(agents.starts).toHaveLength(1);
+    await expect.element(rowButton(/^pty/)).toBeVisible();
   });
 });
 
 describe("opening a plain agent's row", () => {
-  beforeEach(() => fakeAgents.reset());
-
   it("focuses a running local plain agent's pane while another tab is active", async () => {
     const { app } = await setup({ agents: fakeAgents });
     expect(app.tabs.openPlainAgent(startRequest, "claude-code", "This computer").ok).toBe(true);
@@ -1230,61 +959,12 @@ describe("opening a plain agent's row", () => {
 });
 
 describe("the seen watcher", () => {
-  it("explains why a second phone row cannot open during another session's scan", async () => {
-    const links = new DrivenLinks();
-    const held = deferredInventory();
-    const { app, agents, host } = await setup({ links, inventory: held.client });
-    links.emit(connectedLink());
-    const first = await agents.start({ ...startRequest, hostId: host.id });
-    const second = await agents.start({ ...startRequest, hostId: host.id });
-    fakeRuntimeControls.setSessions(host.id, [
-      {
-        id: first.runtimeId,
-        name: "Build",
-        witness: 1_700_000_500,
-        windows: [{ index: 0, name: "shell", panes: 1 }],
-      },
-    ]);
-    try {
-      await page.viewport(390, 844);
-      await show(app);
-      await page
-        .getByRole("navigation", { name: "Workspace views" })
-        .getByRole("button", { name: /^Agents/ })
-        .click();
-      const list = page.getByRole("main", { name: "Agents" });
-      const firstButton = list.getByRole("button", { name: first.runtimeId + ".", exact: false });
-      await expect.element(firstButton).not.toHaveAttribute("aria-haspopup");
-      await firstButton.click();
-      await list.getByRole("button", { name: "Actions for " + second.runtimeId }).click();
-      const sheet = page.getByRole("dialog", { name: "Actions for " + second.runtimeId });
-      await expect.element(sheet.getByText("Wait for the current session to open")).toBeVisible();
-      await expect
-        .element(sheet.getByRole("button", { name: /^Open/ }))
-        .toHaveAttribute("aria-disabled", "true");
-      held.release();
-      await waitFor(() => expect(app.runtimeTabs.openTab(host.id, first)).toBeDefined());
-      expect(app.runtimeTabs.openTab(host.id, second)).toBeUndefined();
-      await expect
-        .element(
-          page
-            .getByRole("navigation", { name: "Workspace views" })
-            .getByRole("button", { name: "Terminal" }),
-        )
-        .toHaveAttribute("aria-current", "page");
-      expect(held.scans).toHaveLength(1);
-    } finally {
-      held.release();
-      await page.viewport(1200, 760);
-    }
-  });
-
   it("opens a phone row in Terminal and only marks the result seen on the phone", async () => {
-    const { app, agents, host, key } = await hostRow();
+    const { app, agents, key, tabId } = await hostRow();
+    leave(app);
     const seen = vi.spyOn(agents, "seen");
     try {
       await page.viewport(390, 844);
-      await show(app);
       const nav = page.getByRole("navigation", { name: "Workspace views" });
       await nav.getByRole("button", { name: /^Agents/ }).click();
       agents.report(key, { activity: "idle", result: "completed", unseen: true });
@@ -1296,56 +976,46 @@ describe("the seen watcher", () => {
       await expect
         .element(nav.getByRole("button", { name: "Terminal" }))
         .toHaveAttribute("aria-current", "page");
-      await waitFor(() => expect(app.runtimeTabs.openTab(host.id, key)).toBeDefined());
+      expect(app.workspace.activeTab?.id).toBe(tabId);
       await waitFor(() => expect(seen.mock.calls).toEqual([[key, "phone", expect.any(String)]]));
-      expect(agents.rows().find((entry) => entry.key.runtimeId === key.runtimeId)).toMatchObject({
+      expect(agents.rows()[0]).toMatchObject({
         unseen: true,
         phoneUnseen: false,
       });
     } finally {
+      seen.mockRestore();
       await page.viewport(1200, 760);
     }
   });
 
   it("records a result behind the phone Agents screen only on the desktop where it becomes visible", async () => {
-    const { app, agents, host, key } = await hostRow();
+    const { app, agents, key } = await hostRow();
     const sent = vi.spyOn(agents, "seen");
-    await show(app);
-    await rowButton(/^work/).click();
-    await waitFor(() => expect(app.runtimeTabs.openTab(host.id, key)).toBeDefined());
     try {
       await page.viewport(390, 844);
       const nav = page.getByRole("navigation", { name: "Workspace views" });
       await nav.getByRole("button", { name: "Agents", exact: true }).click();
       agents.report(key, { activity: "idle", result: "completed", unseen: true });
-      const serial = app
-        .agentSessions!.backendRows()
-        .find((row) => row.key.runtimeId === key.runtimeId)!.resultSerial;
+      const serial = app.agentSessions!.backendRows()[0]!.resultSerial;
       expect(sent.mock.calls).toEqual([]);
       await page.viewport(1200, 760);
       await waitFor(() => expect(sent.mock.calls).toEqual([[key, "desktop", serial]]));
-      expect(
-        app.agentSessions!.backendRows().find((row) => row.key.runtimeId === key.runtimeId)
-          ?.phoneUnseen,
-      ).toBe(true);
+      expect(app.agentSessions!.backendRows()[0]?.phoneUnseen).toBe(true);
     } finally {
+      sent.mockRestore();
       await page.viewport(1200, 760);
     }
   });
 
   it("keeps a result unread behind a maximized shell until the agent's row shows its pane", async () => {
-    const { app, agents, key, agentWindow } = await agentWithShells(2);
-    await show(app);
-    await rowButton(/^work/).click();
-    await allRunning(app, 2);
-    const agentPane = paneOfWindow(app, agentWindow)!;
-    app.workspace.focusPane(siblingOf(app, agentPane)!);
+    const { app, agents, key, pane } = await hostRow();
+    shellBeside(app);
     app.tabs.toggleMaximize();
     agents.report(key, { activity: "idle", result: "completed", unseen: true });
     expect(agents.seenCalls).toEqual([]);
 
     await rowButton(/^work/).click();
-    await waitFor(() => expect(app.workspace.activeTab?.focused).toBe(agentPane));
+    await waitFor(() => expect(app.workspace.activeTab?.focused).toBe(pane));
     expect(agents.seenCalls).toEqual([key]);
   });
 
@@ -1355,8 +1025,8 @@ describe("the seen watcher", () => {
       projects.setFolder({ host: hostId, path: "/srv/ops" });
       // oxlint-disable-next-line no-await-in-loop -- each save updates the project snapshot
       const { added } = await app.projects.add({ host: hostId, path: "/srv/ops", name: "Ops" });
-      const key = { hostId, instance: "local", runtimeId: "same-title" };
-      agents.restore(key, "codex", null);
+      const key = { hostId, instance: "plain:9", runtimeId: "pty" };
+      agents.restore(key, "codex");
       agents.report(key, { projectId: added.id, activity: "working" });
     }
     await show(app);
@@ -1364,161 +1034,34 @@ describe("the seen watcher", () => {
     await expect.element(region().getByText("Ops on " + host.label)).toBeVisible();
   });
 
-  it.each([0, 1])(
-    "matches the moved agent in control window %i for the tab, activity and Send notes",
-    async (agentWindow) => {
-      const links = new DrivenLinks();
-      const { app, agents, host, projects } = await setup({ links });
-      projects.setFolder({ host: host.id, path: "/srv/ops" });
-      const { added } = await app.projects.add({ host: host.id, path: "/srv/ops", name: "Ops" });
-      links.emit(connectedLink());
-      const session = { instance: fakeRuntimeControls.instance(host.id), runtimeId: "$5" };
-      const moved = { hostId: host.id, ...session, runtimeId: "$7" };
-      const fallback = { hostId: host.id, ...session };
-      fakeRuntimeControls.setSessions(host.id, [
-        {
-          id: session.runtimeId,
-          name: "work",
-          witness: 30,
-          windows: [0, 1].map((index) =>
-            index === agentWindow
-              ? { index, name: "agent", panes: 1, pane: AGENT_PANE }
-              : { index, name: "shell", panes: 1, pane: AGENT_PANE + 1 },
-          ),
-        },
-      ]);
-      agents.restore(fallback, "codex", null);
-      agents.report(fallback, { projectId: added.id, activity: "idle" });
-      agents.restore(moved, "codex", AGENT_PANE);
-      agents.report(moved, { projectId: added.id, activity: "working" });
-      await show(app);
-      app.tabs.attachRuntimeSession(host.id, session, 30, {
-        host: host.id,
-        project: added.id,
-        kind: "agent",
-      });
-      await allRunning(app, 2);
-      const tab = app.workspace.activeTab!;
-      const pane = paneIds(tab.root).find(
-        (id) => app.workspace.terminal(id)?.tmuxPane === AGENT_PANE,
-      )!;
-      expect(pane).toBeDefined();
-      app.workspace.focusPane(pane);
-      const terminal = app.workspace.terminal(pane)!;
-      expect(terminal.spec).toMatchObject({ kind: "runtime", key: session });
-      await waitFor(() => expect(tabMark(tab.id)?.getAttribute("aria-label")).toBe("Working"));
-      const targets = () => app.diffNotes.targets(added.id);
-      expect(targets().find((target) => target.paneId === pane)?.statusLabel).toBe("Working");
-      // The unbound session row can identify the primary pane, but cannot vouch for a secondary shell.
-      const expectedPanes = agentWindow === 0 ? [pane] : paneIds(tab.root);
-      expect(targets().map((target) => target.paneId)).toEqual(expectedPanes);
-
-      agents.report(moved, { activity: "idle", result: "completed", unseen: true }, "completed");
-      await waitFor(() => expect(agents.seenCalls).toEqual([moved]));
-      app.workspace.newTab(HOME_TERMINAL);
-      agents.report(moved, { activity: "needsInput", inputKind: "question" }, "needsInput");
-      await expect.poll(terminal.getActivity).toBe("waiting");
-
-      agents.report(moved, { projectId: null });
-      expect(targets().map((target) => target.paneId)).not.toContain(pane);
-      expect(await app.diffNotes.send(added.id, pane, "Review this line", [])).toEqual({
-        ok: false,
-        reason: "Target session is not an agent in this project",
-      });
-    },
-  );
-
-  it("marks a moved agent pane seen only when its row reveals it in the other session", async () => {
-    const { app, agents, host, key, agentWindow } = await agentWithShells(2);
-    const destination = { instance: key.instance, runtimeId: "$6" };
-    fakeRuntimeControls.add(host.id, {
-      id: destination.runtimeId,
-      name: "other",
-      witness: 42,
-      windows: Array.from({ length: 5 }, (_, index) => ({
-        index,
-        name: "shell",
-        panes: 1,
-        pane: 100 + index,
-      })),
-    });
-    await show(app);
-    await rowButton(/^work/).click();
-    await allRunning(app, 2);
-    const sourceTab = app.workspace.activeTab!;
-    const sourceControl = app.runtimeTabs.runtimeInfo(sourceTab.focused)!.control!;
-    app.tabs.attachRuntimeSession(host.id, destination, 42);
-    await waitFor(() => expect(app.runtimeTabs.openTab(host.id, destination)).toBeDefined());
-    await allRunning(app, 1);
-    const destinationTab = app.workspace.activeTab!;
-    const destinationControl = app.runtimeTabs.runtimeInfo(destinationTab.focused)!.control!;
-
-    app.workspace.newTab(HOME_TERMINAL);
-    const otherTab = app.workspace.activeTab!.id;
-    agents.report(key, { activity: "idle", result: "completed", unseen: true });
-    fakeRuntimeControls.remoteClose(sourceControl, agentWindow);
-    fakeRuntimeControls.replacePane(destinationControl, 4, AGENT_PANE, true);
-    app.tabs.showTab(sourceTab.id);
-    await allRunning(app, 1);
-    expect(agents.seenCalls).toEqual([]);
-    expect(tabMark(sourceTab.id)).toBeNull();
-    app.tabs.showTab(destinationTab.id);
-    expect(paneOfWindow(app, 4)).toBeUndefined();
-    expect(app.agentSessions!.backendRows()[0]?.unseen).toBe(true);
-    app.tabs.showTab(otherTab);
-
-    await rowButton(/^work/).click();
-    await waitFor(() => {
-      const pane = paneOfWindow(app, 4);
-      expect(pane).toBeDefined();
-      expect(app.workspace.activeTab?.id).toBe(destinationTab.id);
-      expect(app.workspace.activeTab?.focused).toBe(pane);
-      expect(
-        document.querySelector(`[data-pane-id="${pane}"]`)?.contains(document.activeElement),
-      ).toBe(true);
-      expect(agents.seenCalls).toEqual([key]);
-      expect(app.agentSessions!.backendRows()[0]?.unseen).toBe(false);
-    });
-    await waitFor(() =>
-      expect(tabMark(destinationTab.id)?.getAttribute("aria-label")).toBe("Completed"),
-    );
-    agents.report(key, { activity: "working", result: null });
-    await page
-      .getByRole("tablist")
-      .getByRole("button", { name: `More actions for ${app.tabNames.nameOf(destinationTab.id)}` })
-      .click();
-    await page.getByRole("menuitem", { name: "Agent", exact: true }).click();
-    await page.getByRole("menuitem", { name: "Cancel Agent Task" }).click();
+  it("cancels an agent from its tab menu, and not once its connection was lost", async () => {
+    const { app, agents, key, tabId, pane } = await hostRow();
+    agents.report(key, { activity: "working" });
+    const openCancel = async () => {
+      await page
+        .getByRole("tablist")
+        .getByRole("button", { name: `More actions for ${app.tabNames.nameOf(tabId)}` })
+        .click();
+      await page.getByRole("menuitem", { name: "Agent", exact: true }).click();
+      return page.getByRole("menuitem", { name: "Cancel Agent Task" });
+    };
+    await (await openCancel()).click();
     expect(agents.cancels).toEqual([key]);
     agents.report(key, { activity: "needsInput", inputKind: "permission" });
-    fakeRuntimeControls.loseLink(host.id);
-    agents.loseLink(host.id);
-    await waitFor(() => {
-      expect(app.workspace.terminal(app.workspace.activeTab!.focused)?.getStatus().kind).toBe(
-        "cached",
-      );
-      expect(tabMark(destinationTab.id)?.getAttribute("aria-label")).toBe(
+    app.workspace.terminal(pane)!.type("drop\r");
+    await waitFor(() =>
+      expect(tabMark(tabId)?.getAttribute("aria-label")).toBe(
         "Needs input: permission (last known)",
-      );
-      expect(tabMark(sourceTab.id)).toBeNull();
-    });
-    await page
-      .getByRole("tablist")
-      .getByRole("button", { name: `More actions for ${app.tabNames.nameOf(destinationTab.id)}` })
-      .click();
-    await page.getByRole("menuitem", { name: "Agent", exact: true }).click();
-    const cancel = page.getByRole("menuitem", { name: "Cancel Agent Task" });
+      ),
+    );
+    const cancel = await openCancel();
     await expect.element(cancel).toHaveAttribute("aria-disabled", "true");
     expect(cancel.element().textContent).toContain("no longer attached");
     expect(agents.cancels).toEqual([key]);
   });
 
   it("keeps a result unseen in a hidden phone split until that pane receives focus", async () => {
-    const { app, agents, host, key } = await hostRow();
-    await show(app);
-    await rowButton(/^work/).click();
-    await waitFor(() => expect(app.runtimeTabs.openTab(host.id, key)).toBeDefined());
-    const pane = app.workspace.activeTab!.focused;
+    const { app, agents, key, pane } = await hostRow();
     app.windowLayout.setFrameMode("narrow", "phone");
     app.workspace.split("row", { kind: "local", project: "home" });
     agents.report(key, { activity: "idle", result: "completed", unseen: true });
@@ -1529,10 +1072,7 @@ describe("the seen watcher", () => {
   });
 
   it("keeps the result unread behind Start until its terminal is shown", async () => {
-    const { app, agents, host, key } = await hostRow();
-    await show(app);
-    await rowButton(/^work/).click();
-    await waitFor(() => expect(app.runtimeTabs.openTab(host.id, key)).toBeDefined());
+    const { app, agents, key } = await hostRow();
     app.savedWorkspaces.openStart();
     agents.report(key, { activity: "idle", result: "failed", unseen: true });
     expect(agents.seenCalls).toHaveLength(0);
@@ -1540,30 +1080,7 @@ describe("the seen watcher", () => {
     await waitFor(() => expect(agents.seenCalls).toEqual([key]));
   });
   it("marks a result seen once its tab is the visible active tab", async () => {
-    const links = new DrivenLinks();
-    const { app, agents, host } = await setup({ links });
-    links.emit(connectedLink());
-    const key = await agents.start({ ...startRequest, hostId: host.id });
-    fakeRuntimeControls.setSessions(host.id, [
-      {
-        id: key.runtimeId,
-        name: "work",
-        witness: 1_700_000_600,
-        windows: [{ index: 0, name: "shell", panes: 1 }],
-      },
-    ]);
-    await show(app);
-    // Open the row; the attach brings up a live client.
-    const attach = vi.spyOn(app.tabs, "attachRuntimeSession");
-    await rowButton(/^work/).click();
-    await waitFor(() => expect(attach).toHaveBeenCalledTimes(1));
-    // Wait until the session's tab holds a live attached client.
-    const instance = fakeRuntimeControls.instance(host.id);
-    await waitFor(() =>
-      expect(
-        app.runtimeTabs.openTab(host.id, { instance, runtimeId: key.runtimeId }),
-      ).toBeDefined(),
-    );
+    const { agents, key } = await hostRow();
     // The result arrives while the tab is being looked at.
     agents.report(key, { activity: "idle", result: "completed", unseen: true });
     await waitFor(() => expect(agents.seenCalls).toHaveLength(1));
@@ -1574,28 +1091,7 @@ describe("the seen watcher", () => {
   });
 
   it("marks a second result that arrives during a pending seen, with exactly two calls", async () => {
-    const links = new DrivenLinks();
-    const { app, agents, host } = await setup({ links });
-    links.emit(connectedLink());
-    const key = await agents.start({ ...startRequest, hostId: host.id });
-    fakeRuntimeControls.setSessions(host.id, [
-      {
-        id: key.runtimeId,
-        name: "work",
-        witness: 1_700_000_600,
-        windows: [{ index: 0, name: "shell", panes: 1 }],
-      },
-    ]);
-    await show(app);
-    const attach = vi.spyOn(app.tabs, "attachRuntimeSession");
-    await rowButton(/^work/).click();
-    await waitFor(() => expect(attach).toHaveBeenCalledTimes(1));
-    const instance = fakeRuntimeControls.instance(host.id);
-    await waitFor(() =>
-      expect(
-        app.runtimeTabs.openTab(host.id, { instance, runtimeId: key.runtimeId }),
-      ).toBeDefined(),
-    );
+    const { agents, key } = await hostRow();
     // Hold the seen call open so a second result can land while it is pending.
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
@@ -1621,54 +1117,29 @@ describe("the seen watcher", () => {
     // It does not loop once nothing more changed.
     await settle();
     expect(seen).toHaveBeenCalledTimes(2);
+    seen.mockRestore();
   });
 
   it("does not mark a result seen while its tab is not active", async () => {
-    const links = new DrivenLinks();
-    const { app, agents, host } = await setup({ links });
-    links.emit(connectedLink());
-    const key = await agents.start({ ...startRequest, hostId: host.id });
-    fakeRuntimeControls.setSessions(host.id, [
-      {
-        id: key.runtimeId,
-        name: "work",
-        witness: 1_700_000_700,
-        windows: [{ index: 0, name: "shell", panes: 1 }],
-      },
-    ]);
-    await show(app);
-    // The result arrives with no tab open for it.
+    const { app, agents, key } = await hostRow();
+    leave(app);
     agents.report(key, { activity: "idle", result: "completed", unseen: true });
     await settle();
     expect(agents.seenCalls).toHaveLength(0);
   });
 
-  it("marks a completed and a failed result seen after each attach, once each", async () => {
-    const links = new DrivenLinks();
-    const { app, agents, host } = await setup({ links });
-    links.emit(connectedLink());
-    const keyA = await agents.start({ ...startRequest, hostId: host.id });
-    const keyB = await agents.start({ ...startRequest, hostId: host.id });
-    fakeRuntimeControls.setSessions(host.id, [
-      {
-        id: keyA.runtimeId,
-        name: "alpha",
-        witness: 1_700_000_800,
-        windows: [{ index: 0, name: "shell", panes: 1 }],
-      },
-      {
-        id: keyB.runtimeId,
-        name: "beta",
-        witness: 1_700_000_900,
-        windows: [{ index: 0, name: "shell", panes: 1 }],
-      },
-    ]);
+  it("marks a completed and a failed result seen as each row shows its pane, once each", async () => {
+    const { app, agents, host, key: keyA } = await hostRow();
+    const { tabId } = openWork(app, host.id, "beta");
+    const { key: keyB } = await agentIn(app, tabId);
+    leave(app);
     // Both results are unseen before any click.
     agents.report(keyA, { activity: "idle", result: "completed", unseen: true });
     agents.report(keyB, { activity: "idle", result: "failed", unseen: true });
-    await show(app);
+    await settle();
+    expect(agents.seenCalls).toHaveLength(0);
     // Open the completed row: its result is seen once.
-    await rowButton(/^alpha/).click();
+    await rowButton(/^work/).click();
     await waitFor(() => expect(agents.seenCalls).toHaveLength(1));
     expect(agents.seenCalls[0]).toEqual(keyA);
     // Open the failed row: its result is seen once.
@@ -1679,32 +1150,23 @@ describe("the seen watcher", () => {
     expect(agents.seenCalls).toHaveLength(2);
   });
 
-  it("keeps a result unseen when the attach fails", async () => {
-    const { app, agents, key } = await hostRow();
+  it("keeps a result unseen when the pane's connection was lost", async () => {
+    const { app, agents, key, tabId, pane } = await hostRow();
+    leave(app);
     agents.report(key, { activity: "idle", result: "completed", unseen: true });
-    await show(app);
-    // The next attach's check fails, so no live client ever attaches.
-    fakeRuntimeControls.failNextCheck("the host did not answer");
+    app.workspace.terminal(pane)!.type("drop\r");
+    await waitFor(() => expect(agents.rows()[0]?.attached).toBe(false));
     await rowButton(/^work/).click();
-    // Wait until the attach was attempted.
-    await waitFor(() =>
-      expect(fakeRuntimeControls.commands().some((c) => c.startsWith("attach"))).toBe(true),
-    );
+    await waitFor(() => expect(app.workspace.activeTab?.id).toBe(tabId));
     await settle();
-    // With no live client the result stays unseen.
+    // With no live terminal the result stays unseen.
     expect(agents.seenCalls).toHaveLength(0);
   });
 
   it("keeps a result unread while its tab stays active, and clears it on return", async () => {
-    const { app, agents, host, key, id, instance } = await hostRow();
+    const { app, agents, key, tabId } = await hostRow();
     agents.report(key, { activity: "idle", result: "completed", unseen: true });
-    await show(app);
-    await rowButton(/^work/).click();
-    // The attach makes the result seen once.
     await waitFor(() => expect(agents.seenCalls).toHaveLength(1));
-    const sessionTab = () => app.runtimeTabs.openTab(host.id, { instance, runtimeId: id });
-    await waitFor(() => expect(sessionTab()).toBeDefined());
-    const sessionTabId = sessionTab()!.id;
     // Mark it unread on this device.
     app.agentSessions!.markUnread(key);
     await waitFor(() =>
@@ -1726,7 +1188,7 @@ describe("the seen watcher", () => {
     // Switching away and back clears the unread override.
     app.workspace.newTab(HOME_TERMINAL);
     await settle();
-    app.tabs.showTab(sessionTabId);
+    app.tabs.showTab(tabId);
     await waitFor(() =>
       expect(
         region()
@@ -1738,11 +1200,7 @@ describe("the seen watcher", () => {
   });
 
   it("does not mark a result seen while the document is hidden, then once on return", async () => {
-    const { app, agents, host, key, id, instance } = await hostRow();
-    await show(app);
-    await rowButton(/^work/).click();
-    const sessionTab = () => app.runtimeTabs.openTab(host.id, { instance, runtimeId: id });
-    await waitFor(() => expect(sessionTab()).toBeDefined());
+    const { agents, key } = await hostRow();
     // The document is hidden while the result arrives.
     let hidden = true;
     Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
@@ -1761,11 +1219,7 @@ describe("the seen watcher", () => {
   });
 
   it("does not repeat a rejected seen for further events of the same result", async () => {
-    const { app, agents, host, key, id, instance } = await hostRow();
-    await show(app);
-    await rowButton(/^work/).click();
-    const sessionTab = () => app.runtimeTabs.openTab(host.id, { instance, runtimeId: id });
-    await waitFor(() => expect(sessionTab()).toBeDefined());
+    const { agents, key } = await hostRow();
     // The backend rejects the seen call.
     const seen = vi.spyOn(agents, "seen").mockRejectedValue(new Error("nope"));
     agents.report(key, { activity: "idle", result: "completed", unseen: true });
@@ -1774,45 +1228,7 @@ describe("the seen watcher", () => {
     agents.report(key, { activity: "idle", result: "completed" });
     await settle();
     expect(seen).toHaveBeenCalledTimes(1);
-  });
-});
-
-/** The row of the session `$7` in a store, if it lists one. */
-function sevenOf(store: AgentsStore) {
-  return store.getSnapshot().rows.find((r) => r.key.runtimeId === "$7");
-}
-
-describe("one remote result on two devices", () => {
-  it("stays unseen on one device when the other marks it seen", async () => {
-    // Each device has its own agent list client and store: two instances,
-    // nothing shared between them but the remote session they both found.
-    const desktop = new FakeAgents();
-    const phone = new FakeAgents();
-    const desktopStore = new AgentsStore(desktop);
-    const phoneStore = new AgentsStore(phone);
-    desktopStore.start();
-    phoneStore.start();
-    await settle();
-    const key = { hostId: "web", instance: "tmux:4242:1700000000", runtimeId: "$7" };
-    // The same session key and the same completion evidence reach both.
-    for (const device of [desktop, phone]) {
-      device.trackHooks("web");
-      device.restore(key, "claude-code", 3);
-      device.report(key, { activity: "working", source: "hook" });
-      device.report(key, { activity: "idle", result: "completed", source: "hook", unseen: true });
-    }
-    await settle();
-    expect(sevenOf(desktopStore)?.unseen).toBe(true);
-    expect(sevenOf(phoneStore)?.unseen).toBe(true);
-    // The phone shows the result and marks it seen.
-    phoneStore.markRead(key, () => {});
-    await settle();
-    expect(phone.seenCalls).toEqual([key]);
-    expect(sevenOf(phoneStore)?.unseen).toBe(false);
-    // The desktop was told nothing and still shows it unseen.
-    expect(desktop.seenCalls).toEqual([]);
-    expect(sevenOf(desktopStore)?.unseen).toBe(true);
-    expect(desktopStore.getSnapshot().rows.filter((r) => r.unseen)).toHaveLength(1);
+    seen.mockRestore();
   });
 });
 
@@ -1836,7 +1252,7 @@ describe("the row menu", () => {
       );
       const agents = Object.assign(new FakeAgents(), { muteNotices: change });
       const { app } = await setup({ agents });
-      const key = await agents.start(startRequest);
+      const key = agents.openPlain(startRequest);
       const original = { width: window.innerWidth, height: window.innerHeight };
       try {
         await page.viewport(device === "phone" ? 390 : 1200, 844);
@@ -1874,8 +1290,7 @@ describe("the row menu", () => {
 
   it("marks a finished result unread then read, and drops unread on a status change", async () => {
     const { app, agents } = await setup();
-    agents.trackHooks(null);
-    const key = await agents.start(startRequest);
+    const key = agents.openPlain(startRequest);
     agents.report(key, { activity: "idle", result: "completed", unseen: false });
     // The seen watcher must not fire: the row is on This computer, with no tab.
     await show(app);
@@ -1908,9 +1323,8 @@ describe("the row menu", () => {
   });
 
   it("enables Cancel task while working and calls the client once", async () => {
-    const { app, agents, key } = await hostRow();
+    const { agents, key } = await hostRow();
     agents.report(key, { activity: "working" });
-    await show(app);
     const more = region().getByRole("button", { name: /^Actions for/ });
     await more.click();
     const cancel = page.getByRole("menuitem", { name: "Cancel task" });
@@ -1927,9 +1341,8 @@ describe("the row menu", () => {
   });
 
   it("disables Cancel task with a reason when idle and when not connected", async () => {
-    const { links, app, agents, key } = await hostRow();
+    const { app, links, agents, key, pane } = await hostRow();
     agents.report(key, { activity: "idle", result: "completed", unseen: false });
-    await show(app);
     const more = region().getByRole("button", { name: /^Actions for/ });
     await more.click();
     let cancel = page.getByRole("menuitem", { name: "Cancel task" });
@@ -1937,19 +1350,20 @@ describe("the row menu", () => {
     expect(cancel.element().textContent).toContain("Nothing to cancel");
     await userEvent.keyboard("{Escape}");
     await settle();
-    // The link drops while the row works: the reason names the host.
-    links.emit(reconnectingLink(1, null));
+    // The connection drops while the row works.
     agents.report(key, { activity: "working" });
+    app.workspace.terminal(pane)!.type("drop\r");
+    links.emit(reconnectingLink(1, null));
     await settle();
     await more.click();
     cancel = page.getByRole("menuitem", { name: "Cancel task" });
     await expect.element(cancel).toHaveAttribute("aria-disabled", "true");
-    expect(cancel.element().textContent).toContain("is not connected");
+    expect(cancel.element().textContent).toContain("terminal is no longer attached");
   });
 
-  it("disables Session info before the session is open", async () => {
-    const { app, agents, key } = await hostRow();
-    agents.report(key, { activity: "working" });
+  it("disables Session info while no pane here holds the agent", async () => {
+    const { app, agents } = await setup();
+    agents.report(agents.openPlain(startRequest), { activity: "working" });
     await show(app);
     const more = region().getByRole("button", { name: /^Actions for/ });
     await more.click();
@@ -1959,7 +1373,7 @@ describe("the row menu", () => {
   });
 
   it("opens Session info for the chosen agent and shows its bounded screen evidence", async () => {
-    const { app, agents, host, key, id, instance } = await hostRow();
+    const { app, agents, key, tabId } = await hostRow();
     const body = "📝".repeat(508) + "秋";
     agents.report(key, {
       activity: "working",
@@ -1976,23 +1390,12 @@ describe("the row menu", () => {
         disagreement: null,
       },
     });
-    await show(app);
-    const attach = vi.spyOn(app.tabs, "attachRuntimeSession");
-    await rowButton(/^work/).click();
-    await waitFor(() => expect(attach).toHaveBeenCalledTimes(1));
-    // Wait until the open tab holds a client, so Session info is available.
-    await waitFor(() => {
-      const tab = app.runtimeTabs.openTab(host.id, { instance, runtimeId: id });
-      return expect(tab).toBeDefined();
-    });
     const more = region().getByRole("button", { name: /^Actions for/ });
     await more.click();
     const info = page.getByRole("menuitem", { name: "Session info" });
     await expect.element(info).not.toHaveAttribute("aria-disabled", "true");
     await info.click();
-    await expect
-      .poll(() => app.getState().sessionInfo)
-      .toBe(app.runtimeTabs.openTab(host.id, { instance, runtimeId: id })?.id);
+    await expect.poll(() => app.getState().sessionInfo).toBe(tabId);
     const evidence = page.getByRole("region", { name: "Agent status" }).getByLabelText("Evidence");
     await expect.element(evidence).toBeVisible();
     expect(evidence.element().textContent).toBe("Été" + body);
@@ -2000,9 +1403,8 @@ describe("the row menu", () => {
 
   it("shows each row's menu button on hover or focus, as the reference does", async () => {
     const { app, agents } = await setup();
-    agents.trackHooks(null);
-    const a = await agents.start(startRequest);
-    const b = await agents.start(startRequest);
+    const a = agents.openPlain(startRequest);
+    const b = agents.openPlain(startRequest);
     agents.report(a, { activity: "working" });
     agents.report(b, { activity: "idle", result: "completed", unseen: false });
     await show(app);
@@ -2024,10 +1426,9 @@ describe("the row menu", () => {
 
   it("opens the menu from the visible button by keyboard", async () => {
     const { app, agents } = await setup();
-    agents.trackHooks(null);
-    await agents.start(startRequest);
+    agents.openPlain(startRequest);
     await show(app);
-    const row = rowButton(/^\$1/);
+    const row = rowButton(/^pty/);
     row.element().focus();
     await userEvent.keyboard("{Tab}");
     const more = region().getByRole("button", { name: /^Actions for/ });

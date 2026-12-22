@@ -22,25 +22,10 @@ const plain = (hostId: string, label = "db"): SessionSpec => ({
     route: { kind: "direct" },
   },
 });
-const tmux = (hostId: string, id = "$0", label = "work"): SessionSpec => ({
-  kind: "runtime",
-  hostId,
-  label,
-  key: { instance: "tmux:1:1", runtimeId: id },
-  witness: 1,
-});
-const herdr = (hostId: string): SessionSpec => ({
-  kind: "runtime",
-  hostId,
-  label: "agents",
-  key: { instance: "herdr:core", runtimeId: "t1" },
-  witness: 1,
-});
 
 const pane = (spec: SessionSpec | undefined, over: Partial<ImpactPane> = {}): ImpactPane => ({
   spec,
   live: true,
-  detached: false,
   ...over,
 });
 const tab = (name: string, ...panes: ImpactPane[]): ImpactTab => ({
@@ -114,8 +99,6 @@ describe("computeHostImpact", () => {
       sessions: [],
       tunnels: [],
       transfers: [],
-      kept: [],
-      ending: 0,
       open: false,
     });
   });
@@ -124,52 +107,20 @@ describe("computeHostImpact", () => {
     const result = impact({
       tabs: [
         tab("deploy", pane(plain("db", "db"))),
-        tab("logs", pane(tmux("db", "$1", "ops")), pane(tmux("db", "$1", "ops"))),
-        tab("more", pane(tmux("db", "$2", "ops"))),
+        tab("logs", pane(plain("db", "ops")), pane({ kind: "telnet", hostId: "db", label: "sw" })),
       ],
     });
-    expect(result.tabs).toEqual(["deploy", "logs", "more"]);
-    // Two windows of one session are one session; another session is another.
-    expect(result.sessions).toEqual(["db", "$1", "$2"]);
+    expect(result.tabs).toEqual(["deploy", "logs"]);
+    expect(result.sessions).toEqual(["db", "ops", "sw"]);
     expect(result.open).toBe(true);
   });
 
-  it("names each attached Herdr session even when the host label is shared", () => {
-    const spec = herdr("db");
-    if (spec.kind !== "runtime") throw new Error("expected a runtime");
-    const result = impact({
-      tabs: [
-        tab(
-          "shared",
-          ...["build", "deploy"].map((session) =>
-            pane({ ...spec, session, key: { ...spec.key, runtimeId: session + "-id" } }),
-          ),
-        ),
-      ],
-    });
-    expect(result.sessions).toEqual(["build", "deploy"]);
-  });
-
-  it("keeps a detach's runtimes apart from the sessions that end with their tab", () => {
-    const result = impact({
-      tabs: [
-        tab("a", pane(tmux("db"))),
-        tab("b", pane(herdr("db"))),
-        tab("c", pane(tmux("db", "$2"))),
-        tab("d", pane(plain("db")), pane({ kind: "telnet", hostId: "db", label: "db" })),
-      ],
-    });
-    expect(result.kept).toEqual(["tmux", "Herdr"]);
-    expect(result.ending).toBe(2);
-  });
-
-  it("does not count a pane that is not live, is detached, or belongs to another host", () => {
+  it("does not count a pane that is not live or belongs to another host", () => {
     const result = impact({
       tabs: [
         tab(
           "mixed",
           pane(plain("db"), { live: false }),
-          pane(tmux("db"), { detached: true }),
           pane(plain("web")),
           pane({ kind: "local", project: "home" }),
           pane(undefined),
@@ -177,8 +128,6 @@ describe("computeHostImpact", () => {
       ],
     });
     expect(result.sessions).toEqual([]);
-    expect(result.kept).toEqual([]);
-    expect(result.ending).toBe(0);
     // The tab still closes, so the host still has something open.
     expect(result.tabs).toEqual(["mixed"]);
     expect(result.open).toBe(true);

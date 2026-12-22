@@ -90,11 +90,6 @@ const IMPORT_GROUPS = {
   secureCrt: "SecureCRT",
 } as const;
 
-/** A fake saved host's address, or `undefined`. */
-export function fakeHostAddress(id: string): string | undefined {
-  return addresses.get(id);
-}
-
 const ORDER_KEY = "e2e.tauminus.hostOrder";
 
 /**

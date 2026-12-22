@@ -9,11 +9,8 @@ function status(connection: ConnectionView): LinkView {
   return {
     kind: "status",
     connection,
-    runtime: { kind: "unchecked" },
     freshness: { kind: "live", atMs: 1 },
-    runtimes: [],
-    survivesLogout: "unknown",
-    survivesReboot: "unknown",
+    unconfirmed: null,
   };
 }
 

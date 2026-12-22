@@ -8,12 +8,11 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::{
-    DeviceClass, InstallRunRecord, InventoryCacheRecord, MAX_INSTALL_RUNS, MAX_INVENTORY_HOSTS,
-    MAX_MAPPINGS, MAX_RECENT_KINDS, MAX_RECENTS_PER_KIND, MAX_SEEN_MARKS, MAX_SESSIONS,
-    MAX_SETTINGS, MAX_TABS, MAX_WORKSPACES, ProjectSelectionRecord, QuarantineNotice, RecentRecord,
-    SessionRecord, StateError, StateStore, TabRecord, WorkspaceRecord, WorkspaceSet, check_import,
-    check_inventory, check_key, check_layout, check_lookup, check_pane_tree, check_seen, check_set,
-    check_setting,
+    DeviceClass, InventoryCacheRecord, MAX_INVENTORY_HOSTS, MAX_RECENT_KINDS, MAX_RECENTS_PER_KIND,
+    MAX_SEEN_MARKS, MAX_SESSIONS, MAX_SETTINGS, MAX_TABS, MAX_WORKSPACES, ProjectSelectionRecord,
+    QuarantineNotice, RecentRecord, SessionRecord, StateError, StateStore, TabRecord,
+    WorkspaceRecord, WorkspaceSet, check_import, check_inventory, check_key, check_layout,
+    check_lookup, check_pane_tree, check_seen, check_set, check_setting,
 };
 use super::{DiffNoteRecord, MAX_DIFF_NOTES_PER_PROJECT, check_diff_note};
 use crate::ports::BoxFuture;
@@ -35,14 +34,9 @@ struct Inner {
     settings: BTreeMap<String, String>,
     sessions: BTreeMap<String, SessionRecord>,
     seen: BTreeMap<String, u64>,
-    mappings: BTreeMap<String, String>,
     inventory: BTreeMap<String, InventoryCacheRecord>,
     recents: BTreeMap<String, Vec<RecentRecord>>,
     diff_notes: BTreeMap<String, BTreeMap<String, DiffNoteRecord>>,
-    install_runs: BTreeMap<String, InstallRunRecord>,
-    /// The order each run was first written in, which is the order open runs are read back.
-    install_seq: BTreeMap<String, u64>,
-    install_next: u64,
     notice: Option<QuarantineNotice>,
     /// Test hooks: calls to these fail with `Unavailable` while set.
     fail_setting_deletes: bool,
@@ -661,43 +655,6 @@ impl StateStore for MemoryStateStore {
         })
     }
 
-    fn put_mapping(
-        &self,
-        session_id: String,
-        project_id: String,
-    ) -> BoxFuture<'_, Result<(), StateError>> {
-        self.run(|s| {
-            check_key("session id", &session_id)?;
-            check_key("project id", &project_id)?;
-            full(&s.mappings, &session_id, MAX_MAPPINGS, "mappings")?;
-            s.mappings.insert(session_id, project_id);
-            Ok(())
-        })
-    }
-
-    fn mapping(&self, session_id: String) -> BoxFuture<'_, Result<Option<String>, StateError>> {
-        self.run(|s| {
-            check_lookup("key", &session_id)?;
-            Ok(s.mappings.get(&session_id).cloned())
-        })
-    }
-
-    fn mappings(&self) -> BoxFuture<'_, Result<Vec<(String, String)>, StateError>> {
-        self.run(|s| {
-            Ok(s.mappings
-                .iter()
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect())
-        })
-    }
-
-    fn delete_mapping(&self, session_id: String) -> BoxFuture<'_, Result<bool, StateError>> {
-        self.run(|s| {
-            check_lookup("key", &session_id)?;
-            Ok(s.mappings.remove(&session_id).is_some())
-        })
-    }
-
     fn put_inventory(
         &self,
         host_id: String,
@@ -733,82 +690,11 @@ impl StateStore for MemoryStateStore {
         })
     }
 
-    fn put_install_run(&self, run: InstallRunRecord) -> BoxFuture<'_, Result<(), StateError>> {
-        self.run(|s| {
-            run.check()?;
-            keep_install_run(s, run);
-            // Over the cap, the oldest ended rows go first; an open row is never dropped.
-            while s.install_runs.len() > MAX_INSTALL_RUNS {
-                let oldest = s
-                    .install_runs
-                    .values()
-                    .filter(|r| r.phase == "ended")
-                    .min_by_key(|r| (r.started_ms, r.id.clone()))
-                    .map(|r| r.id.clone());
-                match oldest {
-                    Some(id) => {
-                        s.install_runs.remove(&id);
-                        s.install_seq.remove(&id);
-                    }
-                    None => break,
-                }
-            }
-            Ok(())
-        })
-    }
-
-    fn put_install_runs(
-        &self,
-        runs: Vec<InstallRunRecord>,
-    ) -> BoxFuture<'_, Result<(), StateError>> {
-        self.run(|s| {
-            // All or none: every row is checked before the first is stored.
-            for run in &runs {
-                run.check()?;
-            }
-            for run in runs {
-                keep_install_run(s, run);
-            }
-            while s.install_runs.len() > MAX_INSTALL_RUNS {
-                let oldest = s
-                    .install_runs
-                    .values()
-                    .filter(|r| r.phase == "ended")
-                    .min_by_key(|r| (r.started_ms, r.id.clone()))
-                    .map(|r| r.id.clone());
-                match oldest {
-                    Some(id) => {
-                        s.install_runs.remove(&id);
-                        s.install_seq.remove(&id);
-                    }
-                    None => break,
-                }
-            }
-            Ok(())
-        })
-    }
-
-    fn open_install_runs(&self) -> BoxFuture<'_, Result<Vec<InstallRunRecord>, StateError>> {
-        self.run(|s| {
-            let mut open: Vec<_> = s
-                .install_runs
-                .values()
-                .filter(|r| r.phase != "ended")
-                .cloned()
-                .collect();
-            open.sort_by_key(|r| s.install_seq.get(&r.id).copied());
-            Ok(open)
-        })
-    }
-
     fn delete_install_runs(&self, host_id: String) -> BoxFuture<'_, Result<usize, StateError>> {
-        self.run(|s| {
+        self.run(|_| {
             check_lookup("key", &host_id)?;
-            let before = s.install_runs.len();
-            s.install_runs.retain(|_, r| r.host_id != host_id);
-            let kept = &s.install_runs;
-            s.install_seq.retain(|id, _| kept.contains_key(id));
-            Ok(before - s.install_runs.len())
+            // Only a file from an older build holds runs.
+            Ok(0)
         })
     }
 
@@ -826,19 +712,6 @@ impl StateStore for MemoryStateStore {
             list.push(recent);
             list.sort_by(|a, b| b.used_ms.cmp(&a.used_ms).then_with(|| a.item.cmp(&b.item)));
             list.truncate(MAX_RECENTS_PER_KIND);
-            Ok(())
-        })
-    }
-
-    fn forget_recent(&self, kind: String, item: String) -> BoxFuture<'_, Result<(), StateError>> {
-        self.run(move |s| {
-            super::check_recent_lookup(&kind, &item)?;
-            if let Some(list) = s.recents.get_mut(&kind) {
-                list.retain(|row| row.item != item);
-                if list.is_empty() {
-                    s.recents.remove(&kind);
-                }
-            }
             Ok(())
         })
     }
@@ -966,15 +839,6 @@ impl StateStore for MemoryStateStore {
             Ok(())
         })
     }
-}
-
-/// Stores a run. A run keeps the place it was first written in.
-fn keep_install_run(s: &mut Inner, run: InstallRunRecord) {
-    if !s.install_seq.contains_key(&run.id) {
-        s.install_seq.insert(run.id.clone(), s.install_next);
-        s.install_next += 1;
-    }
-    s.install_runs.insert(run.id.clone(), run);
 }
 
 #[cfg(test)]

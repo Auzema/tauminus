@@ -478,7 +478,6 @@ describe("Rail", () => {
 
 /** A preflight client whose kept checks found `systems[host]` on a saved host. */
 function checkedSystems(systems: Record<string, string>): PreflightClient {
-  const off = { enabled: false, needsUpdate: false, reason: null };
   const view = (host: string | null): InventoryView => {
     const name = host === null ? undefined : systems[host];
     return {
@@ -505,8 +504,6 @@ function checkedSystems(systems: Record<string, string>): PreflightClient {
           ]
         : [],
       defaultShell: null,
-      tmuxControl: off,
-      herdrBackgroundSessions: off,
     };
   };
   return {

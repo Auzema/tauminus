@@ -12,7 +12,6 @@ import {
 import { flushSync } from "react-dom";
 import type { GitClient, GitRefreshTriggerSpec } from "@/ipc/git.ts";
 import type { ProjectView } from "@/ipc/projects.ts";
-import { isRelocatedAgentPane, paneAgent } from "@/features/agents/pane-agent.ts";
 import { PhoneInput } from "./PhoneInput.tsx";
 import { onGitRefresh } from "@/ipc/git-refresh.ts";
 import type { Workbench } from "@/app/workbench.ts";
@@ -160,8 +159,6 @@ function usePhoneTerminalPlace(shell: Workbench) {
   if (watching) lockReason = "Watching. Take control to send input.";
   else if (target && inputLocked) {
     if (inputLink?.kind !== "connected") lockReason = `Input locked: ${inputHost} is not connected`;
-    else if (terminal?.awaitingFreshScreen)
-      lockReason = `Input locked: waiting for a fresh screen from ${inputHost}`;
     else lockReason = `Input locked: the session on ${inputHost} is not ready`;
   }
   return {
@@ -399,12 +396,8 @@ export function PhoneTerminalBody({
     usePhoneTerminalPlace(shell);
   const spec = terminal?.spec;
   const hostId = sessionHost(spec)?.id ?? null;
-  const store = shell.agentSessions;
-  const agents = useSyncExternalStore(store?.subscribe ?? noSubscribe, () => store?.getSnapshot());
-  const row = active && paneAgent(shell, active.focused, "live", agents?.rows);
-  const projectId = isRelocatedAgentPane(terminal, row, active?.project)
-    ? (row.projectId ?? HOME_PROJECT)
-    : spec?.kind === "local"
+  const projectId =
+    spec?.kind === "local"
       ? spec.project
       : spec && "project" in spec && spec.project
         ? spec.project

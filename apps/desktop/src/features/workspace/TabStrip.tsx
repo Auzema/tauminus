@@ -24,8 +24,6 @@ import {
   AsksInput,
   Close,
   Dot,
-  HerdrMark,
-  Layers,
   MoreVertical,
   Plus,
   RemoteMark,
@@ -97,8 +95,6 @@ const MARKS: Record<
 
 /** The origin marks: each kind its own shape, with its words as the name. */
 const ORIGIN_ICONS: Record<OriginKind, (props: IconProps) => React.ReactNode> = {
-  tmux: (props) => <Layers {...props} />,
-  herdr: (props) => <HerdrMark {...props} />,
   serial: (props) => <SerialMark {...props} />,
   remote: (props) => <RemoteMark {...props} />,
 };
@@ -386,9 +382,8 @@ function TabItem({
   );
   const prodId = `tab-prod-${tab.id}`;
   const originId = `tab-origin-${tab.id}`;
-  // A pane's session kind never changes, but an attach can name its session
-  // and space: the origin follows the panes' specs, the layout and the host
-  // the tab is shown under.
+  // The origin follows the panes' specs, the layout and the host the tab is
+  // shown under.
   const subscribeSpecs = useCallback(
     (listener: () => void) => {
       const stops = paneIds(tab.root).map(
@@ -415,12 +410,10 @@ function TabItem({
       const stopSpecs = subscribeSpecs(listener);
       const stopPanes = subscribePanes(listener);
       const stopStore = shell.agentSessions?.subscribe(listener);
-      const stopRuntime = shell.runtimeTabs.subscribe(listener);
       return () => {
         stopSpecs();
         stopPanes();
         stopStore?.();
-        stopRuntime();
       };
     },
     [subscribeSpecs, subscribePanes, shell],
@@ -601,10 +594,7 @@ function TabItem({
             <span
               data-tip={origin.label}
               data-origin={origin.kind}
-              className={cx(
-                "flex size-3.5 shrink-0 items-center justify-center text-faint",
-                origin.kind === "tmux" && !menu.at && SECONDARY,
-              )}
+              className="flex size-3.5 shrink-0 items-center justify-center text-faint"
             >
               {ORIGIN_ICONS[origin.kind]({ size: 13, ...named(originId, origin.label) })}
             </span>

@@ -9,7 +9,7 @@ import { frame, settings } from "./pages/index.ts";
 
 test.use({ hasTouch: true, serviceWorkers: "block" });
 
-test("the project keeps its tmux session through a commit, transfer, preview and postponed update", async ({
+test("the project keeps its terminal through a commit, transfer, preview and postponed update", async ({
   page,
   baseURL,
 }, info) => {
@@ -44,20 +44,6 @@ test("the project keeps its tmux session through a commit, transfer, preview and
     files: [
       { project: "project-1", name: "README.md", bytes: [...new TextEncoder().encode(readme)] },
     ],
-    runtimes: {
-      [host]: {
-        instance: "tmux:4242:1700000000",
-        sessions: [
-          {
-            id: "$0",
-            witness: 1700000020,
-            name: "build",
-            windows: [{ index: 0, name: "editor", panes: 1, startDir: "/srv/demo" }],
-            placement: { kind: "project", projectId: "project-1", confirmed: false },
-          },
-        ],
-      },
-    },
   };
   await page.addInitScript((fixture) => {
     window.tauminusSeed = fixture;
@@ -74,28 +60,32 @@ test("the project keeps its tmux session through a commit, transfer, preview and
   await expect(ui.focusedScreen).toContainText("Welcome to reconnect.test");
   await expect(ui.statusBar.getByText(host, { exact: true })).toBeVisible();
   await ui.project("demo").getByRole("button", { name: "Show tabs in demo" }).click();
-  await ui.hostAction(host, "Rescan sessions");
-  await ui.hostTree.getByRole("button", { name: "Attach tmux session build" }).click();
-  await expect(ui.focusedScreen).toContainText("window 0: editor");
+  await ui.project("demo").press("Shift+F10");
+  await page.getByRole("menuitem", { name: /^New tab/u }).click();
+  await page.getByRole("menuitem", { name: /^Login shell/u }).click();
+  await expect(ui.statusBar.getByText("demo", { exact: true })).toBeVisible();
+  const marker = "kept in the project terminal";
+  await ui.terminalInput.focus();
+  await ui.run("echo " + marker);
+  await expect(ui.focusedScreen).toContainText(marker + "$");
 
-  const attached = () =>
+  // Every terminal opened on the host: Home's and the project's, and no other later.
+  const opened = () =>
     page.evaluate(
-      (id) =>
-        window.tauminusFakeRuntime
-          ?.inventory(id)
-          .sessions.filter((session) => session.attached > 0)
-          .map(({ instance, id: runtimeId, witness }) => ({ instance, runtimeId, witness })),
-      host,
+      async ({ path, id }) => {
+        const { fakeInventory }: { fakeInventory: { launches: { host: string | null }[] } } =
+          await import(path);
+        return fakeInventory.launches.filter((launch) => launch.host === id).length;
+      },
+      { path: "/src/ipc/fake-preflight.ts", id: host },
     );
-  const expected = [{ instance: "tmux:4242:1700000000", runtimeId: "$0", witness: 1700000020 }];
-  await expect.poll(attached).toEqual(expected);
+  await expect.poll(opened).toBe(2);
   await expectWorkspace();
-  const attachedPane = await ui.focusedPane.getAttribute("data-pane-id");
-  if (!attachedPane) throw new Error("The attached tmux pane has no ID");
-  const terminalTab = ui.tabs.filter({
-    has: page.getByRole("img", { name: "tmux session on dev-box" }),
-  });
-  await test.step("Save and commit from the attached project", async () => {
+  const projectPane = await ui.focusedPane.getAttribute("data-pane-id");
+  if (!projectPane) throw new Error("The project's terminal pane has no ID");
+  const projectTab = await ui.tab({ selected: true }).getAttribute("data-tab-id");
+  const terminalTab = ui.tabs.and(page.locator(`[data-tab-id="${projectTab}"]`));
+  await test.step("Save and commit from the project", async () => {
     const inspector = page.getByRole("region", { name: "Project Inspector" });
     await inspector.getByRole("tab", { name: "Files" }).click();
     await inspector.locator('[data-file-path="README.md"]').click();
@@ -118,7 +108,7 @@ test("the project keeps its tmux session through a commit, transfer, preview and
     expect(await repository.git("show", "HEAD:README.md")).toBe(readme + sessionNote + "\n");
     expect(await repository.git("log", "-1", "--format=%s")).toBe("Record session check\n");
     await expectWorkspace();
-    await expect.poll(attached).toEqual(expected);
+    await expect.poll(opened).toBe(2);
   });
 
   await test.step("Transfer a file and read it in the destination", async () => {
@@ -144,7 +134,7 @@ test("the project keeps its tmux session through a commit, transfer, preview and
     await expect(destination.getByRole("row").filter({ hasText: "notes.txt" })).toBeVisible();
     await tools.getByRole("button", { name: "Close", exact: true }).click();
     await expectWorkspace();
-    await expect.poll(attached).toEqual(expected);
+    await expect.poll(opened).toBe(2);
   });
 
   await test.step("Follow a project tunnel into its preview", async () => {
@@ -170,8 +160,8 @@ test("the project keeps its tmux session through a commit, transfer, preview and
     await expectWorkspace(`Web preview on ${host}`);
     await terminalTab.click();
     await expectWorkspace();
-    await expect(ui.focusedScreen).toContainText("window 0: editor");
-    await expect.poll(attached).toEqual(expected);
+    await expect(ui.focusedScreen).toContainText(marker);
+    await expect.poll(opened).toBe(2);
   });
 
   const prefs = settings(page);
@@ -185,12 +175,12 @@ test("the project keeps its tmux session through a commit, transfer, preview and
   for (const privateText of ["reconnect.test", "/srv/demo"]) {
     expect(report).not.toContain(privateText);
   }
-  await expect.poll(attached).toEqual(expected);
+  await expect.poll(opened).toBe(2);
   await page.keyboard.press("Escape");
   await expect(prefs.dialog).toHaveCount(0);
   await expectWorkspace();
-  await expect(ui.focusedScreen).toContainText("window 0: editor");
-  await expect.poll(attached).toEqual(expected);
+  await expect(ui.focusedScreen).toContainText(marker);
+  await expect.poll(opened).toBe(2);
   await test.step("Postpone the fixture update with the project still open", async () => {
     await page.getByTestId("update-status-mark").click();
     const update = prefs.dialog.getByRole("region", { name: "Application update" });
@@ -203,9 +193,9 @@ test("the project keeps its tmux session through a commit, transfer, preview and
       restarted: localStorage.getItem("e2e.tauminus.restarted"),
     }));
     expect(receipt).toEqual({ postponed: "9.9.9", restarted: null });
-    await expect.poll(attached).toEqual(expected);
+    await expect.poll(opened).toBe(2);
   });
-  await test.step("Edit and commit from the phone and return to the attached terminal", async () => {
+  await test.step("Edit and commit from the phone and return to the terminal", async () => {
     await page.keyboard.press("Escape");
     await expect(prefs.dialog).toHaveCount(0);
     await expectWorkspace();
@@ -244,7 +234,7 @@ test("the project keeps its tmux session through a commit, transfer, preview and
     expect(await repository.git("rev-parse", "HEAD^")).toBe(desktopCommit);
     expect(await repository.git("log", "-1", "--format=%s")).toBe(message + "\n");
     expect(await repository.git("show", "HEAD:README.md")).toBe(phoneText);
-    await expect.poll(attached).toEqual(expected);
+    await expect.poll(opened).toBe(2);
     await page.getByRole("button", { name: "Back to More", exact: true }).tap();
     await expect(projectTools).toBeVisible();
     await nav.getByRole("button", { name: "Terminal", exact: true }).tap();
@@ -253,11 +243,11 @@ test("the project keeps its tmux session through a commit, transfer, preview and
     ).toBeVisible();
     await expect(ui.statusBar.getByText(host, { exact: true })).toBeVisible();
     await expect(ui.statusBar.getByText("demo", { exact: true })).toBeVisible();
-    await expect(ui.focusedPane).toHaveAttribute("data-pane-id", attachedPane);
+    await expect(ui.focusedPane).toHaveAttribute("data-pane-id", projectPane);
     await expect(ui.focusedPane).toBeInViewport();
     await expect(ui.focusedScreen).toBeVisible();
-    await expect(ui.focusedScreen).toContainText("window 0: editor");
-    await expect.poll(attached).toEqual(expected);
+    await expect(ui.focusedScreen).toContainText(marker);
+    await expect.poll(opened).toBe(2);
   });
   await test.step("Download the host log from the phone and reopen the local destination", async () => {
     const nav = page.getByRole("navigation", { name: "Workspace views" });
@@ -312,9 +302,9 @@ test("the project keeps its tmux session through a commit, transfer, preview and
     );
     await nav.getByRole("button", { name: "Terminal", exact: true }).tap();
     await expectWorkspace();
-    await expect(ui.focusedPane).toHaveAttribute("data-pane-id", attachedPane);
-    await expect(ui.focusedScreen).toContainText("window 0: editor");
-    await expect.poll(attached).toEqual(expected);
+    await expect(ui.focusedPane).toHaveAttribute("data-pane-id", projectPane);
+    await expect(ui.focusedScreen).toContainText(marker);
+    await expect.poll(opened).toBe(2);
   });
   await test.step("Restart the project forward and visit its service from the phone", async () => {
     const nav = page.getByRole("navigation", { name: "Workspace views" });
@@ -378,9 +368,9 @@ test("the project keeps its tmux session through a commit, transfer, preview and
     await tabsButton.tap();
     await tabs.getByRole("button", { name: originalTab, exact: true }).tap();
     await expectWorkspace();
-    await expect(ui.focusedPane).toHaveAttribute("data-pane-id", attachedPane);
-    await expect(ui.focusedScreen).toContainText("window 0: editor");
-    await expect.poll(attached).toEqual(expected);
+    await expect(ui.focusedPane).toHaveAttribute("data-pane-id", projectPane);
+    await expect(ui.focusedScreen).toContainText(marker);
+    await expect.poll(opened).toBe(2);
   });
   await test.step("Review, cancel and confirm the staged update from phone Settings", async () => {
     const nav = page.getByRole("navigation", { name: "Workspace views" });
@@ -399,11 +389,7 @@ test("the project keeps its tmux session through a commit, transfer, preview and
       await expect(update).toContainText("Ready to restart, postponed.");
       await update.getByRole("button", { name: "Restart…", exact: true }).tap();
       await expect(impact).toContainText("1 active port forward stop until restart");
-      // This SSH link has no fresh runtime report. The inventory scan supplies the last-seen
-      // time, from an earlier day, so it carries its date.
-      await expect(
-        impact.getByRole("listitem").filter({ hasText: host + ": last seen " }),
-      ).toHaveText(/last seen \d{4}-\d{2}-\d{2} \d{2}:\d{2}, state unknown until reconnect$/u);
+      await expect(impact).toContainText(`2 plain SSH sessions on ${host} end`);
       expect(await restartReceipt()).toBeNull();
     };
     await reviewRestart();
@@ -414,18 +400,13 @@ test("the project keeps its tmux session through a commit, transfer, preview and
     await prefs.dialog.getByRole("button", { name: "Back to More", exact: true }).tap();
     await nav.getByRole("button", { name: "Terminal", exact: true }).tap();
     await expectWorkspace();
-    await expect(ui.focusedPane).toHaveAttribute("data-pane-id", attachedPane);
-    await expect(ui.focusedScreen).toContainText("window 0: editor");
-    await expect.poll(attached).toEqual(expected);
+    await expect(ui.focusedPane).toHaveAttribute("data-pane-id", projectPane);
+    await expect(ui.focusedScreen).toContainText(marker);
+    await expect.poll(opened).toBe(2);
     await reviewRestart();
     await impact.getByRole("button", { name: "Restart now", exact: true }).tap();
     await expect.poll(restartReceipt).toBe("9.9.9");
   });
-  expect(
-    await page.evaluate(() =>
-      window.tauminusFakeRuntime?.commands().filter((cmd) => cmd.startsWith("attach ")),
-    ),
-  ).toEqual(["attach $0"]);
   await expectCleanBrowserStorage(page, sessionNote);
   expect(external).toEqual([]);
 });

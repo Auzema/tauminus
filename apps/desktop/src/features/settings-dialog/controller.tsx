@@ -8,7 +8,7 @@ import { useSyncExternalStore } from "react";
 import type { HostDependenciesClient, IdentityView } from "@/ipc/index.ts";
 import type { QuitImpact } from "@/features/lifecycle/quit-impact.ts";
 import type { UpdatesStore } from "@/features/updates/updates-store.ts";
-import type { InstallClient, PreflightClient, SettingsClient, SettingView } from "@/ipc/index.ts";
+import type { PreflightClient, SettingsClient, SettingView } from "@/ipc/index.ts";
 
 import type { GroupId } from "./catalog.ts";
 import { type HostChoice, SettingsDialog } from "./SettingsDialog.tsx";
@@ -69,7 +69,6 @@ interface SettingsMountProps {
   agents?: (() => Promise<AgentsClient>) | undefined;
   /** Inventory and explicit checks for the selected host. */
   dependencies?: HostDependenciesClient | undefined;
-  installs?: InstallClient | undefined;
   /** Open in Host tools in Host scope. */
   onOpenHostTools?: ((host: string) => void) | undefined;
   /** Shows a toast. */
@@ -96,7 +95,6 @@ export function SettingsMount({
   historyShell,
   preflight,
   agents,
-  installs,
   dependencies,
   onOpenHostTools,
   notify,
@@ -121,7 +119,6 @@ export function SettingsMount({
       preflight={preflight}
       agents={agents}
       dependencies={dependencies}
-      installs={installs}
       onOpenHostTools={onOpenHostTools}
       notify={notify}
       trayAvailable={trayAvailable}

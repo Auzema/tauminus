@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Broadcast at authentication prompts, against the fake shell's real screens:
 // no getter is mocked, so each test proves one rule of ADR 0012 on its own.
-import { connectedLink, reconnectingLink } from "@/features/hosts/test-support.ts";
 import "@/app/styles.css";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { userEvent } from "vitest/browser";
@@ -20,7 +19,6 @@ import type {
   AgentInputGuardView,
   AgentsClient,
   HostLinkClient,
-  LinkView,
   SessionClient,
   SessionSpec,
   WorkspacesClient,
@@ -463,18 +461,12 @@ describe("broadcast at authentication prompts", () => {
       });
       let sourceId: number | undefined;
       let drop: (() => void) | undefined;
-      let status: ((value: LinkView) => void) | undefined;
       const writes: string[] = [];
       let awaitingReply = false;
       const sessions: SessionClient = {
         async open(spec, size, events) {
-          if (spec.kind === "runtime-new")
-            events.runtime?.created({
-              key: { instance: "tmux:123:456", runtimeId: "$1" },
-              witness: 500,
-            });
           const stream = await fakeSessions.open({ kind: "local", project: "home" }, size, events);
-          if (spec.kind === "runtime-new") {
+          if (spec.kind === "telnet" && sourceId === undefined) {
             sourceId = stream.id;
             drop = () => events.onExit(null, true);
           }
@@ -485,23 +477,12 @@ describe("broadcast at authentication prompts", () => {
             } else writes.push(data);
             return { kind: "allowed" };
           };
-          // A reattach's client marks its first screen, which opens a cached pane.
-          if (spec.kind === "runtime") setTimeout(() => events.onOutput(new Uint8Array(0)), 0);
           return stream;
         },
       };
       const { app, one } = await twoPanes(undefined, {
         sessions,
-        spec: { kind: "runtime-new", hostId: "db", label: "Database" },
-        hostLinks: {
-          subscribe: (_host, listener) => {
-            status = listener;
-            return () => {};
-          },
-          reconnect: async () => {},
-          cancel: async () => {},
-          disable: async () => {},
-        },
+        spec: { kind: "telnet", hostId: "db", label: "Database" },
       });
       app.workspace.focusPane(paneIds(app.workspace.activeTab!.root)[0]!);
       broadcastTab(app);
@@ -511,8 +492,8 @@ describe("broadcast at authentication prompts", () => {
       await vi.waitFor(() => expect(awaitingReply).toBe(true));
       if (recovered) {
         drop!();
-        status!(reconnectingLink(1, Date.now()));
-        status!(connectedLink());
+        await vi.waitUntil(() => one.getStatus().kind === "failed");
+        one.retry();
       }
       await vi.waitFor(() => expect(one.getStatus().kind).toBe("running"));
       expect(one.sessionId === sourceId).toBe(!recovered);

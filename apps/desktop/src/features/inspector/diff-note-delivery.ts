@@ -6,7 +6,7 @@ import { TaskLineDrafts } from "../hosts/task-line-drafts.ts";
 import type { Workbench } from "@/app/workbench.ts";
 import type { WorkbenchOptions } from "@/app/window-state.ts";
 import { statusWord, type ListedAgent } from "@/features/agents/agents-list.ts";
-import { isRelocatedAgentPane, paneAgent } from "@/features/agents/pane-agent.ts";
+import { paneAgent } from "@/features/agents/pane-agent.ts";
 import { AUTHENTICATION_PROMPT, type UserSendOutcome } from "@/features/terminal/auto-input.ts";
 import type { TerminalController } from "@/features/terminal/controller.ts";
 import { asPaste, defusePaste } from "@/features/terminal/paste.ts";
@@ -73,19 +73,10 @@ export class DiffNoteDelivery {
       const baseTitle = names.get(tab.id) ?? tab.name;
       for (const paneId of panes) {
         const controller = this.#app.workspace.terminal(paneId);
-        const row = paneAgent(this.#app, paneId, "target", snapshot?.rows);
+        const row = paneAgent(this.#app, paneId, "last-known", snapshot?.rows);
         if (
           !controller ||
-          !this.#isProjectAgentPane(
-            tab,
-            paneId,
-            controller,
-            projectId,
-            targetProject,
-            row,
-            snapshot?.loaded === true,
-            checkout,
-          )
+          !this.#isProjectAgentPane(tab, controller, projectId, targetProject, row, checkout)
         ) {
           continue;
         }
@@ -155,7 +146,7 @@ export class DiffNoteDelivery {
         .getSnapshot()
         .tabs.find((tab) => paneIds(tab.root).includes(targetPaneId));
       const paneController = this.#app.workspace.terminal(targetPaneId);
-      const row = paneAgent(this.#app, targetPaneId, "target", snapshot?.rows);
+      const row = paneAgent(this.#app, targetPaneId, "last-known", snapshot?.rows);
       if (
         context &&
         (paneController?.sessionId !== context.target.sessionId ||
@@ -167,12 +158,10 @@ export class DiffNoteDelivery {
         !paneController ||
         !this.#isProjectAgentPane(
           owner,
-          targetPaneId,
           paneController,
           projectId,
           targetProject,
           row,
-          snapshot?.loaded === true,
           context?.checkout,
         )
       ) {
@@ -250,27 +239,16 @@ export class DiffNoteDelivery {
 
   #isProjectAgentPane(
     tab: Tab,
-    paneId: PaneId,
     controller: TerminalController,
     projectId: string,
     targetProject: { readonly host: string | null; readonly path: string | undefined },
     row: ListedAgent | undefined,
-    loaded: boolean,
     checkout?: TaskCheckoutSelection,
   ): boolean {
     if (tab.kind === "diff" || tab.kind === "preview") return false;
     if (checkout) {
       const spec = controller.spec;
-      const admitted =
-        spec.kind === "plain-agent" && spec.key
-          ? spec.taskCheckout
-          : spec.kind === "runtime" &&
-              row &&
-              !row.stale &&
-              row.pane != null &&
-              row.pane === controller.tmuxPane
-            ? this.#app.runtimeTabs.taskCheckoutFor(paneId, row.key)
-            : undefined;
+      const admitted = spec.kind === "plain-agent" && spec.key ? spec.taskCheckout : undefined;
       if (
         !admitted ||
         admitted.projectId !== projectId ||
@@ -282,10 +260,6 @@ export class DiffNoteDelivery {
         controller.getStatus().kind !== "running"
       )
         return false;
-    }
-    // The tab describes the new placement, while the verified tmux pane still owns its agent.
-    if (isRelocatedAgentPane(controller, row, tab.project)) {
-      return row.key.hostId === targetProject.host && (row.projectId ?? HOME_PROJECT) === projectId;
     }
     if (
       tab.folder !== undefined &&
@@ -323,23 +297,6 @@ export class DiffNoteDelivery {
         }
       }
       return true;
-    }
-    if (spec.kind === "runtime") {
-      if (spec.hostId !== targetProject.host) return false;
-      if (spec.project !== undefined && spec.project !== projectId) return false;
-      // An extra tmux window belongs to the agent only when the row identifies its live pane.
-      if (
-        this.#app.runtimeTabs.isSecondaryControlPane(paneId) &&
-        (row?.pane == null || row.pane !== controller.tmuxPane)
-      )
-        return false;
-      if (row) {
-        return (
-          row.key.hostId === targetProject.host && (row.projectId ?? HOME_PROJECT) === projectId
-        );
-      }
-      if (loaded) return false;
-      return tab.kind === "agent" && tab.host === targetProject.host && tab.project === projectId;
     }
     return false;
   }

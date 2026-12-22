@@ -5,7 +5,7 @@
 // on the fake shell in `src/ipc/fake.ts`.
 
 import { type Page, expect, test } from "@playwright/test";
-import { dialogs, frame, palette as palettePage } from "./pages/index.ts";
+import { dialogs, frame, palette as palettePage, settings as settingsPage } from "./pages/index.ts";
 
 const screen = (page: Page) => frame(page).focusedScreen;
 const sets = (page: Page) => dialogs(page).named("Settings");
@@ -13,6 +13,11 @@ const sidebar = (page: Page) => frame(page).sidebar;
 
 async function palette(page: Page, command: string) {
   await palettePage(page).run(command, { focused: true });
+}
+
+async function openHighlights(page: Page) {
+  await palette(page, "Highlight sets and triggers");
+  await settingsPage(page).unfold("Highlights");
 }
 
 async function run(page: Page, command: string) {
@@ -29,7 +34,7 @@ async function rule(
   fill?: (dialog: ReturnType<typeof sets>) => Promise<void>,
   enableSend = true,
 ) {
-  await palette(page, "Highlight sets and triggers");
+  await openHighlights(page);
   await sets(page).getByRole("button", { name: "New set" }).click();
   await sets(page).getByLabel("Name", { exact: true }).fill("Watch");
   await sets(page).getByLabel("Rule 1 pattern").fill(pattern);

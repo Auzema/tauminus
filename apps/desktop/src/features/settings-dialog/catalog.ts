@@ -113,12 +113,6 @@ export const CATALOG: readonly Entry[] = [
     description: "A host disconnected or reconnected.",
   },
   {
-    id: "notify.install",
-    group: "notifications",
-    label: "Runtime installs",
-    description: "A runtime installation finishes or fails.",
-  },
-  {
     id: "notify.sound",
     group: "notifications",
     label: "Sound",
@@ -141,15 +135,6 @@ export const CATALOG: readonly Entry[] = [
     group: "notifications",
     label: "Mute this host",
     description: "Only takes effect in a host scope.",
-  },
-  {
-    id: "agents.defaultRuntime",
-    group: "agents",
-    label: "Default runtime",
-    description:
-      "Used for new agent sessions on SSH hosts. Plain sessions end when the connection drops.",
-    keywords: "default runtime plain PTY tmux foreground terminal persistent",
-    optionLabels: { plain: "Plain terminal", tmux: "tmux" },
   },
   {
     id: "agents.customExecutable",
@@ -578,10 +563,7 @@ export const secondary: Partial<Record<GroupId, [string, string[]]>> = {
     "Connection options",
     ["connections.keepalive", "connections.jump", "connections.identity"],
   ],
-  notifications: [
-    "More notifications",
-    ["notify.transfer", "notify.connection", "notify.install", "notify.sound"],
-  ],
+  notifications: ["More notifications", ["notify.transfer", "notify.connection", "notify.sound"]],
   history: [
     "Full output",
     ["history.keepFullOutput", "history.fullOutputDays", "history.fullOutputMiB"],

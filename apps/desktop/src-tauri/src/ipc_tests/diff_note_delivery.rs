@@ -2,24 +2,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::path::Path;
-use std::sync::{Arc, mpsc};
+use std::sync::mpsc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tauminus_app::SessionManager;
 use tauminus_app::ports::{PaneSignal, TerminalEvent, TerminalInput};
+use tauminus_domain::agent_launch::AgentCli;
 use tauminus_domain::agent_status::{Evidence, Stamp};
 use tauminus_domain::osc_status::StatusState;
-use tauminus_domain::{SessionId, SessionKey, SessionMeta};
-use tauri::ipc::Channel;
+use tauminus_domain::{HostRef, SessionId};
 use tauri::test::MockRuntime;
 use tauri::{App, Manager as _};
 
 use super::{
-    SecretFlowCanaries, attach_terminal, call, git_test_project, init_test_git, run_test_git,
-    save_password_identity,
+    SecretFlowCanaries, call, git_test_project, init_test_git, run_test_git, save_password_identity,
 };
-use crate::agents::{AgentKeyView, AgentsState, app_with_test_agents};
+use crate::agents::{AgentsState, Quiet, app_with_test_agents, open_agent};
 
 struct Pane {
     id: SessionId,
@@ -37,62 +35,35 @@ impl Pane {
     }
 }
 
-fn open_pane(app: &App<MockRuntime>, project: &str, folder: &Path) -> Pane {
-    let started = call(
+fn open_pane(app: &App<MockRuntime>, project: &str) -> Pane {
+    let agent = open_agent(
         app,
-        "agent_start",
-        json!({"request": {
-            "hostId": null, "cli": "claude-code", "args": [], "projectId": project, "folder": folder
-        }}),
-    )
-    .unwrap();
-    let view: AgentKeyView = serde_json::from_value(started).unwrap();
-    let key = SessionKey::try_from(view).unwrap();
-    let (id, output, mut writer) = tauri::async_runtime::block_on(async {
-        attach_terminal(
-            &app.state::<Arc<SessionManager>>(),
-            SessionMeta {
-                agent: true,
-                ..SessionMeta::local()
-            },
-            Channel::new(|_| Ok(())),
-        )
-    });
+        &HostRef::Local,
+        AgentCli::ClaudeCode,
+        Some(project),
+        Quiet,
+    );
     let agents = &app.state::<AgentsState>().sessions;
-    agents.attach(agents.reserve(&key).unwrap(), id).unwrap();
-    let row = agents.row(&key).unwrap();
+    let row = agents.row(&agent.key).unwrap();
     assert_eq!(row.project.unwrap().as_str(), project);
-    assert_eq!(row.attached, Some(id));
-    assert!(row.pane.is_some());
+    assert_eq!(row.attached, Some(agent.session));
     let stamp = Stamp {
         seq: 1,
         at: row.state.changed_at(),
     };
     agents
         .pane(
-            id,
+            agent.session,
             &PaneSignal::Evidence {
                 evidence: Evidence::Osc7501(stamp, StatusState::Idle),
                 rule: None,
             },
         )
         .unwrap();
-
-    let (observed, received) = mpsc::channel();
-    tauri::async_runtime::spawn(async move {
-        while let Some(message) = writer.recv().await {
-            if let Some((input, delivery)) = message.at_writer() {
-                observed.send(input).unwrap();
-                if let Some(delivery) = delivery {
-                    delivery.finished();
-                }
-            }
-        }
-    });
     Pane {
-        id,
-        _output: output,
-        received,
+        id: agent.session,
+        _output: agent.output,
+        received: agent.received,
     }
 }
 
@@ -135,8 +106,8 @@ fn only_the_selected_agent_pane_receives_the_prepared_line_note() {
     let folder = scratch.0.join("release");
     init_test_git(&folder);
     let project = git_test_project(&app, &folder);
-    let other = open_pane(&app, &project, &folder);
-    let selected = open_pane(&app, &project, &folder);
+    let other = open_pane(&app, &project);
+    let selected = open_pane(&app, &project);
     assert_ne!(other.id, selected.id);
     let allowed = json!({"kind": "allowed"});
     for pane in [&other, &selected] {
@@ -238,9 +209,12 @@ fn task_committed_line_paste_reaches_only_its_checkout_writer() {
                 "onOutput":"__CHANNEL__:1","onExit":"__CHANNEL__:2"}),
         )
         .unwrap();
-        let key: AgentKeyView = serde_json::from_value(result["key"].clone()).unwrap();
+        let key: crate::agents::AgentKeyView =
+            serde_json::from_value(result["key"].clone()).unwrap();
         let agents = &app.state::<AgentsState>().sessions;
-        let row = agents.row(&SessionKey::try_from(key).unwrap()).unwrap();
+        let row = agents
+            .row(&tauminus_domain::SessionKey::try_from(key).unwrap())
+            .unwrap();
         let id = row.attached.unwrap();
         assert_eq!(row.project.as_ref().unwrap().as_str(), project);
         assert_eq!(result["session"], id.get());

@@ -16,7 +16,7 @@ use tauminus_app::workspaces::{
     LegacyPane, LegacyPayload, LegacySkip, LegacyTree, LegacyWorkspace, PaneTreeCodec,
 };
 use tauminus_domain::workspace::{
-    Conversation, Direction, PaneLaunch, PaneTree, Transport, UnavailableReason, WindowRatios,
+    Conversation, Direction, PaneLaunch, PaneTree, Transport, UnavailableReason,
 };
 use tauminus_domain::{Encoding, Parity, SerialFlow, SerialSettings, StopBits};
 
@@ -35,24 +35,9 @@ pub struct JsonPaneTrees;
 struct TreeFile {
     version: u32,
     tree: Node,
-    #[serde(
-        default,
-        rename = "windowRatios",
-        skip_serializing_if = "WindowRatios::is_empty",
-        deserialize_with = "window_ratios"
-    )]
-    window_ratios: WindowRatios,
-}
-
-fn window_ratios<'de, D: serde::Deserializer<'de>>(input: D) -> Result<WindowRatios, D::Error> {
-    let value = Value::deserialize(input)?;
-    let Value::Object(records) = value else {
-        return Ok(WindowRatios::new());
-    };
-    Ok(records
-        .into_iter()
-        .filter_map(|(key, value)| serde_json::from_value(value).ok().map(|sizes| (key, sizes)))
-        .collect())
+    /// The shares of tmux windows an earlier build kept: accepted, never written.
+    #[serde(default, rename = "windowRatios", skip_serializing)]
+    _window_ratios: serde::de::IgnoredAny,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -220,22 +205,22 @@ fn is_first_child(index: &u8) -> bool {
 }
 
 impl PaneTreeCodec for JsonPaneTrees {
-    fn encode_with_ratios(&self, tree: &PaneTree, ratios: &WindowRatios) -> String {
+    fn encode(&self, tree: &PaneTree) -> String {
         let file = TreeFile {
             version: VERSION,
             tree: node_of(tree),
-            window_ratios: ratios.clone(),
+            _window_ratios: serde::de::IgnoredAny,
         };
         // Only strings, numbers, and finite floats: this cannot fail.
         serde_json::to_string(&file).unwrap_or_default()
     }
 
-    fn decode_with_ratios(&self, text: &str) -> Result<(PaneTree, WindowRatios), String> {
+    fn decode(&self, text: &str) -> Result<PaneTree, String> {
         let file: TreeFile = serde_json::from_str(text).map_err(|e| e.to_string())?;
         if file.version != VERSION {
             return Err(format!("version {} is not known", file.version));
         }
-        Ok((tree_of(file.tree)?, file.window_ratios))
+        tree_of(file.tree)
     }
 }
 

@@ -568,13 +568,6 @@ impl std::fmt::Debug for DialPermit<'_> {
 }
 
 impl DialPermit<'_> {
-    pub(crate) fn revoked(&self) -> impl Future<Output = ()> + use<> {
-        let mut mode = self.mode.clone();
-        async move {
-            let _ = mode.changed().await;
-        }
-    }
-
     pub(crate) async fn connect(
         self,
         login: &Login,

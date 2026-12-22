@@ -194,7 +194,6 @@ fn invalid(message: impl Into<String>) -> CommandError {
 )]
 pub(crate) async fn recording_start(
     recordings: State<'_, Arc<Recordings>>,
-    agents: State<'_, crate::agents::AgentsState>,
     session: SessionHandle,
     size: GridSize,
     title: String,
@@ -219,17 +218,13 @@ pub(crate) async fn recording_start(
         return Err(invalid("invalid recording scope"));
     }
     let meta = recordings
-        .start_with_origin(
+        .start_scoped(
             session.into(),
             size.try_into()?,
             title,
             host,
             initial,
-            tauminus_app::recording::timeline::RecordingOrigin {
-                project,
-                session: session_key,
-                agent: agents.sessions.recording_agent(session.into()),
-            },
+            (project, session_key),
         )
         .await?;
     Ok(meta.into())

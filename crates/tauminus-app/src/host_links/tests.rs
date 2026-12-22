@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::Poll;
 
 use tauminus_domain::{
-    Forward, Host, HostName, HostRef, IdentityId, Label, LinkTuning, SessionOptions, SshTarget,
+    Forward, Host, HostName, IdentityId, Label, LinkTuning, SessionOptions, SshTarget,
     TerminalSize, UserName,
 };
 use tokio::time::advance;
@@ -34,7 +34,6 @@ enum Snapshot {
     Pending,
     Fresh,
     Unavailable,
-    TmuxObserved(&'static str),
 }
 
 #[derive(Clone)]
@@ -110,11 +109,7 @@ impl LinkSource for Source {
             .is_none_or(|saved| saved.book.link_settings(host).auto_reconnect)
     }
 
-    fn refresh<'a>(
-        &'a self,
-        _host: &'a HostId,
-        _connection: &'a Arc<dyn SshConnection>,
-    ) -> BoxFuture<'a, Result<CheckedSnapshot, String>> {
+    fn refresh<'a>(&'a self, _host: &'a HostId) -> BoxFuture<'a, Result<CheckedSignIn, String>> {
         let authorization = self.authorization.subscribe();
         let mut snapshot = self.snapshot.subscribe();
         Box::pin(async move {
@@ -123,27 +118,8 @@ impl LinkSource for Source {
                 .await
                 .unwrap()
             {
-                Snapshot::Fresh => Ok(CheckedSnapshot::new(
-                    Ok(HostSnapshot {
-                        tmux: TmuxSessionScan::NotRunning,
-                        tmux_version: TmuxVersionRead::NotAsked,
-                        herdr: HerdrScan::Absent,
-                        journal: Some(JournalCursor {
-                            generation: 1,
-                            created_ms: 100,
-                            offset: 42,
-                        }),
-                    }),
-                    [authorization],
-                )),
+                Snapshot::Fresh => Ok(CheckedSignIn::new([authorization])),
                 Snapshot::Unavailable => Err(UNAVAILABLE.into()),
-                Snapshot::TmuxObserved(reason) => Ok(CheckedSnapshot::new(
-                    Err(IncompleteState {
-                        reason: reason.into(),
-                        tmux: Some(Arc::new(TmuxSessionScan::NotRunning)),
-                    }),
-                    [authorization],
-                )),
                 Snapshot::Pending => unreachable!(),
             }
         })
@@ -314,7 +290,7 @@ impl SshConnection for Transport {
         self.inner.start_forward(forward)
     }
 
-    fn open_control<'a>(
+    fn open_stdout_control<'a>(
         &'a self,
         _command: &'a str,
     ) -> BoxFuture<'a, Result<TerminalStream, ConnectError>> {
@@ -426,7 +402,7 @@ impl Rig {
 
     async fn online(&mut self) -> Arc<Transport> {
         self.reconnect().await;
-        self.wait_for(|status| matches!(status, LinkStatus::Connected(_)))
+        self.wait_for(|status| matches!(status, LinkStatus::Connected))
             .await;
         self.newest()
     }
@@ -455,7 +431,7 @@ async fn observing_saved_hosts_does_not_start_workers() {
     assert_eq!(running(), 0);
     assert!(rig.links.start(&rig.host).await);
     assert_eq!(running(), 1);
-    rig.wait_for(|status| matches!(status, LinkStatus::Connected(_)))
+    rig.wait_for(|status| matches!(status, LinkStatus::Connected))
         .await;
     assert_eq!(rig.targets(), [ADDRESS]);
     assert_eq!(*status.borrow(), LinkStatus::Idle);
@@ -479,7 +455,7 @@ async fn implicit_start_only_monitors_an_idle_host_without_a_prompt() {
 #[tokio::test(start_paused = true)]
 async fn only_a_successful_refresh_publishes_connected() {
     let mut rig = Rig::new(Snapshot::Pending);
-    let mut second = rig.links.status(&rig.host);
+    let second = rig.links.status(&rig.host);
     assert_eq!(*rig.status.borrow(), LinkStatus::Idle);
     rig.reconnect().await;
     rig.wait_for(|status| *status == LinkStatus::Syncing).await;
@@ -488,46 +464,32 @@ async fn only_a_successful_refresh_publishes_connected() {
     assert_eq!(
         rig.wait_for(|status| matches!(status, LinkStatus::StateUnavailable(_)))
             .await,
-        LinkStatus::StateUnavailable(UNAVAILABLE.to_owned().into())
+        LinkStatus::StateUnavailable(UNAVAILABLE.to_owned())
     );
     let held = rig.newest();
     assert!(held.is_open());
     assert_eq!(rig.targets(), [ADDRESS]);
     rig.source.snapshot.send_replace(Snapshot::Fresh);
     rig.reconnect().await;
-    rig.wait_for(|status| matches!(status, LinkStatus::Connected(_)))
+    rig.wait_for(|status| matches!(status, LinkStatus::Connected))
         .await;
-    let state = second.borrow_and_update();
-    let LinkStatus::Connected(snapshot) = &*state else {
-        panic!("complete state must be published")
-    };
-    assert_eq!(snapshot.tmux, TmuxSessionScan::NotRunning);
-    assert_eq!(snapshot.herdr, HerdrScan::Absent);
-    assert_eq!(
-        snapshot.journal,
-        Some(JournalCursor {
-            generation: 1,
-            created_ms: 100,
-            offset: 42
-        })
-    );
+    assert_eq!(*second.borrow(), LinkStatus::Connected);
     assert_eq!(rig.targets(), [ADDRESS]);
     assert!(held.is_open());
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_failed_snapshot_source_leaves_heartbeat_and_retry_active() {
-    for reason in ["Herdr read failed", "Journal read failed"] {
-        let mut rig = Rig::new(Snapshot::TmuxObserved(reason));
+async fn a_failed_sign_in_check_leaves_heartbeat_and_retry_active() {
+    {
+        let mut rig = Rig::new(Snapshot::Unavailable);
         rig.reconnect().await;
         let status = rig
             .wait_for(|status| matches!(status, LinkStatus::StateUnavailable(_)))
             .await;
         let LinkStatus::StateUnavailable(state) = status else {
-            panic!("expected partial state");
+            panic!("expected unavailable state");
         };
-        assert_eq!(state.reason, reason);
-        assert_eq!(state.tmux.as_deref(), Some(&TmuxSessionScan::NotRunning));
+        assert_eq!(state, UNAVAILABLE);
 
         let held = rig.newest();
         rig.links.wake();
@@ -545,8 +507,8 @@ async fn a_failed_snapshot_source_leaves_heartbeat_and_retry_active() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_revoked_refresh_cannot_publish_complete_or_partial_snapshot_data() {
-    for outcome in [Snapshot::Fresh, Snapshot::TmuxObserved("Herdr read failed")] {
+async fn a_sign_in_change_during_the_refresh_never_reads_connected() {
+    {
         let mut rig = Rig::new(Snapshot::Pending);
         rig.reconnect().await;
         rig.wait_for(|state| matches!(state, LinkStatus::Syncing))
@@ -559,15 +521,14 @@ async fn a_revoked_refresh_cannot_publish_complete_or_partial_snapshot_data() {
         .await
         .unwrap();
         drop(AuthorizationEdit::begin(&rig.source.authorization));
-        rig.source.snapshot.send_replace(outcome);
+        rig.source.snapshot.send_replace(Snapshot::Fresh);
         let status = rig
             .wait_for(|state| matches!(state, LinkStatus::StateUnavailable(_)))
             .await;
         let LinkStatus::StateUnavailable(state) = status else {
             panic!("expected unavailable state");
         };
-        assert!(state.tmux.is_none());
-        assert!(state.reason.contains("authorization changed"));
+        assert!(state.contains("authorization changed"));
 
         let held = rig.newest();
         assert!(held.is_open());
@@ -587,7 +548,7 @@ async fn waking_probes_the_live_transport_before_replacing_it() {
     let first = rig.online().await;
     rig.links.wake();
     first.wait_for_probe().await;
-    assert!(matches!(*rig.status.borrow(), LinkStatus::Connected(_)));
+    assert!(matches!(*rig.status.borrow(), LinkStatus::Connected));
     assert!(first.is_open());
     assert_eq!(rig.targets(), [ADDRESS]);
 
@@ -596,7 +557,7 @@ async fn waking_probes_the_live_transport_before_replacing_it() {
     rig.wait_for(|status| matches!(status, LinkStatus::Reconnecting { attempt: 1, .. }))
         .await;
     assert!(!first.is_open());
-    rig.wait_for(|status| matches!(status, LinkStatus::Connected(_)))
+    rig.wait_for(|status| matches!(status, LinkStatus::Connected))
         .await;
     assert_eq!(rig.targets(), [ADDRESS, ADDRESS]);
     assert!(rig.newest().is_open());
@@ -615,7 +576,7 @@ async fn heartbeat_probes_after_five_seconds_and_loses_a_silent_link_ten_seconds
     assert_eq!(started.elapsed(), Duration::from_secs(5));
     tick(Duration::from_millis(9_999)).await;
     assert!(first.is_open());
-    assert!(matches!(*rig.status.borrow(), LinkStatus::Connected(_)));
+    assert!(matches!(*rig.status.borrow(), LinkStatus::Connected));
     tick(Duration::from_millis(1)).await;
     rig.wait_for(|status| matches!(status, LinkStatus::Reconnecting { .. }))
         .await;
@@ -628,7 +589,6 @@ async fn the_link_keeps_its_last_fresh_state_for_late_subscribers() {
     let mut rig = Rig::new(Snapshot::Fresh);
     let mut last = rig.links.watch(&rig.host);
     assert!(last.current().1.at_ms.is_none());
-    assert!(last.current().1.snapshot.is_none());
     let connection = rig.online().await;
     let read_at = last.current().1.at_ms;
     assert!(read_at.is_some());
@@ -643,33 +603,18 @@ async fn the_link_keeps_its_last_fresh_state_for_late_subscribers() {
     // Down, the link still has the state it read and the time it read it,
     // not the time of the loss; a handle taken now reads the same.
     let late = rig.links.watch(&rig.host).current().1;
-    assert!(late.snapshot.is_some());
     assert_eq!(late.at_ms, read_at);
     assert_eq!(late.at_ms, last.current().1.at_ms);
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_connected_status_is_read_with_the_time_of_its_own_snapshot() {
+async fn a_connected_status_is_read_with_its_time() {
     let mut rig = Rig::new(Snapshot::Fresh);
     let mut view = rig.links.watch(&rig.host);
-    let mut read = Vec::new();
-    // Two reads of the host, one per connection: each connected status is
-    // read with the record of that very snapshot.
-    for _ in 0..2 {
-        let connection = rig.online().await;
-        let (status, fresh) = view.current();
-        let LinkStatus::Connected(snapshot) = &status else {
-            panic!("connected: {status:?}");
-        };
-        let recorded = fresh.snapshot.expect("a connected status has its record");
-        assert!(Arc::ptr_eq(snapshot, &recorded));
-        assert!(fresh.at_ms.is_some());
-        read.push(recorded);
-        connection.disconnect();
-        rig.wait_for(|status| matches!(status, LinkStatus::Reconnecting { .. }))
-            .await;
-    }
-    assert!(!Arc::ptr_eq(&read[0], &read[1]));
+    rig.online().await;
+    let (status, fresh) = view.current();
+    assert_eq!(status, LinkStatus::Connected);
+    assert!(fresh.at_ms.is_some());
 }
 
 #[tokio::test(start_paused = true)]
@@ -696,7 +641,7 @@ async fn manual_reconnect_skips_backoff_and_cancel_leaves_the_failure_visible() 
     tick(Duration::from_secs(180)).await;
     assert_eq!(rig.targets(), [ADDRESS, ADDRESS]);
     assert!(rig.links.start(&rig.host).await);
-    rig.wait_for(|status| matches!(status, LinkStatus::Connected(_)))
+    rig.wait_for(|status| matches!(status, LinkStatus::Connected))
         .await;
     assert_eq!(rig.targets(), [ADDRESS, ADDRESS, ADDRESS]);
 }
@@ -847,7 +792,7 @@ async fn a_vault_lock_and_unrelated_save_keep_an_authenticated_link() {
         .unwrap()
         .unwrap();
     assert!(original.upgrade().is_some_and(|lease| lease.is_open()));
-    assert!(matches!(*rig.status.borrow(), LinkStatus::Connected(_)));
+    assert!(matches!(*rig.status.borrow(), LinkStatus::Connected));
     assert_eq!(rig.targets(), [ADDRESS]);
 }
 
@@ -884,7 +829,7 @@ async fn assert_history_keeps_link(rig: &Rig, saved: &SavedFixture, transport: A
         .unwrap()
         .unwrap();
     assert!(original.upgrade().is_some_and(|lease| lease.is_open()));
-    assert!(matches!(*rig.status.borrow(), LinkStatus::Connected(_)));
+    assert!(matches!(*rig.status.borrow(), LinkStatus::Connected));
     assert_eq!(rig.targets(), [ADDRESS]);
 }
 
@@ -898,7 +843,7 @@ async fn changing_a_setting_the_link_ignores_keeps_a_password_authenticated_link
     answer
         .send(Answer::Secret(Secret::new("test password".into())))
         .unwrap();
-    rig.wait_for(|status| matches!(status, LinkStatus::Connected(_)))
+    rig.wait_for(|status| matches!(status, LinkStatus::Connected))
         .await;
     let transport = rig.newest();
     assert_history_keeps_link(&rig, &saved, transport).await;
@@ -958,7 +903,7 @@ async fn changing_the_saved_route_replaces_the_transport() {
         .await
         .unwrap();
     rig.wait_for_dials(2).await;
-    rig.wait_for(|status| matches!(status, LinkStatus::Connected(_)))
+    rig.wait_for(|status| matches!(status, LinkStatus::Connected))
         .await;
     assert_eq!(rig.targets(), [ADDRESS, "new-db.example"]);
     assert!(original.upgrade().is_none());
@@ -978,7 +923,7 @@ async fn an_unrelated_save_keeps_the_pending_manual_reconnect_prompt() {
             .send(Answer::Secret(Secret::new("test password".into())))
             .is_ok()
     );
-    rig.wait_for(|status| matches!(status, LinkStatus::Connected(_)))
+    rig.wait_for(|status| matches!(status, LinkStatus::Connected))
         .await;
     assert_eq!(rig.targets(), [ADDRESS]);
 }
@@ -1027,7 +972,7 @@ impl Prompter for ManualOnly {
 async fn an_automatic_password_prompt_needs_attention_without_an_answer_or_retry() {
     let mut rig = Rig::new(Snapshot::Fresh);
     rig.links.reconnect(&rig.host, Arc::new(ManualOnly)).await;
-    rig.wait_for(|status| matches!(status, LinkStatus::Connected(_)))
+    rig.wait_for(|status| matches!(status, LinkStatus::Connected))
         .await;
     *rig.connector.reply.lock().unwrap() = DialReply::Password;
     rig.newest().disconnect();
@@ -1088,7 +1033,7 @@ async fn revising_the_host_cancels_an_in_flight_dial_before_its_replacement() {
     *rig.connector.reply.lock().unwrap() = DialReply::Up;
     *rig.source.address.lock().unwrap() = moved;
     rig.source.revision.send_replace(1);
-    rig.wait_for(|status| matches!(status, LinkStatus::Connected(_)))
+    rig.wait_for(|status| matches!(status, LinkStatus::Connected))
         .await;
     assert_eq!(rig.targets(), [ADDRESS, moved]);
     assert_eq!(rig.connector.in_flight.load(Ordering::Relaxed), 0);
@@ -1124,7 +1069,7 @@ async fn editing_credentials_under_the_same_identity_rejects_the_in_flight_dial(
     assert!(rig.connections.live(&current).is_none());
     assert_eq!(rig.targets(), [ADDRESS]);
 
-    rig.wait_for(|status| matches!(status, LinkStatus::Connected(_)))
+    rig.wait_for(|status| matches!(status, LinkStatus::Connected))
         .await;
     assert_eq!(rig.targets(), [ADDRESS, ADDRESS]);
     assert!(rig.connections.live(&current).is_some());
@@ -1141,7 +1086,7 @@ async fn a_credential_edit_during_the_final_login_read_fences_publication() {
     assert_eq!(rig.targets(), [ADDRESS]);
     let current = rig.source.login(&rig.host).await.unwrap();
     assert!(rig.connections.live(&current).is_none());
-    rig.wait_for(|status| matches!(status, LinkStatus::Connected(_)))
+    rig.wait_for(|status| matches!(status, LinkStatus::Connected))
         .await;
     assert!(rig.connections.live(&current).is_some());
 }
@@ -1150,13 +1095,13 @@ async fn a_credential_edit_during_the_final_login_read_fences_publication() {
 async fn reconnect_never_resends_an_already_dispatched_command() {
     let mut rig = Rig::new(Snapshot::Fresh);
     let old = rig.online().await;
-    let _ = old.open_control("echo user command").await;
+    let _ = old.open_stdout_control("echo user command").await;
     assert_eq!(old.commands.load(Ordering::Relaxed), 1);
     *old.reply.lock().unwrap() = ProbeReply::Failed;
     rig.links.wake();
     rig.wait_for(|status| matches!(status, LinkStatus::Reconnecting { .. }))
         .await;
-    rig.wait_for(|status| matches!(status, LinkStatus::Connected(_)))
+    rig.wait_for(|status| matches!(status, LinkStatus::Connected))
         .await;
     assert_eq!(rig.newest().commands.load(Ordering::Relaxed), 0);
     assert_eq!(old.commands.load(Ordering::Relaxed), 1);
@@ -1209,7 +1154,7 @@ async fn an_authorization_revision_cancels_a_pending_handshake() {
     assert_eq!(rig.targets(), [ADDRESS]);
     assert!(rig.connections.live(&login("db", ADDRESS)).is_none());
     *rig.connector.reply.lock().unwrap() = DialReply::Up;
-    rig.wait_for(|status| matches!(status, LinkStatus::Connected(_)))
+    rig.wait_for(|status| matches!(status, LinkStatus::Connected))
         .await;
 }
 
@@ -1666,10 +1611,10 @@ async fn an_automatic_reconnect_still_reaches_the_second_address() {
     // for the lookup), then the second answers. One timeout for the whole dial
     // would cancel it; the budget leaves each address its turn.
     let status = reconnect_after(15, 0, seconds(16), seconds(17)).await;
-    assert!(matches!(status, LinkStatus::Connected(_)), "{status:?}");
+    assert!(matches!(status, LinkStatus::Connected), "{status:?}");
     // Four addresses that all time out and then one that answers.
     let status = reconnect_after(15, 0, seconds(15 * 4 + 1), seconds(62)).await;
-    assert!(matches!(status, LinkStatus::Connected(_)), "{status:?}");
+    assert!(matches!(status, LinkStatus::Connected), "{status:?}");
 }
 
 #[tokio::test(start_paused = true)]
@@ -1678,7 +1623,7 @@ async fn each_hop_of_a_jump_chain_gets_its_own_phases() {
     // A dial that spends 100 s on slow first addresses along the way, more than
     // one hop's budget of 80 s, still connects.
     let status = reconnect_after(10, 2, seconds(100), seconds(101)).await;
-    assert!(matches!(status, LinkStatus::Connected(_)), "{status:?}");
+    assert!(matches!(status, LinkStatus::Connected), "{status:?}");
     // The same delay with no jump hosts is past its single hop's budget.
     let status = reconnect_after(10, 0, seconds(100), Duration::from_millis(80_100)).await;
     assert!(
@@ -1762,7 +1707,7 @@ async fn a_login_reads_the_identity_it_asked_the_gate_about_when_the_default_cha
 }
 
 #[test]
-fn connect_errors_map_to_the_eight_classes() {
+fn connect_errors_map_to_their_classes() {
     use std::io::{Error, ErrorKind};
     let cases = [
         (
@@ -1827,146 +1772,4 @@ fn connect_errors_map_to_the_eight_classes() {
             failure.reason
         );
     }
-}
-
-/// An agent runtime that makes the sessions `$1`, `$2`, â€¦ on the host asked
-/// and counts the hosts it was told are removed.
-#[derive(Default)]
-struct Sessions {
-    next: AtomicUsize,
-    removed: Mutex<Vec<HostRef>>,
-}
-
-impl crate::ports::AgentRuntime for Sessions {
-    fn start<'a>(
-        &'a self,
-        start: &'a crate::ports::AgentStart,
-    ) -> BoxFuture<'a, Result<crate::ports::AgentStarted, crate::ports::AgentRuntimeError>> {
-        let n = self.next.fetch_add(1, Ordering::Relaxed) + 1;
-        Box::pin(async move {
-            Ok(crate::ports::AgentStarted {
-                recovered: false,
-                mode: None,
-                session: None,
-                key: SessionKey::new(
-                    start.host.clone(),
-                    tauminus_domain::RuntimeInstance::tmux(4242, 1_700_000_000),
-                    tauminus_domain::RuntimeId::parse(&format!("${n}")).unwrap(),
-                ),
-                agent: tauminus_domain::agent_launch::LaunchToken::from_bytes(
-                    [u8::try_from(n).unwrap(); 16],
-                ),
-                conversation: None,
-                pane: None,
-                witness: 0,
-                created_millis: 0,
-            })
-        })
-    }
-
-    fn cancel<'a>(
-        &'a self,
-        _key: &'a SessionKey,
-        _cli: Option<tauminus_domain::agent_launch::AgentCli>,
-        _pane: Option<tauminus_domain::LaunchPane>,
-        _launch: Option<&'a tauminus_domain::agent_launch::LaunchToken>,
-    ) -> BoxFuture<'a, Result<(), crate::ports::AgentRuntimeError>> {
-        Box::pin(async { Ok(()) })
-    }
-
-    fn locate_pane<'a>(
-        &'a self,
-        _key: &'a SessionKey,
-        _launch: Option<&'a tauminus_domain::agent_launch::LaunchToken>,
-    ) -> BoxFuture<'a, Result<Option<tauminus_domain::LaunchPane>, crate::ports::AgentRuntimeError>>
-    {
-        Box::pin(async { Ok(None) })
-    }
-
-    fn reconcile_one<'a>(
-        &'a self,
-        _host: &'a HostRef,
-        _binding: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<Option<crate::ports::Reconciled>, crate::ports::AgentRuntimeError>>
-    {
-        Box::pin(async { Ok(None) })
-    }
-
-    fn host_removed(&self, host: &HostRef) {
-        self.removed.lock().unwrap().push(host.clone());
-    }
-}
-
-/// Starts, over the real link: the agent records of a host whose monitored
-/// link drops stay listed and go stale, once per loss, and stay while the link
-/// returns; a host that is removed ends the watch and tells the runtime.
-#[tokio::test(start_paused = true)]
-async fn a_monitored_link_that_drops_keeps_the_agent_rows_and_marks_them_stale() {
-    use crate::agents::{AgentSessions, StartRequest};
-    use tauminus_domain::agent_launch::{AgentCli, AgentMode};
-    use tauminus_domain::agent_status::HostTime;
-
-    let mut rig = Rig::new(Snapshot::Fresh);
-    let first = rig.online().await;
-    let runtime = Arc::new(Sessions::default());
-    let sessions = Arc::new(AgentSessions::new(
-        Arc::clone(&runtime) as Arc<dyn crate::ports::AgentRuntime>,
-        Arc::new(crate::SessionManager::new(crate::SessionConfig::default())),
-        || HostTime(1),
-    ));
-    let host = HostRef::Saved(rig.host.clone());
-    let key = sessions
-        .start(StartRequest {
-            host: host.clone(),
-            cli: AgentCli::Codex,
-            mode: AgentMode::Required,
-            args: Vec::new(),
-            project: None,
-            folder: None,
-            executable: None,
-            orchestration: None,
-        })
-        .await
-        .unwrap();
-    let watch = sessions.watch_link(rig.host.clone(), rig.links.status(&rig.host));
-    let stale = || {
-        let rows = sessions.rows();
-        assert_eq!(rows.len(), 1, "the row is never removed");
-        assert_eq!(rows[0].key, key);
-        rows[0].state.is_stale()
-    };
-    let wait_for_stale = |expected: bool| async move {
-        timeout(STEP_TIMEOUT, async {
-            while stale() != expected {
-                // A sleep, so the paused clock moves and the timeout can end
-                // a wait that never comes.
-                sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("the row follows the link");
-    };
-    assert!(!stale(), "a link that is up reports no staleness");
-
-    // The monitored connection stops answering: the link is retried and the
-    // row goes stale, still listed.
-    *first.reply.lock().unwrap() = ProbeReply::Failed;
-    rig.links.wake();
-    rig.wait_for(|status| matches!(status, LinkStatus::Reconnecting { .. }))
-        .await;
-    wait_for_stale(true).await;
-
-    // The link is back. Staleness ends by evidence, not by a connection.
-    rig.wait_for(|status| matches!(status, LinkStatus::Connected(_)))
-        .await;
-    for _ in 0..10 {
-        tokio::task::yield_now().await;
-    }
-    assert!(stale());
-
-    // Removing the host ends the watch and the runtime forgets the host.
-    rig.links.remove(&rig.host);
-    timeout(STEP_TIMEOUT, watch).await.unwrap().unwrap();
-    assert_eq!(*runtime.removed.lock().unwrap(), [host]);
-    assert_eq!(sessions.rows().len(), 1);
 }

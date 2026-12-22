@@ -11,7 +11,6 @@
 //! recording reaches [`MAX_BYTES`], the recording stops there and says so.
 
 mod import;
-pub mod timeline;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -21,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use tauminus_domain::{
     Bookmark, MAX_BOOKMARK_TEXT, MAX_BOOKMARKS, RecordingMeta, SessionId, TerminalSize, Utf8Carry,
-    cast_header, cast_marker, cast_output, cast_resize,
+    cast_header, cast_output, cast_resize,
 };
 use thiserror::Error;
 use tracing::warn;
@@ -211,31 +210,6 @@ impl Recordings {
         initial: Option<String>,
         scope: (Option<String>, Option<String>),
     ) -> Result<RecordingMeta, RecordingError> {
-        self.start_with_origin(
-            session,
-            size,
-            title,
-            host,
-            initial,
-            timeline::RecordingOrigin {
-                project: scope.0,
-                session: scope.1,
-                agent: None,
-            },
-        )
-        .await
-    }
-
-    /// Only a native attachment identifies the agent whose evidence belongs in this cast.
-    pub async fn start_with_origin(
-        &self,
-        session: SessionId,
-        size: TerminalSize,
-        title: String,
-        host: Option<String>,
-        initial: Option<String>,
-        origin: timeline::RecordingOrigin,
-    ) -> Result<RecordingMeta, RecordingError> {
         if initial.as_ref().is_some_and(|i| i.len() > MAX_INITIAL) {
             return Err(RecordingError::TooLarge);
         }
@@ -249,8 +223,8 @@ impl Recordings {
             id: store.new_id(),
             title,
             host,
-            project: origin.project,
-            session: origin.session,
+            project: scope.0,
+            session: scope.1,
             started_ms,
             duration_ms: 0,
             bytes: 0,
@@ -268,8 +242,7 @@ impl Recordings {
             if active.contains_key(&session) {
                 return Err(RecordingError::AlreadyRecording);
             }
-            let recorder =
-                Recorder::start(Box::new(create), meta.clone(), size, initial, origin.agent)?;
+            let recorder = Recorder::start(Box::new(create), meta.clone(), size, initial)?;
             active.insert(session, recorder);
         }
         let recorder = Arc::clone(&self.active()[&session]);
@@ -431,7 +404,6 @@ enum Line {
 /// One recording in progress: the tap on the session, and the writer
 /// thread's queue.
 struct Recorder {
-    agent: Option<timeline::RecordingAgent>,
     started: Instant,
     state: Mutex<RecorderState>,
     bytes: AtomicU64,
@@ -460,7 +432,6 @@ impl Recorder {
         meta: RecordingMeta,
         size: TerminalSize,
         initial: Option<String>,
-        agent: Option<timeline::RecordingAgent>,
     ) -> Result<Arc<Self>, RecordingError> {
         let (queue, lines) = sync_channel::<Line>(QUEUE);
         let mut header = cast_header(size, meta.started_ms, &meta.title);
@@ -539,7 +510,6 @@ impl Recorder {
             })
             .map_err(|e| RecordingError::Store(e.to_string()))?;
         Ok(Arc::new(Self {
-            agent,
             started: Instant::now(),
             state: Mutex::new(RecorderState {
                 carry: Utf8Carry::default(),

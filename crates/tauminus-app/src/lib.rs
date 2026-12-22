@@ -26,15 +26,11 @@ mod git_changes;
 pub mod guard_broker;
 #[cfg(any(test, feature = "testing"))]
 pub mod helper_host;
-#[cfg(feature = "testing")]
-pub use tmux::herdr::tests::two_terminal_herdr_fixture;
 pub mod history;
 mod host_access;
 pub mod host_install;
 pub mod host_links;
-pub mod host_settings;
 mod hosts;
-pub mod inventory;
 pub mod layout;
 pub mod link_settings;
 pub mod listeners;
@@ -58,7 +54,6 @@ mod ssh;
 pub mod state;
 pub mod sync;
 mod telnet;
-mod tmux;
 mod triggers;
 pub mod trust;
 pub mod vault;
@@ -99,9 +94,9 @@ pub use project_files::{
     ProjectListing, ProjectScope, RangeOutcome, ReadOutcome, SaveGate, WriteOptions, WriteOutcome,
 };
 pub use projects::{
-    AddedProject, BROWSE_LIMIT, Browse, BrowsedFolder, ForgeLookup, GitInfo,
-    OrchestratedTaskWorktree, OrchestrationCheckout, PathRefusal, ProjectEntry, ProjectMark,
-    Projects, ProjectsError, TaskCheckout, TaskWorktree, TaskWorktreeError,
+    AddedProject, BROWSE_LIMIT, Browse, BrowsedFolder, ForgeLookup, GitInfo, PathRefusal,
+    ProjectEntry, ProjectMark, Projects, ProjectsError, TaskCheckout, TaskWorktree,
+    TaskWorktreeError,
 };
 pub use serial::SerialSessions;
 pub use session::{
@@ -113,10 +108,4 @@ pub use snippets::{Skipped, SnippetBook, SnippetBookError, startup_text};
 pub use ssh::{SshOpenError, SshSessions};
 pub use sync::{SyncRunError, SyncService, SyncServiceError, Syncer};
 pub use telnet::TelnetSessions;
-pub use tmux::herdr::{HerdrChange, HerdrError, HerdrScreen};
-pub use tmux::{
-    AttachRequest, Attached, AttachedHow, COMMAND_DEADLINE, Change, ControlId, CreateProgress,
-    EndOutcome, HerdrOrigin, MAX_PAGE, Opened, PaneLaunch, ScreenProof, TabWindow, TmuxError,
-    TmuxSessions, TopologyEvent, TopologySink, WindowPage,
-};
 pub use triggers::{Prepared, TriggerBook, TriggerBookError};

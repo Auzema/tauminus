@@ -4,9 +4,8 @@
 // An in-memory Agents list for the e2e build and the unit tests. It keeps
 // the rules of the backend that the view depends on: every start is a
 // session of its own and two never merge, a lost link marks a host's rows
-// stale and removes none, a host where nothing reports status lists its
-// sessions as Unknown and says so, at most 64 sessions are attached at
-// once, and the list streams every row first, then one change per update.
+// stale and removes none, a terminal that ends takes its row with it, at
+// most 64 sessions are attached at once, and the list streams every row first, then one change per update.
 
 import {
   type AgentAttentionView,
@@ -16,27 +15,23 @@ import {
   type AgentListEventView,
   type AgentRowView,
   type AgentsClient,
-  type AgentStartResultView,
   type AgentStartView,
-  type LaunchModeView,
   type YoloPolicyView,
   agentKeyId,
 } from "./agents.ts";
 import type { AgentCapabilitiesView, ErrorCode, HostFamilyView, SupportView } from "./bindings.ts";
 import { SessionCommandError } from "./sessions.ts";
-import { createFakeAgentSession } from "./fake-runtime.ts";
 import { readSeed, type SeedAgentQuestion } from "./fake-seed.ts";
 import type { TerminalSession } from "./sessions.ts";
 
 /** Sessions attached at once, as the backend caps them. */
 export const MAX_ATTACHED = 64;
 
-/** What the backend says of a host where nothing reports status. */
-export const NOTHING_TRACKED =
-  "Nothing reports agent status on this host: the sessions Tauminus started or attached are listed, as Unknown";
-export const HOOKS_TRACKED = "Hook events report status on this host";
-
-const INSTANCE = "tmux:4242:1700000000";
+/** What the backend says reports the status of a row, by whether its terminal is open. */
+export const ATTACHED_TRACKED =
+  "The agent's terminal is read; hook events and process exits are not read";
+export const DETACHED_TRACKED =
+  "Status is read only while the agent's terminal is open; hook events and process exits are not read";
 
 function failure(code: ErrorCode, message: string): SessionCommandError {
   return new SessionCommandError({ code, message });
@@ -119,22 +114,15 @@ export class FakeAgents implements AgentsClient {
   removeHook(): Promise<void> {
     return Promise.reject(new Error("No such hook entry"));
   }
-  readonly #createSession: typeof createFakeAgentSession | undefined;
-  constructor(createSession?: typeof createFakeAgentSession) {
-    this.#createSession = createSession;
-  }
   readonly #rows = new Map<string, AgentRowView>();
   readonly #sessions = new Map<number, AgentKeyView>();
   readonly #offers = new Map<number, AgentInputConfirmationView>();
   #nextOffer = 0;
   readonly #listeners = new Set<(event: AgentListEventView) => void>();
-  /** Hosts whose hooks report; `null` is this computer. */
-  readonly #hooks = new Set<string | null>();
   #next = 0;
   now = 1_700_000_000_000;
   /** Every start asked for, in order, and every cancel. */
   readonly starts: AgentStartView[] = [];
-  readonly #orchestration = new Set<string>();
   readonly cancels: AgentKeyView[] = [];
   readonly #awaitingReport = new Set<string>();
   /** Every key this device was told it showed, in order. */
@@ -234,7 +222,6 @@ export class FakeAgents implements AgentsClient {
     this.#sessions.clear();
     this.#offers.clear();
     this.#listeners.clear();
-    this.#hooks.clear();
     this.#next = 0;
     this.starts.length = 0;
     this.cancels.length = 0;
@@ -279,25 +266,21 @@ export class FakeAgents implements AgentsClient {
     return Promise.resolve(this.capabilityRows ?? defaultCapabilities(family));
   }
 
-  async start(request: AgentStartView): Promise<AgentStartResultView> {
-    this.starts.push(request);
-    const key = this.#add(request, null);
-    if (!request.orchestration) return key;
-    this.#orchestration.add(agentKeyId(key));
-    return { ...key, orchestrationActive: true };
-  }
-
-  orchestrationActive(key: AgentKeyView): Promise<boolean> {
-    return Promise.resolve(this.#orchestration.has(agentKeyId(key)));
-  }
-
-  revokeOrchestration(key: AgentKeyView): Promise<boolean> {
-    return Promise.resolve(this.#orchestration.delete(agentKeyId(key)));
-  }
-
   openPlain(request: AgentStartView): AgentKeyView {
     this.starts.push(request);
-    return this.#add(request, null, true);
+    this.#next += 1;
+    const key = { hostId: request.hostId, instance: "plain:" + this.#next, runtimeId: "pty" };
+    const row = this.#fresh(key, request.cli, request.projectId, null, true);
+    if (
+      request.hostId === null &&
+      this.policy.enabled &&
+      this.policy.selected.includes(request.cli)
+    )
+      row.launchMode = "yolo";
+    else row.launchMode = "normal";
+    this.#rows.set(agentKeyId(key), row);
+    this.#emit({ kind: "row", row });
+    return key;
   }
 
   list(onEvent: (event: AgentListEventView) => void): Promise<() => void> {
@@ -315,37 +298,11 @@ export class FakeAgents implements AgentsClient {
     return Promise.resolve();
   }
 
-  async resume(key: AgentKeyView): Promise<AgentKeyView> {
-    const row = this.#row(key);
-    if (row.cli === null || row.conversation === null) {
-      return Promise.reject(failure("not_allowed", "this session has no conversation to resume"));
-    }
-    const request: AgentStartView = {
-      hostId: key.hostId,
-      cli: row.cli,
-      args: [],
-      projectId: row.projectId,
-      folder: null,
-      executable: null,
-    };
-    this.starts.push(request);
-    const mode = "normal";
-    return this.#add(request, row.conversation, false, mode);
-  }
-
   seen(key: AgentKeyView, device: "desktop" | "phone" = "desktop", serial?: string): Promise<void> {
     this.seenCalls.push(key);
     if (serial === undefined || this.#row(key).resultSerial === serial)
       this.#change(key, device === "phone" ? { phoneUnseen: false } : { unseen: false });
     return Promise.resolve();
-  }
-
-  /** Hook events report status on `hostId` from now on. */
-  trackHooks(hostId: string | null): void {
-    this.#hooks.add(hostId);
-    for (const row of this.#rows.values()) {
-      if (row.key.hostId === hostId) this.#change(row.key, { tracked: HOOKS_TRACKED });
-    }
   }
 
   /** Evidence arrived for `key`: the fields it changed. */
@@ -391,19 +348,18 @@ export class FakeAgents implements AgentsClient {
         `at most ${MAX_ATTACHED} agent sessions can be attached at once: detach one first`,
       );
     }
-    this.#change(key, { attached: true });
+    this.#change(key, { attached: true, tracked: ATTACHED_TRACKED });
   }
 
-  /** The stream of `key` ended: the row stays, stale. */
+  /** The connection of `key` was lost: the row stays, stale. */
   detach(key: AgentKeyView): void {
-    this.#change(key, { attached: false, stale: true });
+    this.#change(key, { attached: false, stale: true, tracked: DETACHED_TRACKED });
   }
 
-  /** The runtime confirmed the session is gone. */
+  /** The terminal of `key` ended. */
   remove(key: AgentKeyView): void {
     this.#row(key);
     this.#rows.delete(agentKeyId(key));
-    this.#orchestration.delete(agentKeyId(key));
     this.#awaitingReport.delete(agentKeyId(key));
     this.#emit({ kind: "removed", key });
   }
@@ -417,52 +373,12 @@ export class FakeAgents implements AgentsClient {
    * the host gives it: two devices that find one session hold one key. Its
    * row starts as the backend's does, unknown and not seen-marked.
    */
-  restore(key: AgentKeyView, cli: AgentRowView["cli"], pane: number | null = null): void {
+  restore(key: AgentKeyView, cli: AgentRowView["cli"]): void {
     if (this.#rows.has(agentKeyId(key))) throw failure("already_exists", "the key has a row");
     this.#next += 1;
-    const row = this.#fresh(key, cli, null, null, pane, false);
+    const row = this.#fresh(key, cli, null, null, false);
     this.#rows.set(agentKeyId(key), row);
     this.#emit({ kind: "row", row });
-  }
-
-  #add(
-    request: AgentStartView,
-    conversation: string | null,
-    plain = false,
-    resumeMode?: LaunchModeView,
-  ): AgentKeyView {
-    const mode =
-      resumeMode ??
-      (request.hostId === null &&
-      !request.orchestration &&
-      this.policy.enabled &&
-      this.policy.selected.includes(request.cli)
-        ? "yolo"
-        : "normal");
-    this.#next += 1;
-    const made = plain
-      ? {
-          key: { hostId: request.hostId, instance: "plain:" + this.#next, runtimeId: "pty" },
-          pane: null,
-        }
-      : request.hostId && this.#createSession
-        ? this.#createSession(request.hostId, request.cli, request.folder)
-        : {
-            key: { hostId: request.hostId, instance: INSTANCE, runtimeId: `$${this.#next}` },
-            pane: null,
-          };
-    const row = this.#fresh(
-      made.key,
-      request.cli,
-      request.projectId,
-      conversation,
-      made.pane,
-      plain,
-    );
-    row.launchMode = mode;
-    this.#rows.set(agentKeyId(made.key), row);
-    this.#emit({ kind: "row", row });
-    return made.key;
   }
 
   /** A new row, as the backend makes one: it takes the next start order. */
@@ -471,15 +387,13 @@ export class FakeAgents implements AgentsClient {
     cli: AgentRowView["cli"],
     projectId: string | null,
     conversation: string | null,
-    pane: number | null,
     plain: boolean,
   ): AgentRowView {
-    const hooks = this.#hooks.has(key.hostId);
     return {
       key,
       cli,
       projectId,
-      activity: plain || hooks ? "starting" : "unknown",
+      activity: plain ? "starting" : "unknown",
       inputKind: null,
       question: null,
       askedMs: null,
@@ -493,8 +407,7 @@ export class FakeAgents implements AgentsClient {
       resultSerial: "0",
       cancelReport: 0,
       conversation,
-      tracked: hooks ? HOOKS_TRACKED : NOTHING_TRACKED,
-      pane,
+      tracked: plain ? ATTACHED_TRACKED : DETACHED_TRACKED,
       startOrder: fakeStartOrder(this.#next),
     };
   }
@@ -526,27 +439,27 @@ export function fakeStartOrder(sequence: number): string {
   return `0000000000000000000l${sequence.toString(16).padStart(16, "0")}`;
 }
 
-export const fakeAgents = new FakeAgents(createFakeAgentSession);
+export const fakeAgents = new FakeAgents();
 
 for (const { key, cli, activity, result, projectId } of readSeed()?.agentSessions ?? []) {
   fakeAgents.restore(key, cli);
   fakeAgents.report(key, { activity, result, projectId });
 }
 
-for (const question of readSeed()?.agentQuestions ?? []) {
-  fakeAgents.restore(question.key, question.cli, question.pane);
-  fakeAgents.report(question.key, {
-    projectId: question.project,
-    activity: "needsInput",
-    inputKind: "question",
-    source: "osc7501",
-    question: question.text,
-  });
+const unasked = [...(readSeed()?.agentQuestions ?? [])];
+
+/** The seeded question the agent of `request` asks, given to one launch only. */
+export function nextSeedQuestion(request: AgentStartView): SeedAgentQuestion | undefined {
+  const at = unasked.findIndex(
+    ({ hostId, projectId, cli }) =>
+      hostId === request.hostId && projectId === request.projectId && cli === request.cli,
+  );
+  return at < 0 ? undefined : unasked.splice(at, 1)[0];
 }
 
 /** Advertise one question on this stream and acknowledge an answer after its write succeeds. */
 export function connectFakeQuestion(
-  question: SeedAgentQuestion,
+  question: { key: AgentKeyView; keys: [string, string][] },
   terminal: Pick<TerminalSession, "id" | "write">,
   output: (bytes: Uint8Array) => void,
 ): (key: AgentKeyView, revision: string, hotkey: string) => Promise<void> {

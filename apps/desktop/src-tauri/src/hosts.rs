@@ -1304,7 +1304,7 @@ pub(crate) async fn host_delete(
     forwards: State<'_, Arc<Forwards>>,
     files: State<'_, Arc<Files>>,
     settings: State<'_, crate::settings::Settings>,
-    installs: State<'_, crate::runtime_install::InstallState>,
+    state: State<'_, crate::settings::StateDb>,
     guard: State<'_, crate::guard::GuardState>,
     id: String,
 ) -> Result<HostsView, CommandError> {
@@ -1317,11 +1317,11 @@ pub(crate) async fn host_delete(
         })
         .await;
     if removed {
-        // The host's install rows and slot go with it (ADR 0042).
-        if let Some(installs) = &installs.0 {
-            installs
-                .forget(&tauminus_domain::HostRef::Saved(id.clone()))
-                .await;
+        // The install rows an older build kept for the host go with it (ADR 0042).
+        if let Ok(store) = &state.store
+            && let Err(error) = store.delete_install_runs(format!("ssh:{id}")).await
+        {
+            tracing::warn!(%error, "could not drop a deleted host's install rows");
         }
         // And the guard helper's noexec mark: a verdict about a host that is gone.
         if let Some(guard) = &guard.0 {

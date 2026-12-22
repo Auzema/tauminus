@@ -37,7 +37,8 @@ for (const { name, native, update } of [
       const dismiss = hint.getByRole("button", { name: "Dismiss hint" });
       const screen = frame(page).focusedScreen;
       const prompt = screen.getByText("$", { exact: true }).last();
-      const output = screen.getByText("LAYOUT", { exact: true });
+      // The echoed command can show the word in a span of its own; the output is the last.
+      const output = screen.getByText("LAYOUT", { exact: true }).last();
       await expect(prompt).toBeInViewport({ ratio: 1 });
       await expect(dismiss).toBeInViewport({ ratio: 1 });
       await page.getByRole("textbox", { name: "Command" }).fill("echo LAYOUT");
@@ -467,25 +468,4 @@ test("a disconnected phone terminal explains the input lock and accepts no termi
   await page.keyboard.type("unsent-phone-input");
   await page.keyboard.press("Enter");
   await expect(ui.focusedScreen).not.toContainText("unsent-phone-input");
-});
-
-test("the phone keeps the tmux window bar above the focused pane", async ({ page }) => {
-  await page.goto("/");
-  const ui = frame(page);
-  await expect(ui.focusedScreen).toContainText("$");
-  await ui.addHost({ name: "work box", address: "reconnect.test" });
-  await ui.connectHost("work box");
-  await expect(ui.focusedScreen).toContainText("Welcome to reconnect.test");
-  await palette(page).runFromHeader("Attach tmux session ops");
-  const bar = page.getByRole("tablist", { name: "tmux windows in work box" });
-  await expect(bar).toBeVisible();
-  await page.setViewportSize(phone);
-  await expect(bar).toBeVisible();
-  await expect(bar.getByRole("tab")).toHaveCount(6);
-  const top = await bar.boundingBox();
-  const pane = await ui.focusedPane.boundingBox();
-  if (!top || !pane) throw new Error("Missing tmux window bar or pane");
-  expect(top.y + top.height).toBeLessThanOrEqual(pane.y + 1);
-  expect(top.x).toBeGreaterThanOrEqual(0);
-  expect(top.x + top.width).toBeLessThanOrEqual(phone.width);
 });

@@ -1,20 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import type {
-  ConnectionView,
-  FreshnessView,
-  HostLinkClient,
-  HostRuntimeView,
-  LinkView,
-} from "./host-links.ts";
+import type { ConnectionView, FreshnessView, HostLinkClient, LinkView } from "./host-links.ts";
 import { type SessionClient, SessionCommandError } from "./sessions.ts";
 
-/** The retry deadline and runtime observation supplied by an e2e host. */
+/** The retry deadline and sign-in check supplied by an e2e host. */
 export interface FakeLinkFixture {
   retryAfterMs?: number;
-  runtime?: HostRuntimeView;
-  runtimes?: string[];
+  /** Why a connected host's sign-in could not be confirmed. */
+  unconfirmed?: string;
 }
 
 declare global {
@@ -33,9 +27,11 @@ const hosts = new Map<string, FakeLink>();
  * A status as the backend's tracker builds it: live while a fresh state is
  * in, cached from the moment it left that, and never read before the first.
  */
-function view(previous: LinkView, connection: ConnectionView, runtime?: HostRuntimeView): LinkView {
+function view(previous: LinkView, connection: ConnectionView): LinkView {
   const before = previous.kind === "status" ? previous : undefined;
-  const live = connection.kind === "connected" && runtime?.kind === "running";
+  const connected = connection.kind === "connected";
+  const unconfirmed = (connected && globalThis.tauminusLink?.unconfirmed) || null;
+  const live = connected && unconfirmed === null;
   const was = before?.freshness ?? { kind: "neverRead" };
   const freshness: FreshnessView = live
     ? { kind: "live", atMs: Date.now() }
@@ -45,11 +41,8 @@ function view(previous: LinkView, connection: ConnectionView, runtime?: HostRunt
   return {
     kind: "status",
     connection,
-    runtime: runtime ?? before?.runtime ?? { kind: "unchecked" },
     freshness,
-    runtimes: live ? (globalThis.tauminusLink?.runtimes ?? []) : (before?.runtimes ?? []),
-    survivesLogout: "unknown",
-    survivesReboot: "unknown",
+    unconfirmed,
   };
 }
 
@@ -69,23 +62,15 @@ function linkFor(id: string): FakeLink {
   return link;
 }
 
-function publish(link: FakeLink, connection: ConnectionView, runtime?: HostRuntimeView): void {
+function publish(link: FakeLink, connection: ConnectionView): void {
   clearTimeout(link.retry);
   link.retry = undefined;
-  link.status = view(link.status, connection, runtime);
+  link.status = view(link.status, connection);
   for (const listener of link.listeners) listener(link.status);
 }
 
-/** A successful transport can still have an unreadable runtime. */
 function restored(link: FakeLink): void {
-  publish(
-    link,
-    { kind: "connected" },
-    globalThis.tauminusLink?.runtime ?? {
-      kind: "checkFailed",
-      reason: "Current remote state is unavailable.",
-    },
-  );
+  publish(link, { kind: "connected" });
 }
 
 export const fakeHostLinks: HostLinkClient = {
@@ -121,9 +106,7 @@ export function observeFakeSessions(sessions: SessionClient): SessionClient {
   return {
     ...sessions,
     async open(spec, size, events) {
-      if (spec.kind !== "host" && spec.kind !== "runtime" && spec.kind !== "runtime-new") {
-        return sessions.open(spec, size, events);
-      }
+      if (spec.kind !== "host") return sessions.open(spec, size, events);
       const link = linkFor(spec.hostId);
       if (connectionOf(link) === "disabled") {
         throw new SessionCommandError({ code: "not_allowed", message: "This host is disabled" });

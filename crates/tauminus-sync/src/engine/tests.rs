@@ -992,10 +992,6 @@ async fn seed_device_local_state(directory: &Path) -> Arc<tauminus_store::state:
         .put_setting("agents.mode.local".into(), "full-access".into())
         .await
         .unwrap();
-    state
-        .put_mapping("mapping-session-canary".into(), "alpha".into())
-        .await
-        .unwrap();
     let session = SessionRecord {
         id: "fixture-228-local-session".into(),
         host_id: "h1".into(),
@@ -1108,7 +1104,6 @@ async fn device_layout_seen_marks_agent_mode_and_sessions_stay_out_of_sync() {
             "layout-canary",
             "agents.mode.local",
             "full-access",
-            "mapping-session-canary",
             "device-project-canary",
             "fixture-228-local-session",
             "fixture-228-device-status",

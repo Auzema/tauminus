@@ -888,8 +888,6 @@ pub(crate) enum LifecycleEvent {
     QuitRequested,
     /// The user clicked the native notification for this agent session.
     AgentNoticeOpened { key: crate::agents::AgentKeyView },
-    /// An agent registered a worktree. Read the project's current list from Git.
-    TaskWorktreesChanged { project_id: String },
     /// The main window was hidden into the tray.
     HiddenToTray,
     /// The main window was restored from the tray.

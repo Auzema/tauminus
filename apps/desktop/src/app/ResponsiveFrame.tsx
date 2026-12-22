@@ -150,7 +150,7 @@ function PhoneWorkspace({
     previousScreen.current = screen;
   }, [screen]);
   const dismiss = () => go("Terminal");
-  const { open, opening, dialog } = useOpenRow(shell, dismiss);
+  const open = useOpenRow(shell, dismiss);
   const inspectorOverlay = frame.inspectorOverlay !== undefined && (
     <Sheet side="right" label="Inspector" onClose={() => frame.onCloseInspectorOverlay?.()}>
       <div className="flex h-full min-h-0 flex-col pt-10">{frame.inspectorOverlay}</div>
@@ -169,16 +169,7 @@ function PhoneWorkspace({
   else if (active === "Hosts") body = hosts;
   else if (active === "Agents")
     body = shell.agentSessions ? (
-      <>
-        <AgentsList
-          phone
-          store={shell.agentSessions}
-          shell={shell}
-          open={(row) => void open(row)}
-          opening={opening}
-        />
-        {dialog}
-      </>
+      <AgentsList phone store={shell.agentSessions} shell={shell} open={open} />
     ) : (
       <p className="p-4">Agent sessions unavailable</p>
     );

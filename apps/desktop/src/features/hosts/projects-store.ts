@@ -140,28 +140,6 @@ export class ProjectsStore {
     return this.#needClient().taskWorktrees(id);
   }
 
-  /** Rebind an agent's original checkout to the saved host's current SSH connection. */
-  async refreshAgentCheckout(hostId: string, original: TaskCheckoutSelection) {
-    const sameProject = () =>
-      this.#snapshot.projects.some(
-        (project) =>
-          project.id === original.projectId &&
-          project.host === hostId &&
-          project.hostKnown &&
-          project.path === original.projectPath,
-      );
-    if (!sameProject()) return undefined;
-    const entries = await this.taskWorktrees(original.projectId);
-    if (!sameProject()) return undefined;
-    const signature = /^\d+:(.+)$/u.exec(original.identity)?.[1];
-    const entry = entries.find(
-      (item) => item.path === original.path && item.branch === original.branch,
-    );
-    if (!entry?.identity || !signature || /^\d+:(.+)$/u.exec(entry.identity)?.[1] !== signature)
-      return undefined;
-    return { ...original, identity: entry.identity };
-  }
-
   /** Capture the registered checkout at command start, before reading any diagnostic. */
   taskPortChecker(id: string, directory: string) {
     const project = this.#snapshot.projects.find((p) => p.id === id && p.host === null);

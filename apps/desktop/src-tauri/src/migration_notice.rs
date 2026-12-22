@@ -222,7 +222,7 @@ fn text_of(items: &[Item], more: u32, inventory: &Inventory) -> Option<String> {
     };
     Some(format!(
         "Tauminus no longer joins a tmux session when it connects. These had one: {}{rest}. \
-         The sessions are still on the hosts. Open one with the command palette: Attach tmux session.",
+         The sessions are still on the hosts. Open a terminal on the host to attach to one.",
         listed.join(", ")
     ))
 }

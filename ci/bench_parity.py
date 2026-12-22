@@ -69,9 +69,6 @@ def workloads(platform):
         rules["processTree"] = {"idle30s": SIZE}
     if platform == "Linux":
         rules["processTree"]["windowMapped"] = MS
-        rules["sessionLoad"] = {"backendPeak": ("bytes", "<", 128 * 1024 * 1024),
-                                "webPeak": SIZE, "idleCpu": ("%", "<", 1),
-                                "statusP95": ("ms", "<", 100)}
     return rules
 
 

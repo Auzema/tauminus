@@ -499,7 +499,7 @@ export function descendants(groups: readonly GroupView[], id: string): Set<strin
  * - Agent forwarding and environment variables: only the SSH shell
  *   (`Connection::open_shell` in tauminus-ssh). Mosh signs in with a script
  *   run without them, and its terminal sets only the locale.
- * - Character set: the SSH shell and tmux attach, and `Inventory::telnet_target`.
+ * - Character set: the SSH shell, and `Inventory::telnet_target`.
  *   A Mosh terminal is always UTF-8.
  * - History: `records_history`, asked for every saved host's commands.
  */

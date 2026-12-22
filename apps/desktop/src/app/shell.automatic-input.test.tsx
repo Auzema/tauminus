@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { connectedLink, reconnectingLink, unreachableLink } from "@/features/hosts/test-support.ts";
+import { connectedLink, unreachableLink } from "@/features/hosts/test-support.ts";
 import { HostToolsDialog } from "@/features/hosts/HostToolsDialog.tsx";
 import { afterEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
@@ -706,7 +706,7 @@ it("counts trigger refusals without typing into an agent that needs input", asyn
 const projectPrompt = (authority: string) =>
   "\r\n\x1b]133;A\x07\x1b]7;file://" + authority + "/srv/work/src\x07$ \x1b]133;B\x07";
 
-it("completes a literal file through the send gate of the selected SSH project tmux pane", async () => {
+it("completes a literal file through the send gate of the selected SSH project pane", async () => {
   const hosts = fakeHosts();
   const {
     hosts: [host],
@@ -715,7 +715,6 @@ it("completes a literal file through the send gate of the selected SSH project t
     hosts: () => [host!.id],
     folders: [{ host: host!.id, path: "/srv/work" }],
   });
-  const key = { instance: "tmux:123:456", runtimeId: "$1" };
   const launches: string[] = [];
   const writes: string[] = [];
   let output!: (data: Uint8Array) => void;
@@ -723,14 +722,6 @@ it("completes a literal file through the send gate of the selected SSH project t
     async open(spec, size, events) {
       launches.push(spec.kind);
       const session = await fakeSessions.open({ kind: "local", project: "home" }, size, events);
-      events.runtime?.attached({
-        path: "control",
-        key,
-        witness: 18,
-        control: 17,
-        windows: [],
-        total: 0,
-      });
       output = (part) => events.onOutput(part);
       session.writeAutomatic = async (typed) => {
         writes.push(typed);
@@ -756,23 +747,24 @@ it("completes a literal file through the send gate of the selected SSH project t
     path: "/srv/work",
     name: "Project",
   });
-  expect(shell.tabs.newTerminalIn(added, undefined, "tmux").ok).toBe(true);
+  expect(shell.tabs.newTerminalIn(added).ok).toBe(true);
   const [pane] = await mount(shell);
-  expect(launches).toContain("runtime-new");
-  expect(pane!.spec).toMatchObject({ kind: "runtime", hostId: host!.id, project: added.id });
+  expect(launches).toContain("host");
+  expect(pane!.spec).toMatchObject({ kind: "host", hostId: host!.id, project: added.id });
   const show = async (text: string) => {
     output(new TextEncoder().encode(text));
     await new Promise<void>((done) => pane!.terminal.write("", done));
   };
-  await show(projectPrompt("[2001:db8::8]") + "cat year");
-  expect(await pane!.complete()).toBe(false);
-  pane!.acceptCompletion();
-  expect(listing).not.toHaveBeenCalled();
-  expect(writes).toEqual([]);
   await show(projectPrompt("[2001:db8::7]") + "cat lib++/lib");
   expect(await pane!.complete()).toBe(true);
   pane!.acceptCompletion();
   await expect.poll(() => writes).toEqual(["stdc++.so "]);
+  // Another host's prompt in the same pane: its folder is not this project's.
+  await show(projectPrompt("[2001:db8::8]") + "cat year");
+  expect(await pane!.complete()).toBe(false);
+  pane!.acceptCompletion();
+  expect(listing).toHaveBeenCalledTimes(1);
+  expect(writes).toEqual(["stdc++.so "]);
   await show(projectPrompt("[2001:db8::7]") + "cat year");
   expect(await pane!.complete()).toBe(true);
   pane!.acceptCompletion();
@@ -787,62 +779,6 @@ it("completes a literal file through the send gate of the selected SSH project t
     [added.id, "src/year=2026"],
   ]);
   expect(gate).toHaveBeenCalled();
-});
-
-it("runs startup on a newly created runtime and reattaches after link recovery without rerunning it", async () => {
-  const hosts = fakeHosts();
-  const snippets = fakeSnippets(() => ["snippet-1"]);
-  await snippets.save({ name: "Startup", body: "startup-probe" });
-  const {
-    hosts: [host],
-  } = await hosts.saveHost({ label: "Build", address: "reconnect.test", startup: ["snippet-1"] });
-  const key = { instance: "tmux:123:456", runtimeId: "$1" };
-  let status: ((value: LinkView) => void) | undefined;
-  let drop: (() => void) | undefined;
-  const kinds: string[] = [];
-  const attachedKeys: (typeof key)[] = [];
-  const writes: number[] = [];
-  const sessions: SessionClient = {
-    async open(spec, size, events) {
-      kinds.push(spec.kind);
-      if (spec.kind === "runtime-new") events.runtime?.created({ key, witness: 500 });
-      if (spec.kind === "runtime") attachedKeys.push(spec.key);
-      const session = await fakeSessions.open({ kind: "local", project: "home" }, size, events);
-      drop = () => events.onExit(null, true);
-      session.writeAutomatic = async (data) => {
-        if (data.includes("startup-probe")) writes.push(session.id);
-        return allowed;
-      };
-      // A reattach's client marks its first screen, which opens a cached pane.
-      if (spec.kind === "runtime") setTimeout(() => events.onOutput(new Uint8Array(0)), 0);
-      return session;
-    },
-  };
-  const startup = vi.spyOn(snippets, "startup");
-  const shell = make(() => allowed, hosts, snippets, sessions, {
-    subscribe: (_id, listener) => {
-      status = listener;
-      return () => {};
-    },
-    reconnect: async () => {},
-    cancel: async () => {},
-    disable: async () => {},
-  });
-  await shell.hosts.load();
-  shell.workspace.newTab(HOME_TERMINAL, { kind: "runtime-new", hostId: host!.id, label: "Build" });
-  const [pane] = await mount(shell);
-  const first = pane!.sessionId;
-  await vi.waitFor(() => expect(writes).toEqual([first]));
-  drop!();
-  expect(pane!.getStatus().kind).toBe("cached");
-  status!(reconnectingLink(1, Date.now()));
-  status!(connectedLink());
-  await vi.waitFor(() => expect(pane!.getStatus().kind).toBe("running"));
-  expect(pane!.sessionId).not.toBe(first);
-  expect(kinds).toEqual(["runtime-new", "runtime"]);
-  expect(attachedKeys).toEqual([key]);
-  expect(startup).toHaveBeenCalledOnce();
-  expect(writes).toEqual([first]);
 });
 
 it.each([false, true])(

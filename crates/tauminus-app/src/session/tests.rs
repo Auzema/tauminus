@@ -124,8 +124,6 @@ struct RecordingSink {
     exits: Arc<Mutex<Vec<Option<u32>>>>,
     lost: Arc<AtomicUsize>,
     closed: Arc<AtomicBool>,
-    /// How many batches were sent at each mark of a complete first screen.
-    drawn: Arc<Mutex<Vec<usize>>>,
 }
 
 impl RecordingSink {
@@ -170,11 +168,6 @@ impl OutputSink for RecordingSink {
 
     fn send_lost(&self) {
         self.lost.fetch_add(1, Ordering::Relaxed);
-    }
-
-    fn send_drawn(&self) {
-        let at = lock(&self.batches).len();
-        lock(&self.drawn).push(at);
     }
 }
 
@@ -338,25 +331,6 @@ async fn output_order_is_preserved_across_batches() {
         .unwrap();
     settle().await;
     assert_eq!(h.sink.output(), expected);
-}
-
-#[tokio::test(start_paused = true)]
-async fn the_first_screens_mark_follows_the_output_held_before_it() {
-    let h = Harness::new(config());
-    let (_, remote) = h.open_ok();
-    // The screen comes in reads that the pump holds to coalesce them.
-    output(&remote, b"scr").await;
-    tokio::task::yield_now().await;
-    output(&remote, b"een").await;
-    remote.events.send(TerminalEvent::Drawn).await.unwrap();
-    output(&remote, b"next").await;
-    tokio::time::sleep(Duration::from_millis(20)).await;
-    // All of the screen went out before the mark, and nothing after it did.
-    let batches = h.sink.batches();
-    let at = lock(&h.sink.drawn).clone();
-    assert_eq!(at.len(), 1);
-    assert_eq!(batches[..at[0]].concat(), b"screen");
-    assert_eq!(batches[at[0]..].concat(), b"next");
 }
 
 #[tokio::test(start_paused = true)]
@@ -863,7 +837,6 @@ async fn a_desktop_permit_reserved_before_handoff_cannot_admit_input_after_it() 
         id,
         permit,
         "old".into(),
-        false,
         (
             Box::new(|_| panic!("revoked input reached writer")),
             Box::new(|_| {}),
@@ -1363,7 +1336,7 @@ async fn queued_device_input_and_resize_need_control_when_the_writer_resumes() {
         .unwrap();
     lock(&bindings.0).remove(&(11, id));
     assert!(remote.input.recv().await.unwrap().at_writer().is_none());
-    // Tmux can still hold this resize while waiting for a reply that will never come.
+    // A transport can still hold this resize while waiting for a reply that will never come.
     let unanswered_resize = remote.input.recv().await.unwrap();
     assert!(unanswered_resize.clone().at_writer().is_none());
     assert!(lock(&tap.sizes).is_empty());

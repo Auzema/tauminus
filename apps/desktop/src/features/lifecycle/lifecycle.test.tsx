@@ -12,7 +12,6 @@ import { Workbench } from "@/app/workbench.ts";
 import { specFor } from "@/features/workspace/session-place.ts";
 import { tooltipText } from "@/design/Tooltip.tsx";
 import { resetTheme } from "@/design/test-support.tsx";
-import { connectedLink, connectingLink, unreachableLink } from "@/features/hosts/test-support.ts";
 import { SettingsDialog } from "@/features/settings-dialog/SettingsDialog.tsx";
 import { NO_TRAY_CLOSE_REASON } from "@/features/settings-dialog/catalog.ts";
 import { FakeLifecycle } from "@/ipc/fake-lifecycle.ts";
@@ -27,7 +26,6 @@ import type {
   ForwardsClient,
   HostLinkClient,
   HostView,
-  LinkView,
   SessionClient,
   SettingsClient,
   TerminalSession,
@@ -293,8 +291,6 @@ describe("window lifecycle, tray, Close and Quit (#145)", () => {
         };
       },
       hosts: [staging, edge],
-      links: new Map(),
-      inventory: new Map(),
       activeForwards: 2,
       transfers: [transfer],
     });
@@ -307,76 +303,11 @@ describe("window lifecycle, tray, Close and Quit (#145)", () => {
     await expect.element(page.getByText("1 plain SSH session on edge")).toBeVisible();
   });
 
-  it("an offline tmux host reads 'last seen <time>, state unknown until reconnect'", async () => {
-    const devBox = makeHost("h-dev", "dev-box");
-    const prodBox = makeHost("h-prod", "prod-box");
-    const impact = computeQuitImpact({
-      tabs: [],
-      specOf: () => undefined,
-      hosts: [devBox, prodBox],
-      links: new Map<string, LinkView>([
-        ["h-dev", connectedLink()],
-        ["h-prod", unreachableLink(1_700_000_000_000, "timeout")],
-      ]),
-      inventory: new Map([
-        [
-          "h-dev",
-          {
-            scanning: false,
-            error: undefined,
-            seen: new Set(),
-            view: {
-              scanning: false,
-              scannedMs: 1_700_000_000_000,
-              runtimes: [{ kind: "tmux", state: "running", version: "3.4", reason: null }],
-              sessions: [],
-              skipped: 0,
-              unassigned: 0,
-              new: 0,
-              spaces: [],
-              failure: null,
-            },
-          },
-        ],
-        [
-          "h-prod",
-          {
-            scanning: false,
-            error: undefined,
-            seen: new Set(),
-            view: {
-              scanning: false,
-              scannedMs: 1_700_000_000_000,
-              runtimes: [{ kind: "tmux", state: "running", version: "3.4", reason: null }],
-              sessions: [],
-              skipped: 0,
-              unassigned: 0,
-              new: 0,
-              spaces: [],
-              failure: null,
-            },
-          },
-        ],
-      ]),
-      activeForwards: 0,
-      transfers: [],
-      formatTime: () => "14:32",
-    });
-
-    await render(<QuitDialog impact={impact} onKeepRunning={() => {}} onConfirmQuit={() => {}} />);
-    await expect.element(page.getByText("dev-box: tmux session keeps running")).toBeVisible();
-    await expect
-      .element(page.getByText("prod-box: last seen 14:32, state unknown until reconnect"))
-      .toBeVisible();
-  });
-
   it("Keep running has focus and Quit is the danger button", async () => {
     const impact = computeQuitImpact({
       tabs: [],
       specOf: () => undefined,
       hosts: [],
-      links: new Map(),
-      inventory: new Map(),
       activeForwards: 0,
       transfers: [],
     });
@@ -608,126 +539,6 @@ describe("window lifecycle, tray, Close and Quit (#145)", () => {
     });
   });
 
-  it("classifies runtime sessions vs plain SSH and requires confirmed runtime evidence", async () => {
-    const tmuxHost: HostView = makeHost("h-tmux", "tmux-box");
-    const staleHost: HostView = makeHost("h-stale", "stale-box");
-
-    const impact = computeQuitImpact({
-      tabs: [
-        // Attached persistent runtime session: NOT a plain SSH session.
-        {
-          id: "t1",
-          host: "h-tmux",
-          project: "api",
-          kind: "terminal",
-          root: { kind: "pane", id: "p-tmux-shell" },
-          focused: "p-tmux-shell",
-        },
-        // Explicit plain SSH pane on the same host: IS counted as plain SSH.
-        {
-          id: "t2",
-          host: "h-tmux",
-          project: "api",
-          kind: "terminal",
-          root: { kind: "pane", id: "p-explicit-plain" },
-          focused: "p-explicit-plain",
-        },
-        // Restored runtime placeholder on a host whose clean scan says tmux is not running.
-        {
-          id: "t3",
-          host: "h-stale",
-          project: "web",
-          kind: "terminal",
-          root: { kind: "pane", id: "p-stale-tmux" },
-          focused: "p-stale-tmux",
-        },
-      ],
-      specOf: (paneId) => {
-        if (paneId === "p-tmux-shell") {
-          return {
-            kind: "runtime",
-            hostId: "h-tmux",
-            label: "tmux-box",
-            key: { instance: "i-tmux", runtimeId: "$1" },
-            witness: 1_700_000_000,
-          };
-        }
-        if (paneId === "p-explicit-plain") {
-          return {
-            kind: "host",
-            hostId: "h-tmux",
-            label: "tmux-box",
-            plain: true,
-            target: {
-              destination: { host: "tmux-box.example", port: 22, user: "dev" },
-              route: { kind: "direct" },
-            },
-          };
-        }
-        return {
-          kind: "runtime",
-          hostId: "h-stale",
-          label: "stale-box",
-          key: { instance: "i-stale", runtimeId: "$2" },
-          witness: 1_700_000_000,
-        };
-      },
-      hosts: [tmuxHost, staleHost],
-      links: new Map<string, LinkView>([
-        ["h-tmux", connectedLink()],
-        ["h-stale", connectedLink()],
-      ]),
-      inventory: new Map([
-        [
-          "h-tmux",
-          {
-            scanning: false,
-            error: undefined,
-            seen: new Set(),
-            view: {
-              scanning: false,
-              scannedMs: 1_700_000_000_000,
-              runtimes: [{ kind: "tmux", state: "running", version: "3.4", reason: null }],
-              sessions: [],
-              skipped: 0,
-              unassigned: 0,
-              new: 0,
-              spaces: [],
-              failure: null,
-            },
-          },
-        ],
-        [
-          "h-stale",
-          {
-            scanning: false,
-            error: undefined,
-            seen: new Set(),
-            view: {
-              scanning: false,
-              scannedMs: 1_700_000_000_000,
-              runtimes: [{ kind: "tmux", state: "notRunning", version: "3.4", reason: null }],
-              sessions: [],
-              skipped: 0,
-              unassigned: 0,
-              new: 0,
-              spaces: [],
-              failure: null,
-            },
-          },
-        ],
-      ]),
-      activeForwards: 0,
-      transfers: [],
-    });
-
-    await render(<QuitDialog impact={impact} onKeepRunning={() => {}} onConfirmQuit={() => {}} />);
-    await expect.element(page.getByText("1 plain SSH session on tmux-box")).toBeVisible();
-    await expect.element(page.getByText("tmux-box: tmux session keeps running")).toBeVisible();
-    expect(impact.keeping.some((h) => h.hostId === "h-stale")).toBe(false);
-    expect(impact.unknown.some((h) => h.hostId === "h-stale")).toBe(false);
-  });
-
   it("counts only listening port forwards and ignores failed forward rows", async () => {
     const forwards: ForwardsClient = {
       ...fakeForwards(() => "ok"),
@@ -804,20 +615,16 @@ describe("window lifecycle, tray, Close and Quit (#145)", () => {
     await expect.element(page.getByText(new RegExp(NO_TRAY_CLOSE_REASON))).toBeVisible();
   });
 
-  it("counts specFor(host) as plain SSH, rejects stale rescanning inventory, and lists Herdr-only hosts", async () => {
-    const baseHost: HostView = {
+  it("counts specFor(host) as plain SSH and never says a host keeps a session", async () => {
+    const edited: HostView = {
       ...makeHost("h-edited", "edited-box"),
       target: {
         destination: { host: "edited-box.example", port: 22, user: "dev" },
         route: { kind: "direct" },
       },
     };
-    const openedSpec = specFor(baseHost);
+    const openedSpec = specFor(edited);
     if (typeof openedSpec === "string") throw new Error("expected SessionSpec");
-
-    const reconnectingHost: HostView = makeHost("h-reconn", "reconn-box");
-    const herdrHost: HostView = makeHost("h-herdr", "herdr-box");
-
     const impact = computeQuitImpact({
       tabs: [
         {
@@ -829,102 +636,19 @@ describe("window lifecycle, tray, Close and Quit (#145)", () => {
           focused: "p-edited",
         },
       ],
-      specOf: (paneId) => (paneId === "p-edited" ? openedSpec : undefined),
-      hosts: [baseHost, reconnectingHost, herdrHost],
-      links: new Map<string, LinkView>([
-        ["h-edited", connectingLink()],
-        ["h-reconn", connectedLink()],
-        ["h-herdr", connectedLink(["herdr"])],
-      ]),
-      inventory: new Map([
-        [
-          "h-reconn",
-          {
-            // Reconnected, new scan still running: old view must NOT be treated as confirmed.
-            scanning: true,
-            error: undefined,
-            seen: new Set(),
-            view: {
-              scanning: true,
-              scannedMs: 1_700_000_000_000,
-              runtimes: [{ kind: "tmux", state: "running", version: "3.4", reason: null }],
-              sessions: [],
-              skipped: 0,
-              unassigned: 0,
-              new: 0,
-              spaces: [],
-              failure: null,
-            },
-          },
-        ],
-      ]),
+      specOf: () => openedSpec,
+      hosts: [edited, makeHost("h-idle", "idle-box")],
       activeForwards: 0,
       transfers: [],
-      formatTime: () => "15:10",
     });
 
     await render(<QuitDialog impact={impact} onKeepRunning={() => {}} onConfirmQuit={() => {}} />);
-    // Already-open plain SSH pane stays counted as stopping even after host.joinsTmux was edited.
     await expect.element(page.getByText("1 plain SSH session on edited-box")).toBeVisible();
-    // Reconnecting host whose new scan is still running is shown as state unknown, not keeping.
-    await expect
-      .element(page.getByText("reconn-box: last seen 15:10, state unknown until reconnect"))
-      .toBeVisible();
-    expect(impact.keeping.some((h) => h.hostId === "h-reconn")).toBe(false);
-    // Connected Herdr-only host is listed as keeping its Herdr session running.
-    await expect.element(page.getByText("herdr-box: herdr session keeps running")).toBeVisible();
-  });
-
-  it("overrides older connection tmux snapshot after a no-server rescan and keeps offline Herdr hosts visible", async () => {
-    const stoppedTmuxHost: HostView = makeHost("h-stopped", "stopped-tmux");
-    const offlineHerdrHost: HostView = makeHost("h-herdr-off", "herdr-offline");
-
-    const impact = computeQuitImpact({
-      tabs: [],
-      specOf: () => undefined,
-      hosts: [stoppedTmuxHost, offlineHerdrHost],
-      links: new Map<string, LinkView>([
-        // Initial connection snapshot had tmux, but a newer settled scan says tmux stopped.
-        ["h-stopped", connectedLink(["tmux"])],
-        // Previously confirmed Herdr-only host is now unreachable.
-        ["h-herdr-off", unreachableLink(1_700_000_000_000, "network down")],
-      ]),
-      inventory: new Map([
-        [
-          "h-stopped",
-          {
-            scanning: false,
-            error: undefined,
-            seen: new Set(),
-            view: {
-              scanning: false,
-              scannedMs: 1_700_000_005_000,
-              runtimes: [{ kind: "tmux", state: "notRunning", version: "3.4", reason: null }],
-              sessions: [],
-              skipped: 0,
-              unassigned: 0,
-              new: 0,
-              spaces: [],
-              failure: null,
-            },
-          },
-        ],
-      ]),
-      lastConfirmed: new Map([
-        ["h-herdr-off", { runtime: "herdr", observedMs: 1_700_000_000_000 }],
-      ]),
-      activeForwards: 0,
-      transfers: [],
-      formatTime: () => "16:45",
-    });
-
-    await render(<QuitDialog impact={impact} onKeepRunning={() => {}} onConfirmQuit={() => {}} />);
-    // Newer no-server rescan overrides the older connection tmux snapshot.
-    expect(impact.keeping.some((h) => h.hostId === "h-stopped")).toBe(false);
-    // Offline Herdr-only host retains its last confirmed runtime and shows last seen / unknown.
-    await expect
-      .element(page.getByText("herdr-offline: last seen 16:45, state unknown until reconnect"))
-      .toBeVisible();
+    const listed = page.getByRole("dialog", { name: "Quit tauminus?" }).getByRole("listitem");
+    expect(listed.elements().map((item) => item.textContent)).toEqual([
+      "0 local terminal and agent tabs",
+      "1 plain SSH session on edited-box",
+    ]);
   });
 
   it("keeps focus in Add host after Keep running dismisses Quit", async () => {
@@ -970,119 +694,6 @@ describe("window lifecycle, tray, Close and Quit (#145)", () => {
     await userEvent.click(page.getByRole("button", { name: "Keep running" }));
 
     await expect.element(page.getByRole("button", { name: "Restore down" })).toBeVisible();
-  });
-
-  it("retains confirmed Herdr runtime before the first Quit and does not revive older tmux after a failed rescan", async () => {
-    const herdrHost = makeHost("h-herdr-early", "early-herdr");
-    const listeners = new Map<string, (view: LinkView) => void>();
-    const hostLinks: HostLinkClient = {
-      subscribe(id, status) {
-        listeners.set(id, status);
-        return () => {
-          listeners.delete(id);
-        };
-      },
-      async reconnect() {},
-      async cancel() {},
-      async disable() {},
-    };
-
-    const { shell } = makeShell({ hosts: [herdrHost], hostLinks });
-    await shell.hosts.load();
-    await expect.poll(() => listeners.has("h-herdr-early")).toBe(true);
-
-    // Host connects with Herdr, then goes unreachable BEFORE Quit is ever opened.
-    listeners.get("h-herdr-early")?.(connectedLink(["herdr"], 1_700_000_000_000));
-    listeners.get("h-herdr-early")?.(unreachableLink(1_700_000_060_000, "lost link"));
-
-    const earlyImpact = shell.windowLifecycle.quitImpact(() => "17:01");
-    expect(earlyImpact.unknown).toEqual([
-      {
-        hostId: "h-herdr-early",
-        hostName: "early-herdr",
-        runtime: "herdr",
-        text: "last seen 17:01, state unknown until reconnect",
-      },
-    ]);
-
-    // After a clean scan at t=2000 confirms tmux stopped, a later failed scan
-    // must NOT revive the older t=1000 connection snapshot as "keeps running".
-    const flappedTmuxHost: HostView = makeHost("h-flap", "flap-tmux");
-    const failedAfterStop = computeQuitImpact({
-      tabs: [],
-      specOf: () => undefined,
-      hosts: [flappedTmuxHost],
-      links: new Map<string, LinkView>([["h-flap", connectedLink(["tmux"], 1_000)]]),
-      inventory: new Map([
-        [
-          "h-flap",
-          {
-            scanning: false,
-            error: undefined,
-            seen: new Set(),
-            view: {
-              scanning: false,
-              scannedMs: 2_000,
-              runtimes: [{ kind: "tmux", state: "notRunning", version: "3.4", reason: null }],
-              sessions: [],
-              skipped: 0,
-              unassigned: 0,
-              new: 0,
-              spaces: [],
-              failure: {
-                kind: "timeout",
-                message: "rescan timed out",
-                atMs: 3_000,
-              },
-            },
-          },
-        ],
-      ]),
-      activeForwards: 0,
-      transfers: [],
-    });
-    expect(failedAfterStop.keeping).toHaveLength(0);
-    expect(failedAfterStop.unknown).toHaveLength(0);
-
-    // Conversely, a failed FIRST inventory scan (`scannedMs: null`, no prior
-    // successful scan) must NOT discard a positive tmux result from the current connection.
-    const failedFirstScanHost: HostView = makeHost("h-first-fail", "first-fail-tmux");
-    const failedFirstImpact = computeQuitImpact({
-      tabs: [],
-      specOf: () => undefined,
-      hosts: [failedFirstScanHost],
-      links: new Map<string, LinkView>([["h-first-fail", connectedLink(["tmux"], 1_000)]]),
-      inventory: new Map([
-        [
-          "h-first-fail",
-          {
-            scanning: false,
-            error: undefined,
-            seen: new Set(),
-            view: {
-              scanning: false,
-              scannedMs: null,
-              runtimes: [],
-              sessions: [],
-              skipped: 0,
-              unassigned: null,
-              new: 0,
-              spaces: [],
-              failure: {
-                kind: "timeout",
-                message: "first scan timed out",
-                atMs: 1_500,
-              },
-            },
-          },
-        ],
-      ]),
-      activeForwards: 0,
-      transfers: [],
-    });
-    expect(failedFirstImpact.keeping).toEqual([
-      { hostId: "h-first-fail", hostName: "first-fail-tmux", runtime: "tmux" },
-    ]);
   });
 
   it("routes menu and palette Quit through native cancellation so a pending Close probe cannot hide the Quit dialog", async () => {

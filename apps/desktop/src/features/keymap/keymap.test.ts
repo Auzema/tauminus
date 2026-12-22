@@ -186,6 +186,19 @@ describe("buildKeymap", () => {
     expect(keymap.match(event("KeyP", "P", { ctrl: true, shift: true }))).toBe("palette.open");
   });
 
+  it("ignores the saved shortcuts of the removed tmux commands without a report", () => {
+    const { keymap, problems } = buildKeymap("other", {
+      "tmux.newWindow": ["ctrl+alt+n"],
+      "tmux.detach": ["ctrl+alt+d"],
+      "tmux.attachAgain": [],
+      "tmux.fullView": "ctrl+alt+f",
+      "pane.close": ["ctrl+alt+w"],
+    });
+    expect(problems).toEqual([]);
+    expect(keymap.match(event("KeyD", "d", { ctrl: true, alt: true }))).toBeUndefined();
+    expect(keymap.match(event("KeyW", "w", { ctrl: true, alt: true }))).toBe("pane.close");
+  });
+
   it("lets a user binding take a chord from a default", () => {
     const { keymap, problems } = buildKeymap("other", {
       "pane.close": ["ctrl+shift+w"],

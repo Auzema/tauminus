@@ -64,8 +64,10 @@ test("a saved SSH pane stays selected and cached after the host link returns", a
   await page.keyboard.type("drop");
   await page.keyboard.press("Enter");
   const cached = page.getByTestId("cached-terminal");
-  await expect(cached).toContainText("Input is locked until the host reconnects");
-  await expect(cached).toContainText("Check failed: Current remote state is unavailable.");
+  await expect(cached).toContainText(
+    "Input is locked because this session ended with its connection.",
+  );
+  await expect(cached).toContainText("The previous session has not been verified.");
   await expect(window.host("build box").locator("[data-status=connected]")).toBeVisible();
   expect(await window.focusedPaneId()).toBe(pane);
   await expect(selectedTab).toHaveAttribute("aria-selected", "true");

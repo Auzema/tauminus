@@ -77,10 +77,6 @@ export type Action =
   | "captures.open"
   | "terminal.fillPassword"
   | "terminal.complete"
-  | "tmux.newWindow"
-  | "tmux.detach"
-  | "tmux.attachAgain"
-  | "tmux.fullView"
   | "updates.check"
   | "updates.auto";
 
@@ -145,10 +141,6 @@ export const ACTIONS: readonly Action[] = [
   "captures.open",
   "terminal.fillPassword",
   "terminal.complete",
-  "tmux.newWindow",
-  "tmux.detach",
-  "tmux.attachAgain",
-  "tmux.fullView",
   "updates.check",
   "updates.auto",
 ];
@@ -224,10 +216,6 @@ const OTHER: Bindings = {
   "terminal.fillPassword": ["ctrl+shift+l"],
   // Not Ctrl+Space, which sends NUL (set-mark in Emacs keys); never Tab.
   "terminal.complete": ["ctrl+shift+space"],
-  "tmux.newWindow": [],
-  "tmux.detach": [],
-  "tmux.attachAgain": [],
-  "tmux.fullView": [],
   "updates.check": [],
   "updates.auto": [],
 };
@@ -295,10 +283,6 @@ const MAC: Bindings = {
   "terminal.fillPassword": ["meta+shift+l"],
   // Not Ctrl+Space, which sends NUL (set-mark in Emacs keys); never Tab.
   "terminal.complete": ["ctrl+shift+space"],
-  "tmux.newWindow": [],
-  "tmux.detach": [],
-  "tmux.attachAgain": [],
-  "tmux.fullView": [],
   "updates.check": [],
   "updates.auto": [],
 };
@@ -515,6 +499,8 @@ export function displayChord(chord: string, platform: Platform): string {
   return [...parts.map((m) => names[m] ?? m), label].join("+");
 }
 
+const RETIRED = new Set(["tmux.newWindow", "tmux.detach", "tmux.attachAgain", "tmux.fullView"]);
+
 function validOverrides(overrides: unknown, problems: KeymapProblem[]): Bindings {
   if (typeof overrides !== "object" || overrides === null || Array.isArray(overrides)) {
     if (overrides !== undefined) {
@@ -528,6 +514,8 @@ function validOverrides(overrides: unknown, problems: KeymapProblem[]): Bindings
   }
   const valid: Bindings = {};
   for (const [action, value] of Object.entries(overrides)) {
+    // Actions an older version had: a saved binding is no mistake of the user's.
+    if (RETIRED.has(action)) continue;
     if (!isAction(action)) {
       problems.push({ action, binding: JSON.stringify(value), reason: "unknown action" });
       continue;

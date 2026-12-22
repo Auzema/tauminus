@@ -858,12 +858,7 @@ export function fakeProjects(options: FakeProjectsOptions = {}): FakeProjects {
         host,
         path,
         name,
-        origin:
-          input.origin === "assignSession"
-            ? { kind: "assignSession" }
-            : input.origin === "herdr"
-              ? { kind: "herdr", space: input.space ?? fail("invalid_argument", "space: missing") }
-              : { kind: "manual" },
+        origin: { kind: "manual" },
       };
       stored = [...stored, project];
       persist();

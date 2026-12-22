@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { formatEndpoint } from "@/features/ssh/destination.ts";
-import { labelsOf, type OpenRow } from "@/features/agents/AgentsRegion.tsx";
+import { labelsOf } from "@/features/agents/AgentsRegion.tsx";
 import { type AgentsSnapshot, reportedInputLabel } from "@/features/agents/agents-store.ts";
 import { cliName } from "@/features/agents/agents-list.ts";
-import { agentKeyId } from "@/ipc/agents.ts";
+import { agentKeyId, type AgentRowView } from "@/ipc/agents.ts";
 import { snippetTitle } from "@/features/snippets/snippets-store.ts";
 import type { Tab } from "@/features/workspace/workspace.ts";
 import type { HostView, ProjectView, SnippetView } from "@/ipc/index.ts";
@@ -23,7 +23,7 @@ export function paletteCommands(
   projects: readonly ProjectView[],
   names: ReadonlyMap<string, string>,
   snippets: readonly SnippetView[],
-  openAgent?: (target: OpenRow) => void,
+  openAgent?: (row: AgentRowView) => void,
   agentList: AgentsSnapshot | undefined = shell.agentSessions?.getSnapshot(),
   worktrees?: { selectedProject: ProjectView | undefined; open: (project: ProjectView) => void },
 ): Command[] {
@@ -64,20 +64,13 @@ export function paletteCommands(
 
   const selectedProject = worktrees?.selectedProject;
 
-  const labels = labelsOf(
-    shell.hosts.getSnapshot(),
-    shell.projects.getSnapshot(),
-    shell.inventory?.getSnapshot(),
-  );
-  const listedAgents = new Set<string>();
+  const labels = labelsOf(shell.hosts.getSnapshot(), shell.projects.getSnapshot());
   const agents = openAgent
     ? (agentList?.rows ?? []).map((row): Command => {
         const id = agentKeyId(row.key);
-        listedAgents.add(id);
-        const listed = labels.session(row);
-        const plain = shell.agentActivity.plainAgentPane(row.key);
-        const session = listed?.name ?? (plain && names.get(plain.tab.id)) ?? row.key.runtimeId;
-        const project = labels.project(row, listed);
+        const held = shell.agentActivity.agentPane(row.key);
+        const session = (held && names.get(held.tab.id)) ?? row.key.runtimeId;
+        const project = labels.project(row);
         const host = labels.host(row.key.hostId);
         const place = project ? `${project} on ${host}` : host;
         return {
@@ -86,7 +79,7 @@ export function paletteCommands(
           label: session,
           target: place,
           keywords: ["agent", "session", cliName(row.cli), row.cli ?? "", session],
-          run: () => openAgent({ row, session, place }),
+          run: () => openAgent(row),
         };
       })
     : [];
@@ -137,7 +130,7 @@ export function paletteCommands(
           id: `preflight.run.${host ?? "local"}`,
           group: "Host tools",
           label: `Check environment on ${label}`,
-          keywords: ["preflight", "shells", "agents", "runtimes"],
+          keywords: ["preflight", "shells", "agents"],
           run: () => shell.hostActions.checkEnvironment(host, label),
         }))
       : []),
@@ -155,47 +148,6 @@ export function paletteCommands(
         shell.tabs.connectHost(host);
       },
     })),
-    // Attach the scanned runtime identity in its project when one was confirmed.
-    ...hosts.flatMap((host) =>
-      (shell.inventory?.state(host.id).view?.sessions ?? [])
-        .filter(
-          (session) =>
-            session.runtime === "tmux" &&
-            !listedAgents.has(
-              agentKeyId({
-                hostId: host.id,
-                instance: session.instance,
-                runtimeId: session.id,
-              }),
-            ),
-        )
-        .map((session): Command => ({
-          id: `runtime.attach.${host.id}.${session.id}`,
-          group: "Project & sessions",
-          label: `Attach tmux session ${session.name}`,
-          target: host.label,
-          keywords: ["tmux", "session", "attach", session.name, host.label],
-          run: () => {
-            const placement = shell.inventory
-              ?.state(host.id)
-              .view?.sessions.find(
-                (current) => current.instance === session.instance && current.id === session.id,
-              )?.placement;
-            const project =
-              placement?.kind === "project" && placement.confirmed
-                ? shell.projects
-                    .getSnapshot()
-                    .projects.find((p) => p.host === host.id && p.id === placement.projectId)
-                : undefined;
-            shell.tabs.attachRuntimeSession(
-              host.id,
-              { instance: session.instance, runtimeId: session.id },
-              session.witness ?? 0,
-              project ? { host: host.id, project: project.id, kind: "terminal" } : undefined,
-            );
-          },
-        })),
-    ),
     ...snippets.map((snippet): Command => ({
       id: `snippet.run.${snippet.id}`,
       group: "Terminal & agents",

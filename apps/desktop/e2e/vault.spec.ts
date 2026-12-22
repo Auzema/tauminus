@@ -520,6 +520,7 @@ test("deletion includes a host that inherits the Connections default identity", 
   await vault(page).getByRole("button", { name: "Close" }).click();
   await settings(page).open();
   await settings(page).group("Connections & hosts");
+  await settings(page).unfold("Connection options");
   // The default identity is chosen by its name.
   await settings(page).dialog.getByRole("button", { name: "Identity", exact: true }).click();
   await page.getByRole("option", { name: "Shared default" }).click();

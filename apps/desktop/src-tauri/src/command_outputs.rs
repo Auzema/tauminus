@@ -323,7 +323,7 @@ async fn keep_for<R: tauri::Runtime>(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum NotKeptSpec {
-    /// A serial line, Mosh, a tmux client, or an agent's pane.
+    /// A serial line, Mosh, or an agent's pane.
     Pane,
     /// History, keeping full output, or shell integration is off.
     Disabled,

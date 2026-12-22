@@ -16,7 +16,7 @@ function plural(count: number, singular: string, pluralForm = `${singular}s`): s
 
 interface AppUpdateSectionProps {
   store: UpdatesStore;
-  /** Live impact on this computer and remote hosts, reusing the Quit impact query. */
+  /** Live impact on this computer, reusing the Quit impact query. */
   impact?: QuitImpact | undefined;
   /** Starts refreshing live forwards and transfers while the restart list is shown. */
   onWatchImpact?: (() => () => void) | undefined;
@@ -30,8 +30,6 @@ const EMPTY_IMPACT: QuitImpact = {
   activeTransfers: 0,
   transfersStatus: { kind: "ready" },
   plainSshByHost: [],
-  keeping: [],
-  unknown: [],
 };
 
 /**
@@ -223,35 +221,11 @@ export function AppUpdateSection({
                     )}
                     {impact.plainSshByHost.map((entry) => (
                       <li key={entry.hostId}>
-                        {plural(entry.count, "plain SSH session")} on {entry.hostName} end (no tmux
-                        or Herdr to reattach)
+                        {plural(entry.count, "plain SSH session")} on {entry.hostName} end
                       </li>
                     ))}
                     {!hasLocalImpact && <li>Nothing is running on this computer.</li>}
                   </ul>
-
-                  <p className="tm-set-desc">
-                    Everything listed above stops on this computer; tmux and Herdr sessions on
-                    remote hosts are not stopped by this restart.
-                  </p>
-
-                  {(impact.keeping.length > 0 || impact.unknown.length > 0) && (
-                    <div className="tm-set-impact-remote">
-                      <strong>On remote hosts:</strong>
-                      <ul>
-                        {impact.keeping.map((host) => (
-                          <li key={host.hostId}>
-                            {host.hostName}: {host.runtime} session keeps running on the host
-                          </li>
-                        ))}
-                        {impact.unknown.map((host) => (
-                          <li key={host.hostId}>
-                            {host.hostName}: {host.text}
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
 
                   {state.error && <p className="tm-set-error">{state.error}</p>}
 

@@ -54,17 +54,17 @@
 
 use super::{
     AgentLink, ExecError, ExecRequest, HostId, Instant, OpenClass, PROBE_TIMEOUT, SshHosts,
-    run_exec_command, snapshot_env,
+    login_uid, open_sftp, run_exec_command,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
-use tauminus_domain::HostRef;
 use tauminus_domain::agent_journal::{
     HELPER_FILE, HELPER_FOLDER, HELPER_PROTOCOL, HELPER_VERSION, Position,
 };
 use tauminus_domain::agent_launch::is_plain_path;
+use tauminus_domain::{HostRef, OsFamily, family_of_login_dir};
 
 use crate::ports::{
     AgentEventSource, BoxFuture, EntryKind, EventSourceError, HelperLocator, JournalStream,
@@ -82,7 +82,7 @@ const VERSION_OUTPUT: usize = 1024;
 
 /// How long a helper found is trusted before its file and its folders are
 /// looked at again: a verdict is not good for the life of a connection. The
-/// hook of a launch is planned from a verdict at most this old, so the helper
+/// task service of a launch uses a verdict at most this old, so the helper
 /// can change on the host for up to this long, and a journal open looks again at
 /// once.
 const RECHECK_AFTER: Duration = Duration::from_secs(30);
@@ -462,14 +462,21 @@ impl SshHosts {
     /// server's "no such file" is [`Probe::Absent`].
     async fn probe_helper(&self, link: &AgentLink) -> Probe {
         let channels = self.exec_channels(&link.host, &link.connection);
-        let Ok((sftp, env)) = snapshot_env(&channels, &link.connection).await else {
+        let Ok(sftp) = open_sftp(&channels.opens, OpenClass::Regular, &link.connection).await
+        else {
             return Probe::Failed;
         };
         // The home folder as the server's own `realpath` gives it, which is also
         // how an install found the path to put the helper at (ADR 0045), and not
         // what `$HOME` says: a link in it is resolved, so the path names a real
-        // folder of the account. `$HOME` is used for the uid only.
+        // folder of the account.
         let Ok(home) = sftp.canonicalize(".").await else {
+            return Probe::Failed;
+        };
+        if family_of_login_dir(&home) == OsFamily::Windows {
+            return Probe::Failed;
+        }
+        let Ok(uid) = login_uid(&channels, &link.connection).await else {
             return Probe::Failed;
         };
         // A home that is no plain path: no helper is run from it, and nothing
@@ -477,7 +484,7 @@ impl SshHosts {
         let Some(path) = helper_path(&home) else {
             return Probe::Inconclusive;
         };
-        let found = match check_file(sftp.as_ref(), &home, &path, env.uid).await {
+        let found = match check_file(sftp.as_ref(), &home, &path, uid).await {
             Ok(Place::Fits(found)) => found,
             Ok(Place::Absent) => return Probe::Absent,
             Ok(Place::RuledOut) => return Probe::Unusable,
@@ -521,7 +528,7 @@ impl SshHosts {
     async fn still_the_same(&self, link: &AgentLink, found: &Found) -> bool {
         let channels = self.exec_channels(&link.host, &link.connection);
         let same = async {
-            let sftp = super::open_sftp(&channels.opens, OpenClass::Regular, &link.connection)
+            let sftp = open_sftp(&channels.opens, OpenClass::Regular, &link.connection)
                 .await
                 .ok()?;
             let now = check_file(sftp.as_ref(), &found.home, &found.path, found.uid)
@@ -673,7 +680,7 @@ impl JournalStream for SshJournal {
                         Some(TerminalEvent::Output(bytes)) if !bytes.is_empty() => {
                             return Ok(Some(bytes));
                         }
-                        Some(TerminalEvent::Output(_) | TerminalEvent::Drawn | TerminalEvent::Resized(_)) => {}
+                        Some(TerminalEvent::Output(_) | TerminalEvent::Resized(_)) => {}
                         // The link dropped, or the helper ended cleanly: the
                         // stream is over, and a reader opens another from its
                         // position.
@@ -699,23 +706,6 @@ impl JournalStream for SshJournal {
 impl Drop for SshJournal {
     fn drop(&mut self) {
         self.stream.terminator.terminate();
-    }
-}
-
-impl SshHosts {
-    pub(super) async fn run_helper_on(
-        &self,
-        host: &HostId,
-        original: &Arc<dyn SshConnection>,
-    ) -> Option<String> {
-        let link = self.agent_link(&HostRef::Saved(host.clone())).await.ok()?;
-        if !Arc::ptr_eq(&link.connection, original) {
-            return None;
-        }
-        let found = self.verified_helper(&link).await?;
-        self.still_the_same(&link, &found)
-            .await
-            .then_some(found.path)
     }
 }
 

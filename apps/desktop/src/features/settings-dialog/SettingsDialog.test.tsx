@@ -1048,8 +1048,6 @@ it("reads the host agent inventory and rescans only when requested", async () =>
   const inventory = {
     probes: [],
     defaultShell: null,
-    tmuxControl: { enabled: false, needsUpdate: false, reason: "none" },
-    herdrBackgroundSessions: { enabled: false, needsUpdate: false, reason: "none" },
   };
   const preflight = {
     get: vi.fn<PreflightClient["get"]>(async () => inventory),

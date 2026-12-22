@@ -498,10 +498,6 @@ pub struct SessionOptions {
     pub env: Vec<EnvVar>,
     /// What the shell's bytes are in; the app converts to UTF-8 and back.
     pub encoding: Encoding,
-    /// A complete command line the server runs on the PTY in place of the
-    /// login shell. The app writes it from values it checked (an attach to a
-    /// verified tmux session); nothing the host sent goes into it unchecked.
-    pub command: Option<String>,
     /// The saved POSIX project folder for a plain login shell.
     pub folder: Option<HostPath>,
     /// Explicit executable and argv selected from the host inventory for a new terminal.

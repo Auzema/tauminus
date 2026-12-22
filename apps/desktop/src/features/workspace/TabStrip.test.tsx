@@ -3,7 +3,7 @@
 
 import "@/app/styles.css";
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
@@ -12,10 +12,8 @@ import { Workbench } from "@/app/workbench.ts";
 import { FAKE_SHELLS, fakeSessionsOver } from "@/ipc/fake.ts";
 import { fakeAgents } from "@/ipc/fake-agents.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
-import { FakeSessionInventory } from "@/ipc/fake-inventory.ts";
 import { fakeProjects } from "@/ipc/fake-projects.ts";
 import { ProjectsStore } from "@/features/hosts/projects-store.ts";
-import { fakeRuntimeClient, fakeRuntimeControls } from "@/ipc/fake-runtime.ts";
 import { fakeSettings } from "@/ipc/fake-settings.ts";
 import { fakeVault, sharedFakeVault } from "@/ipc/fake-vault.ts";
 import { fakeWorkspace } from "@/ipc/fake-workspace.ts";
@@ -36,7 +34,6 @@ import { type FileTabView, type FileTabsView, PROD_LABEL, TabStrip } from "./Tab
 import { HOME_TERMINAL } from "./workspace.ts";
 
 const shells: Workbench[] = [];
-beforeEach(() => fakeRuntimeControls.reset());
 afterEach(() => {
   for (const made of shells.splice(0)) made.dispose();
 });
@@ -46,7 +43,6 @@ interface Setup {
   projectsClient: ReturnType<typeof fakeProjects>;
   home: ProjectView;
   api: ProjectView;
-  inventory: FakeSessionInventory;
 }
 
 /** This computer with Home, and host web with project api; no tab open. */
@@ -69,8 +65,8 @@ async function setup({
   await hosts.saveHost({ label: "router", address: "10.0.0.1", tags: [], protocol: "telnet" });
   // Marked by its prod tag.
   await hosts.saveHost({ label: "live", address: "web.test", tags: ["prod"] });
-  // Holds a tmux session that is attached by its key.
-  await hosts.saveHost({ label: "jobs", address: "jobs.test", tags: [] });
+  // The fake opens a session there.
+  await hosts.saveHost({ label: "jobs", address: "reconnect.test", tags: [] });
   const saved = await hosts.list().then((list) => list.hosts.find((h) => h.label === "web"));
   if (!saved) throw new Error("no host");
   const projects = fakeProjects({
@@ -86,7 +82,6 @@ async function setup({
     windowsHosts: projectPath.startsWith("/") ? [] : [saved.id],
   });
   await projects.add({ host: saved.id, path: projectPath, name: "api" });
-  const inventory = new FakeSessionInventory();
   const sessions = fakeSessionsOver(projects);
   const app = new Workbench({
     sessions: {
@@ -103,8 +98,6 @@ async function setup({
     },
     agents: () => Promise.resolve(fakeAgents),
     agentSessions: fakeAgents,
-    runtime: fakeRuntimeClient,
-    inventory,
     projects,
     hosts,
     vault: fakeVault(),
@@ -121,7 +114,7 @@ async function setup({
   const home = all.find((p) => p.id === "home");
   const api = all.find((p) => p.name === "api");
   if (!home || !api) throw new Error("no projects");
-  return { app, home, api, inventory, projectsClient: projects };
+  return { app, home, api, projectsClient: projects };
 }
 
 /** Codex on This computer, in Home. */
@@ -185,16 +178,6 @@ function connect(app: Workbench, label: string): string {
   const host = app.hosts.getSnapshot().view.hosts.find((h) => h.label === label);
   if (!host) throw new Error(`no host ${label}`);
   app.tabs.connectHost(host);
-  const id = app.workspace.activeTab?.id;
-  if (!id) throw new Error("no tab");
-  return id;
-}
-/** Attaches the fake tmux session `runtimeId` of a host in a tab. */
-function attach(app: Workbench, label: string, runtimeId = "$1"): string {
-  const host = app.hosts.getSnapshot().view.hosts.find((h) => h.label === label);
-  if (!host) throw new Error(`no host ${label}`);
-  const witness = runtimeId === "$0" ? 1700000100 : runtimeId === "$2" ? 1700000102 : 1700000101;
-  app.tabs.attachRuntimeSession(host.id, { instance: "tmux:4242:1700000000", runtimeId }, witness);
   const id = app.workspace.activeTab?.id;
   if (!id) throw new Error("no tab");
   return id;
@@ -391,20 +374,6 @@ describe("TabStrip", () => {
     await dialog.getByRole("button", { name: "End process" }).click();
     await expect.element(dialog).not.toBeInTheDocument();
     expect(tabIds(app)).toEqual([a]);
-  });
-
-  it("gives a tmux tab's Split entries its reason even when another tab is shown", async () => {
-    const { app } = await setup();
-    const jobs = attach(app, "jobs", "$0");
-    // A plain terminal on the same host, shown in the same strip.
-    connect(app, "jobs");
-    await show(app);
-    tabEl(jobs)!.focus();
-    await userEvent.keyboard("{Shift>}{F10}{/Shift}");
-    const split = page.getByRole("menuitem", { name: /^Split Right/u });
-    await expect.element(split).toHaveAttribute("aria-disabled", "true");
-    await expect.element(split).toHaveAccessibleDescription(/A tmux tab shows its windows itself/u);
-    await userEvent.keyboard("{Escape}");
   });
 
   it("keeps a running plain agent when its close is cancelled, and ends it on End process", async () => {
@@ -610,9 +579,6 @@ describe("TabStrip", () => {
     await page.getByRole("menuitem", { name: "Copy Path/Reference…" }).click();
     const sub = page.getByRole("menu", { name: "Copy Path/Reference" });
     await expect.element(sub.getByRole("menuitem", { name: /Back/u })).toBeVisible();
-    await expect
-      .element(sub.getByRole("menuitem", { name: /Copy session name/u }))
-      .toHaveAttribute("data-reason", "Not a tmux or Herdr session");
     await sub.getByRole("menuitem", { name: /Copy working directory/u }).click();
     expect(copied).toEqual(["/home/me"]);
     await strip().getByRole("button", { name: "More actions for Terminal" }).click();
@@ -1045,32 +1011,6 @@ describe("TabStrip", () => {
     await expect
       .poll(() => document.activeElement?.closest("[data-pane-id]")?.getAttribute("data-pane-id"))
       .toBe(app.workspace.activeTab?.focused);
-
-    // Attached tmux tab shows runtime version, session/window ids, attach state, and pane cwd.
-    const jobsHost = app.hosts.getSnapshot().view.hosts.find((h) => h.label === "jobs")!;
-    // Through the store, so Session info sees the runtime version.
-    await app.inventory!.scan(jobsHost.id);
-    const jobs = attach(app, "jobs", "$0");
-    await running(app, jobs);
-    await vi.waitFor(() => {
-      const tab = app.workspace.getSnapshot().tabs.find((t) => t.id === jobs)!;
-      expect(app.runtimeTabs.runtimeInfo(tab.focused)?.attachState).toBe("Attached");
-    });
-    await strip().getByRole("button", { name: "More actions for jobs" }).click();
-    await page.getByRole("menuitem", { name: "Session", exact: true }).click();
-    await page.getByRole("menuitem", { name: /Session Info/u }).click();
-    const runtimeDialog = page.getByRole("dialog", { name: "build", exact: true });
-    await expect.element(runtimeDialog.getByText("tmux", { exact: true })).toBeVisible();
-    await expect.element(runtimeDialog.getByText("3.4")).toBeVisible();
-    await expect.element(runtimeDialog.getByText("$0")).toBeVisible();
-    await expect.element(runtimeDialog.getByText("tmux:4242:1700000000")).toBeVisible();
-    await expect.element(runtimeDialog.getByText("Attached")).toBeVisible();
-    await expect.element(runtimeDialog.getByText("editor (active)")).toBeVisible();
-    await expect
-      .element(runtimeDialog.getByText("Working directory: /srv/demo/src").first())
-      .toBeVisible();
-    await runtimeDialog.getByRole("button", { name: "Close", exact: true }).last().click();
-    await expect.element(runtimeDialog).not.toBeInTheDocument();
   });
 
   it("renames by double click and by F2, and Escape keeps the name", async () => {
@@ -1154,268 +1094,12 @@ describe("TabStrip", () => {
     expect(tabIds(app)).toEqual([router]);
   });
 
-  it("offers neutral End process and focused primary Detach; Detach keeps tmux in the scan", async () => {
-    const { app, inventory } = await setup();
-    const jobsHost = app.hosts.getSnapshot().view.hosts.find((h) => h.label === "jobs")!;
-    const jobs = attach(app, "jobs");
-    await show(app);
-    await running(app, jobs);
-    expect(focusedOf(app, jobs).spec.kind).toBe("runtime");
-    tabEl(jobs)!.dispatchEvent(new MouseEvent("auxclick", { button: 1, bubbles: true }));
-    const dialog = page.getByRole("dialog", { name: "Close jobs?" });
-    await expect
-      .element(
-        dialog.getByText(
-          "Detach keeps the tmux session running on jobs; you can reattach later. End stops the process.",
-        ),
-      )
-      .toBeVisible();
-    const cancel = dialog.getByRole("button", { name: "Cancel" });
-    const end = dialog.getByRole("button", { name: "End process" });
-    const detach = dialog.getByRole("button", { name: "Detach" });
-    await expect.element(cancel).toBeVisible();
-    await expect.element(end).toHaveClass(/tm-btn-secondary/u);
-    await expect.element(detach).toHaveClass(/tm-btn-primary/u);
-    await expect.element(detach).toHaveFocus();
-    await detach.click();
-    await expect.element(dialog).not.toBeInTheDocument();
-    expect(tabIds(app)).toEqual([]);
-    const scan = await inventory.scan(jobsHost.id);
-    expect(scan.sessions.map((s) => s.id)).toContain("$1");
-  });
-
-  it("focuses Detach and shows Herdr copy for a live Herdr runtime session", async () => {
-    const hosts = fakeHosts();
-    await hosts.saveHost({ label: "herdr-box", address: "herdr.test", tags: [] });
-    const sessions: SessionClient = {
-      async open() {
-        return {
-          id: 1,
-          write: async () => {},
-          writeBytes: async () => {},
-          resize: async () => {},
-          acknowledge: async () => {},
-          close: async () => {},
-        };
-      },
-    };
-    const app = new Workbench({
-      sessions,
-      runtime: fakeRuntimeClient,
-      hosts,
-      vault: fakeVault(),
-      userAgent: "test",
-      storage: localStorage,
-      root: document.documentElement,
-      clipboard: undefined,
-    });
-    shells.push(app);
-    await app.hosts.load();
-    const host = app.hosts.getSnapshot().view.hosts[0]!;
-    app.tabs.attachRuntimeSession(host.id, { instance: "herdr:core-1", runtimeId: "t7" }, 1);
-    const tabId = app.workspace.activeTab!.id;
-    await show(app);
-    await running(app, tabId);
-    await strip().getByRole("button", { name: "Close herdr-box" }).click();
-    const dialog = page.getByRole("dialog", { name: "Close herdr-box?" });
-    await expect
-      .element(
-        dialog.getByText(
-          "Detach keeps the Herdr session running on herdr-box; you can reattach later. End stops the process.",
-        ),
-      )
-      .toBeVisible();
-    await expect.element(dialog.getByRole("button", { name: "Detach" })).toHaveFocus();
-    await expect
-      .element(dialog.getByRole("button", { name: "End process" }))
-      .toHaveClass(/tm-btn-secondary/u);
-  });
-
-  it("End process ends a multi-pane tmux session once per session key and drops it from the scan", async () => {
-    const { app, inventory } = await setup();
-    const jobsHost = app.hosts.getSnapshot().view.hosts.find((h) => h.label === "jobs")!;
-    const jobs = attach(app, "jobs", "$0");
-    await show(app, WIDE);
-    await vi.waitFor(() =>
-      expect(
-        paneIds(app.workspace.getSnapshot().tabs.find((t) => t.id === jobs)!.root),
-      ).toHaveLength(2),
-    );
-    await running(app, jobs);
-    await strip().getByRole("button", { name: "Close jobs" }).click();
-    const dialog = page.getByRole("dialog", { name: "Close jobs?" });
-    await dialog.getByRole("button", { name: "End process" }).click();
-    await expect.element(dialog).not.toBeInTheDocument();
-    expect(tabIds(app)).toEqual([]);
-    expect(fakeRuntimeControls.commands().filter((c) => c === "end $0")).toHaveLength(1);
-    expect(fakeRuntimeControls.commands().filter((c) => /^detach \d+/u.test(c))).toEqual([]);
-    const scan = await inventory.scan(jobsHost.id);
-    expect(scan.sessions.map((s) => s.id)).not.toContain("$0");
-    expect(scan.sessions.map((s) => s.id)).toEqual(["$1", "$2"]);
-  });
-
-  it.each(["verified", "attach failed", "unconfirmed"] as const)(
-    "waits for a pending create before ending it (%s)",
-    async (outcome) => {
-      const { app, home, inventory } = await setup();
-      const host = app.hosts.getSnapshot().view.hosts.find((h) => h.label === "jobs")!;
-      const split = outcome === "attach failed";
-      let reply: (() => void) | undefined;
-      fakeRuntimeControls.holdNextCreateReply(
-        new Promise<void>((resolve) => {
-          reply = resolve;
-        }),
-      );
-      if (outcome === "unconfirmed") fakeRuntimeControls.loseNextCreateReply();
-      if (split) fakeRuntimeControls.failNextFirstPaneAttach();
-      if (split) open(app, home, 1);
-      const opened = split
-        ? app.workspace.split("row", {
-            kind: "runtime-new",
-            hostId: host.id,
-            label: host.label,
-            name: "pending",
-          })
-        : app.tabs.newRuntimeSession(host.id, { name: "pending" });
-      expect(opened.ok).toBe(true);
-      const tabId = app.workspace.activeTab!.id;
-      await show(app, WIDE);
-      try {
-        await expect
-          .poll(() => fakeRuntimeControls.sessions(host.id).some((s) => s.id === "$10"))
-          .toBe(true);
-        app.commands.run(split ? "pane.close" : "tab.close");
-        const dialog = page.getByRole("dialog");
-        await dialog.getByRole("button", { name: "End process" }).click();
-        expect(tabIds(app)).toEqual([tabId]);
-        expect(fakeRuntimeControls.commands()).not.toContain("end $10");
-        reply?.();
-
-        await expect.element(dialog).not.toBeInTheDocument();
-        const scan = await inventory.scan(host.id);
-        const unconfirmed = outcome === "unconfirmed";
-        expect(tabIds(app)).toEqual(unconfirmed || split ? [tabId] : []);
-        const remaining = app.workspace.activeTab;
-        expect(remaining && app.workspace.terminal(remaining.focused)?.spec.kind).toBe(
-          split ? "local" : unconfirmed ? "runtime-new" : undefined,
-        );
-        expect(fakeRuntimeControls.commands().filter((c) => c === "end $10")).toHaveLength(
-          unconfirmed ? 0 : 1,
-        );
-        expect(scan.sessions.some((s) => s.id === "$10")).toBe(unconfirmed);
-        await expect
-          .poll(
-            () =>
-              page
-                .getByRole("status")
-                .filter({
-                  hasText: "jobs: could not confirm the session ended; the next scan decides",
-                })
-                .elements().length,
-          )
-          .toBe(unconfirmed ? 1 : 0);
-      } finally {
-        reply?.();
-      }
-    },
-  );
-
-  it("reports alreadyGone honestly while closing the tab, and keeps the tab open on failed/unconfirmed", async () => {
+  it("asks once for a mixed tab, and says its SSH session and its shell both end", async () => {
     const { app } = await setup();
-    const jobs = attach(app, "jobs", "$0");
-    await show(app);
-    await running(app, jobs);
-
-    fakeRuntimeControls.failNextEnd({ code: "unconfirmed", message: "no answer" });
-    await strip().getByRole("button", { name: "Close jobs" }).click();
-    await page.getByRole("dialog").getByRole("button", { name: "End process" }).click();
-    await expect
-      .element(
-        page
-          .getByRole("status")
-          .filter({ hasText: "jobs: could not confirm the session ended; the next scan decides" }),
-      )
-      .toBeVisible();
-    expect(tabIds(app)).toEqual([jobs]);
-
-    fakeRuntimeControls.failNextEnd("alreadyGone");
-    await strip().getByRole("button", { name: "Close jobs" }).click();
-    await page.getByRole("dialog").getByRole("button", { name: "End process" }).click();
-    await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
-    expect(tabIds(app)).toEqual([]);
-    await expect
-      .element(
-        page
-          .getByRole("status")
-          .filter({ hasText: "jobs: the session had already ended on the host" }),
-      )
-      .toBeVisible();
-  });
-
-  it("routes SSH prompts during End process and keeps the tab open when a prompt is cancelled", async () => {
-    const { app, inventory } = await setup();
-    await app.hosts.saveHost({ label: "ask", address: "prompt.test", tags: [] });
-    const askHost = app.hosts.getSnapshot().view.hosts.find((h) => h.label === "ask")!;
-    const tabId = attach(app, "ask", "$0");
-    await show(app);
-    // Attach prompts first: trust host key and supply password.
-    await page.getByRole("button", { name: "Trust once" }).click();
-    await page.getByLabelText("Password").fill("secret");
-    await page.getByRole("button", { name: "Continue" }).click();
-    await running(app, tabId);
-
-    // End process prompts via promptChannel; cancelling the prompt keeps the tab open.
-    await strip().getByRole("button", { name: "Close ask" }).click();
-    await page.getByRole("dialog").getByRole("button", { name: "End process" }).click();
-    await expect
-      .element(page.getByRole("heading", { name: /New host: prompt\.test/u }))
-      .toBeVisible();
-    await page.getByRole("button", { name: "Trust once" }).click();
-    const password = page.getByLabelText("Password", { exact: true });
-    await expect.element(password).toHaveFocus();
-    await page.getByRole("button", { name: "Maximize", exact: true }).click();
-    await expect.element(password).toHaveFocus();
-    await userEvent.keyboard("draft");
-    await expect.element(password).toHaveValue("draft");
-    await userEvent.keyboard("{Escape}");
-    await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
-    expect(tabIds(app)).toEqual([tabId]);
-
-    // Answering the prompt ends the session and closes the tab.
-    await strip().getByRole("button", { name: "Close ask" }).click();
-    await page.getByRole("dialog").getByRole("button", { name: "End process" }).click();
-    await page.getByRole("button", { name: "Trust once" }).click();
-    await page.getByLabelText("Password").fill("secret");
-    await page.getByRole("button", { name: "Continue" }).click();
-    await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
-    expect(tabIds(app)).toEqual([]);
-    const scan = await inventory.scan(askHost.id);
-    expect(scan.sessions.map((s) => s.id)).not.toContain("$0");
-  });
-
-  it("closes an already detached runtime tab without asking", async () => {
-    const { app, inventory } = await setup();
-    const jobsHost = app.hosts.getSnapshot().view.hosts.find((h) => h.label === "jobs")!;
-    const jobs = attach(app, "jobs", "$0");
-    await show(app);
-    await running(app, jobs);
-    app.commands.run("tmux.detach");
-    await vi.waitFor(() => expect(app.tabs.focusedDetached()).toBe(true));
-    await strip().getByRole("button", { name: "Close jobs" }).click();
-    expect(document.querySelector("[role=dialog]")).toBeNull();
-    expect(tabIds(app)).toEqual([]);
-    const scan = await inventory.scan(jobsHost.id);
-    expect(scan.sessions.map((s) => s.id)).toContain("$0");
-  });
-
-  it("handles a mixed runtime + plain tab with Cancel focused, Detach keeping the session and End ending it", async () => {
-    const { app, inventory } = await setup();
-    const jobsHost = app.hosts.getSnapshot().view.hosts.find((h) => h.label === "jobs")!;
-    const first = attach(app, "jobs", "$1");
+    const mixed = connect(app, "jobs");
     await show(app, WIDE);
-    await running(app, first);
     app.workspace.split("row", { kind: "local", project: "home" });
-    app.workspace.renameTab(first, "mix");
+    app.workspace.renameTab(mixed, "mix");
     await vi.waitFor(() =>
       expect(
         paneIds(app.workspace.activeTab!.root).map(
@@ -1428,37 +1112,16 @@ describe("TabStrip", () => {
     const dialog = page.getByRole("dialog", { name: "Close mix?" });
     await expect.element(dialog.getByRole("button", { name: "Cancel" })).toHaveFocus();
     await expect
-      .element(dialog.getByRole("button", { name: "End process" }))
-      .toHaveClass(/tm-btn-secondary/u);
-    await expect
-      .element(
-        dialog.getByText("Detach keeps the tmux session running on jobs; you can reattach later."),
-      )
+      .element(dialog.getByText("This is a plain SSH session. Closing ends the remote process."))
       .toBeVisible();
     await expect
       .element(dialog.getByText("This is a local shell. Closing the tab ends its process."))
       .toBeVisible();
-    await expect.element(dialog.getByText("End process ends everything.")).toBeVisible();
-    await dialog.getByRole("button", { name: "Detach" }).click();
+    // Nothing can be kept on the host.
+    expect(dialog.element().textContent).not.toMatch(/tmux|herdr|detach|keep|reattach/iu);
+    await dialog.getByRole("button", { name: "End process" }).click();
+    await expect.element(dialog).not.toBeInTheDocument();
     expect(tabIds(app)).toEqual([]);
-    expect((await inventory.scan(jobsHost.id)).sessions.map((s) => s.id)).toContain("$1");
-
-    const second = attach(app, "jobs", "$1");
-    await running(app, second);
-    app.workspace.split("row", { kind: "local", project: "home" });
-    app.workspace.renameTab(second, "mix2");
-    await vi.waitFor(() =>
-      expect(
-        paneIds(app.workspace.activeTab!.root).map(
-          (id) => app.workspace.terminal(id)?.getStatus().kind,
-        ),
-      ).toEqual(["running", "running"]),
-    );
-    await strip().getByRole("button", { name: "Close mix2" }).click();
-    await page.getByRole("dialog").getByRole("button", { name: "End process" }).click();
-    await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
-    expect(tabIds(app)).toEqual([]);
-    expect((await inventory.scan(jobsHost.id)).sessions.map((s) => s.id)).not.toContain("$1");
   });
 
   it("asks before Close pane ends a live local shell, naming the pane", async () => {
@@ -1545,16 +1208,12 @@ describe("TabStrip", () => {
   it("marks where a tab runs when its project does not say it", async () => {
     const { app, home } = await setup();
     const [shell] = open(app, home, 1);
-    const jobs = attach(app, "jobs");
     const router = connect(app, "router");
     const web = connect(app, "web");
     await show(app);
-    app.workspace.activateTab(jobs);
-    await expect.element(page.getByRole("img", { name: "tmux session on jobs" })).toBeVisible();
-    expect(origin(jobs)?.getAttribute("data-origin")).toBe("tmux");
-    await expect.element(tabEl(jobs)!).toHaveAccessibleDescription("tmux session on jobs");
     app.workspace.activateTab(router);
     await expect.element(page.getByRole("img", { name: "Telnet to router" })).toBeVisible();
+    await expect.element(tabEl(router)!).toHaveAccessibleDescription("Telnet to router");
     expect(origin(router)?.getAttribute("data-origin")).toBe("remote");
     // A shell of the project's own host has none.
     app.workspace.activateTab(web);
@@ -1576,84 +1235,6 @@ describe("TabStrip", () => {
     const serial = app.workspace.activeTab!.id;
     await expect.element(page.getByRole("img", { name: "Serial port /dev/ttyUSB0" })).toBeVisible();
     expect(origin(serial)?.getAttribute("data-origin")).toBe("serial");
-  });
-
-  it("holds a plain, a tmux and a Herdr tab in one project, each marked by where it runs", async () => {
-    const { app, api } = await setup();
-    const web = app.hosts.getSnapshot().view.hosts.find((h) => h.label === "web")!;
-    const place = { host: web.id, project: api.id, kind: "terminal" } as const;
-    const [plain] = open(app, api, 1);
-    app.tabs.attachRuntimeSession(
-      web.id,
-      { instance: fakeRuntimeControls.instance(web.id), runtimeId: "$1" },
-      1700000101,
-      place,
-    );
-    const tmux = app.workspace.activeTab!.id;
-    fakeRuntimeControls.herdr(web.id, [
-      { id: "t1", name: "train", space: "s1", witness: 1_700_000_000_123 },
-    ]);
-    app.tabs.attachRuntimeSession(
-      web.id,
-      { instance: "herdr:core", runtimeId: "t1" },
-      1_700_000_000_123,
-      place,
-      { session: "train", space: "s1" },
-    );
-    const herdr = app.workspace.activeTab!.id;
-    await show(app);
-    await running(app, herdr);
-    // All three are tabs of api, side by side in its strip.
-    for (const id of [plain!, tmux, herdr]) {
-      const tab = app.workspace.getSnapshot().tabs.find((t) => t.id === id)!;
-      expect(app.tabs.tabPlace(tab)).toMatchObject({ host: web.id, project: api.id });
-      expect(tabEl(id)).not.toBeNull();
-    }
-    expect(origin(plain!)).toBeNull();
-    expect(origin(tmux)?.getAttribute("data-origin")).toBe("tmux");
-    expect(origin(herdr)?.getAttribute("data-origin")).toBe("herdr");
-    await expect
-      .element(page.getByRole("img", { name: "Herdr session train in space s1 on web" }))
-      .toBeVisible();
-    app.workspace.activateTab(tmux);
-    await running(app, tmux);
-    await expect.element(page.getByRole("img", { name: "tmux session on web" })).toBeVisible();
-  });
-
-  it("names a restored Herdr tab's session and space as soon as its Rescan attaches", async () => {
-    const { app, api } = await setup();
-    const web = app.hosts.getSnapshot().view.hosts.find((h) => h.label === "web")!;
-    fakeRuntimeControls.herdr(web.id, [
-      { id: "t1", name: "train", space: "s1", witness: 1_700_000_000_123 },
-    ]);
-    // Restored, it knows only its key, and waits for the person.
-    app.workspace.newTab(
-      { host: web.id, project: api.id, kind: "terminal" },
-      {
-        kind: "runtime",
-        hostId: web.id,
-        label: web.label,
-        key: { instance: "herdr:core", runtimeId: "t1" },
-        witness: 1_700_000_000_123,
-        waiting: true,
-      },
-    );
-    const herdr = app.workspace.activeTab!.id;
-    // A name the person gave: the mark describes the tab, not its title.
-    app.workspace.renameTab(herdr, "build");
-    await show(app);
-    const terminal = focusedOf(app, herdr);
-    await vi.waitFor(() => expect(terminal.getStatus()).toMatchObject({ waiting: true }));
-    await expect
-      .element(page.getByRole("img", { name: "Herdr session t1, space not known, on web" }))
-      .toBeVisible();
-    // The Rescan alone, with no other change the strip would draw.
-    terminal.rescanHerdr();
-    await running(app, herdr);
-    await expect
-      .element(page.getByRole("img", { name: "Herdr session train in space s1 on web" }))
-      .toBeVisible();
-    expect(origin(herdr)?.getAttribute("data-origin")).toBe("herdr");
   });
 
   it("marks a tab that spans two saved SSH hosts, which its place does not name", async () => {

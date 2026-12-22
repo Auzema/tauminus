@@ -77,7 +77,6 @@ path = [
   ".github/**/*.md",
   "crates/tauminus-ssh/tests/fixtures/**",
   "crates/tauminus-agents/tests/fixtures/**",
-  "crates/tauminus-runtime/tests/fixtures/**",
   "fuzz/Cargo.lock",
   "fuzz/corpus/**",
 ]

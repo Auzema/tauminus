@@ -4,17 +4,13 @@
 import type { TaskWorktreeView } from "@/ipc/projects.ts";
 import type {
   AgentStartView,
-  AnswerSpec,
   HostView,
   ProjectView,
   ProjectsClient,
-  PromptKind,
   SessionClient,
   SessionSpec,
   SerialSpec,
-  SessionKeyView,
 } from "@/ipc/index.ts";
-import type { TerminalController } from "@/features/terminal/controller.ts";
 import {
   type ClosingPane,
   type CloseImpact,
@@ -39,7 +35,6 @@ import {
 } from "@/features/workspace/workspace.ts";
 import { THIS_COMPUTER } from "@/features/hosts/host-nodes.ts";
 import { indexTree, revealOf } from "@/features/hosts/host-tree.ts";
-import { messageOf } from "@/features/hosts/hosts-store.ts";
 import { plainAgentSpec } from "@/app/agent-conversation.ts";
 import type {
   CloseChoice,
@@ -81,22 +76,10 @@ export class TabController {
     this.#app = app;
     this.#projects = options.projects;
     this.sessionClient = options.sessions;
-    this.#defaultRuntime = options.defaultRuntime ?? (() => "plain");
   }
 
   /** The tab each project showed last, keyed by host and project. */
   readonly #lastTab = new Map<string, string>();
-
-  /** Cancels an active SSH prompt raised by End process if the tab closes or disposes. */
-  #cancelClosePrompt: (() => void) | undefined;
-
-  /**
-   * What New terminal makes on a host. No setting stores a host's default
-   * runtime yet (spec 22.2, a host-scope setting), so a window without a
-   * resolver opens a plain terminal. `tmux` makes a detached session and
-   * attaches it.
-   */
-  readonly #defaultRuntime: (hostId: string) => "plain" | "tmux";
 
   readonly #projects: ProjectsClient | undefined;
 
@@ -108,124 +91,6 @@ export class TabController {
   /** The room the panes of the shown tab have, once a tab has been drawn. */
   #workArea: { width: number; height: number } | undefined;
 
-  /**
-   * A pane the backend refused because its key is open already: the tab that
-   * holds the key is selected, and this pane, which opened nothing, closes.
-   * Only the pane goes: its siblings in a restored split stay, with the
-   * space the pane held given to its neighbour, and the tab stays while any
-   * pane is left. The last pane closes the tab.
-   */
-  alreadyOpen(paneId: PaneId, spec: SessionSpec, controller: TerminalController): void {
-    const status = controller.getStatus();
-    if (spec.kind !== "runtime" || status.kind !== "failed" || status.code !== "already_exists") {
-      return;
-    }
-    const tab = this.#app.runtimeTabs.openTab(spec.hostId, spec.key);
-    const own = this.#app.workspace
-      .getSnapshot()
-      .tabs.find((t) => paneIds(t.root).includes(paneId));
-    if (!tab || tab.id === own?.id) {
-      this.#app.hosts.notify(`${spec.label}: this session is already open`);
-      return;
-    }
-    queueMicrotask(() => {
-      this.#app.workspace.closePane(paneId, true);
-      this.#app.workspace.activateTab(tab.id);
-      this.#app.focusActivePane();
-    });
-  }
-
-  /** A new session where a session that is gone was, an explicit choice. */
-  newSessionFrom(paneId: PaneId, spec: SessionSpec): void {
-    if (spec.kind !== "runtime" && spec.kind !== "runtime-new") return;
-    this.opened(this.#app.runtimeTabs.newSession(paneId, spec.hostId, spec.label));
-  }
-
-  /**
-   * Attaches the session `key` names on a saved host, in a tab. A key that is
-   * open selects its tab and sends nothing to the backend. Never creates.
-   * `placement` is where the tab belongs: the host's tabs by default. Says why
-   * when it cannot open one. `origin` names the Herdr session and space the
-   * tab came from, for its origin mark.
-   */
-  attachRuntimeSession(
-    hostId: string,
-    key: SessionKeyView,
-    witness: number,
-    placement?: Placement,
-    origin?: { readonly session?: string; readonly space?: string },
-  ): Opened {
-    const host = this.#app.hosts.getSnapshot().view.hosts.find((h) => h.id === hostId);
-    if (!host) return this.#app.say({ ok: false, reason: "The saved host is gone" });
-    if (!Number.isSafeInteger(witness) || witness < 0) {
-      return this.#app.say({ ok: false, reason: `${host.label}: the session is not one` });
-    }
-    const opened = this.#app.runtimeTabs.open(
-      hostId,
-      host.label,
-      key,
-      witness,
-      placement ?? HOME_TERMINAL,
-      origin,
-    );
-    if (opened.selected) this.#app.focusActivePane();
-    return opened.selected ? opened : this.opened(opened);
-  }
-
-  /** Makes a detached session on a host and attaches it, an explicit choice. */
-  newRuntimeSession(
-    hostId: string,
-    options: { name?: string; project?: ProjectView } = {},
-  ): Opened {
-    const host = this.#app.hosts.getSnapshot().view.hosts.find((h) => h.id === hostId);
-    if (!host) return this.#app.say({ ok: false, reason: "The saved host is gone" });
-    const spec = this.#newSessionSpec(host, options.project);
-    return this.opened(
-      this.#app.workspace.newTab(
-        options.project
-          ? { host: options.project.host, project: options.project.id, kind: "terminal" }
-          : HOME_TERMINAL,
-        options.name === undefined ? spec : { ...spec, name: options.name },
-      ),
-    );
-  }
-
-  #newSessionSpec(
-    host: HostView,
-    project: ProjectView | undefined,
-  ): Extract<SessionSpec, { kind: "runtime-new" }> {
-    return {
-      kind: "runtime-new",
-      hostId: host.id,
-      label: host.label,
-      ...(project?.path ? { folder: project.path } : {}),
-      ...(project ? { project: project.id } : {}),
-    };
-  }
-
-  /**
-   * What a new terminal on a saved host opens: a plain connection, or, where
-   * the host's default runtime is tmux, a detached session that is made and
-   * attached.
-   */
-  #terminalSpec(
-    host: HostView,
-    project?: ProjectView,
-    runtime?: "plain" | "tmux",
-  ): SessionSpec | string {
-    const plain = specFor(host);
-    if (typeof plain === "string" || plain.kind !== "host") return plain;
-    if ((runtime ?? this.#defaultRuntime(host.id)) !== "tmux") return plain;
-    return this.#newSessionSpec(host, project);
-  }
-
-  agentRuntime(host: string | null, configured?: string): "plain" | "tmux" {
-    if (host === null) return "plain";
-    return configured === "plain" || configured === "tmux"
-      ? configured
-      : this.#defaultRuntime(host);
-  }
-
   openPlainAgent(request: AgentStartView, label: string, hostLabel: string): Opened {
     return this.opened(
       this.#app.workspace.newTab(
@@ -234,39 +99,6 @@ export class TabController {
         request.folder ? { folder: request.folder } : undefined,
       ),
     );
-  }
-
-  /** The control client of the focused pane, or `pty` when tmux draws it. */
-  focusedRuntime(): { kind: "control"; control: number } | { kind: "pty" } | undefined {
-    return this.#app.runtimeTabs.focused();
-  }
-
-  /** Detach the focused control-mode tab on purpose; it stays, detached. */
-  detachRuntime(): void {
-    const focused = this.#app.workspace.activeTab?.focused;
-    const done = focused === undefined ? undefined : this.#app.runtimeTabs.detach(focused);
-    done?.catch((error: unknown) => this.#app.hosts.notify(`tmux: ${messageOf(error)}`));
-  }
-
-  /** Open full tmux view for the focused control-mode tab: tmux's own client in a PTY. */
-  openFullTmuxView(): void {
-    const tab = this.#app.workspace.activeTab;
-    if (!tab) return;
-    this.#app.runtimeTabs
-      .openFullView(tab.id)
-      .catch((error: unknown) => this.#app.hosts.notify(`tmux: ${messageOf(error)}`));
-  }
-
-  /** The focused tab is a detached session: it can attach again. */
-  focusedDetached(): boolean {
-    const focused = this.#app.workspace.activeTab?.focused;
-    return focused !== undefined && this.#app.runtimeTabs.detachedPane(focused) !== undefined;
-  }
-
-  /** Attach the focused detached tab again, by its key and witness. */
-  attachRuntimeAgain(): void {
-    const focused = this.#app.workspace.activeTab?.focused;
-    if (focused !== undefined) this.#app.runtimeTabs.attachAgain(focused);
   }
 
   /** Opens the chosen port in Home on This computer. */
@@ -332,29 +164,6 @@ export class TabController {
     this.#app.focusActivePane();
   }
 
-  /**
-   * Shows the open tab of a session and focuses the pane that draws tmux pane
-   * `%pane`, whichever pane of the tab had focus. A window under the bar is
-   * shown first. With `pane` unknown the tab keeps its own focus. False when
-   * the key has no open tab.
-   */
-  showSessionPane(hostId: string, key: SessionKeyView, pane: number | null): boolean {
-    const current = this.#app.runtimeTabs.keyForAgentPane(hostId, key, pane);
-    const tab = this.#app.runtimeTabs.openTab(hostId, current);
-    if (!tab) return false;
-    this.showTab(tab.id);
-    if (pane === null) return true;
-    void this.#app.runtimeTabs.paneFor(hostId, current, pane).then((found) => {
-      // The person may have moved on while a window was shown: the focus
-      // moves only while the tab is still the one shown.
-      if (this.#app.workspace.activeTab?.id === tab.id) {
-        if (found !== undefined) this.#app.workspace.focusPane(found);
-        else this.#app.toast("The agent's pane could not be found in the open session");
-      }
-    });
-    return true;
-  }
-
   openPreview(project: Pick<ProjectView, "id" | "host">, rule?: string): void {
     const id = this.#app.workspace.openPreview({ project: project.id, host: project.host }, rule);
     if (id) {
@@ -399,7 +208,7 @@ export class TabController {
   }
 
   /**
-   * Closes a tab, first asking when that ends or detaches what runs in it.
+   * Closes a tab, first asking when that ends what runs in it.
    * A tab whose sessions all ended or never opened closes at once. O(p).
    */
   requestCloseTab(tabId: string): void {
@@ -420,14 +229,13 @@ export class TabController {
       this.#app.focusActivePane();
       return;
     }
-    const endPanes = this.runtimeEndPanes(paneIds(tab.root));
-    this.#app.setState({ ...this.#state, closing: { tabId, impact, endPanes } });
+    this.#app.setState({ ...this.#state, closing: { tabId, impact } });
   }
 
   /**
    * Closes several tabs at once, as Close other tabs and Close all tabs do.
    * The tabs with nothing to lose close at once; the rest share one question,
-   * which says what closing them ends or detaches. O(t * p).
+   * which says what closing them ends. O(t * p).
    */
   requestCloseTabs(tabIds: readonly string[]): void {
     const asking: Tab[] = [];
@@ -456,21 +264,19 @@ export class TabController {
     }
     const panes = asking.flatMap((tab) => paneIds(tab.root));
     const impact = closeImpact(panes.map((id) => this.closingPane(id)));
-    const endPanes = this.runtimeEndPanes(panes);
     this.#app.setState({
       ...this.#state,
       closing: {
         tabId: first.id,
         ...(rest.length && { also: rest.map((t) => t.id) }),
         impact,
-        endPanes,
       },
     });
   }
 
   /**
    * Closes the focused pane of the active tab, first asking as Close tab
-   * does when that ends or detaches what runs in it. The last pane closes
+   * does when that ends what runs in it. The last pane closes
    * its tab, so that question is Close tab's. O(p).
    */
   requestClosePane(): void {
@@ -487,8 +293,7 @@ export class TabController {
       this.#app.focusActivePane();
       return;
     }
-    const endPanes = this.runtimeEndPanes([paneId]);
-    this.#app.setState({ ...this.#state, closing: { tabId: tab.id, paneId, impact, endPanes } });
+    this.#app.setState({ ...this.#state, closing: { tabId: tab.id, paneId, impact } });
   }
 
   tabCloseImpact(tab: Tab): CloseImpact {
@@ -515,161 +320,27 @@ export class TabController {
   closingPane(paneId: PaneId): ClosingPane {
     const terminal = this.#app.workspace.terminal(paneId);
     const status = terminal?.getStatus();
-    const detached =
-      this.#app.runtimeTabs.isDetached(paneId) ||
-      (terminal?.spec?.kind === "runtime" && terminal.spec.detached === true);
     return {
       spec: terminal?.spec,
       live: isLive(status?.kind),
       cached: status?.kind === "cached" || (status?.kind === "failed" && status.afterLoss === true),
-      ...(detached ? { detached: true } : {}),
     };
   }
 
   /**
-   * Answers the close question: `cancel` keeps everything open, `detach` or
-   * `close` closes the tab or pane (detaching persistent sessions), and `end`
-   * ends each distinct live runtime session on the host before closing.
+   * Answers the close question: `cancel` keeps everything open, `close`
+   * closes the tab or pane and ends what runs in it.
    */
-  async answerCloseTab(choice: CloseChoice): Promise<void> {
+  answerCloseTab(choice: CloseChoice): void {
     const closing = this.#state.closing;
-    if (!closing || closing.ending) return;
-    if (choice === "cancel") {
-      this.#app.setState({ ...this.#state, closing: undefined });
-      this.#app.focusActivePane();
-      return;
-    }
-    const finishClose = () => {
+    if (!closing) return;
+    this.#app.setState({ ...this.#state, closing: undefined });
+    if (choice === "close") {
       if (closing.paneId !== undefined) this.#app.workspace.closePane(closing.paneId);
       else
         for (const id of [closing.tabId, ...(closing.also ?? [])]) this.#app.workspace.closeTab(id);
-      this.#app.focusActivePane();
-    };
-    if (choice === "detach" || choice === "close") {
-      this.#app.setState({ ...this.#state, closing: undefined });
-      finishClose();
-      return;
     }
-    const closingIds = new Set([closing.tabId, ...(closing.also ?? [])]);
-    const closingTabs = this.#app.workspace.getSnapshot().tabs.filter((t) => closingIds.has(t.id));
-    const currentPanes =
-      closing.paneId === undefined
-        ? this.runtimeEndPanes(closingTabs.flatMap((t) => paneIds(t.root)))
-        : closingTabs.length
-          ? this.runtimeEndPanes([closing.paneId])
-          : [];
-    const targets = new Set([...currentPanes, ...closing.endPanes]);
-    if (targets.size === 0) {
-      this.#app.setState({ ...this.#state, closing: undefined });
-      finishClose();
-      return;
-    }
-    this.#app.setState({ ...this.#state, closing: { ...closing, ending: true } });
-    const stillMine = () => this.#state.closing?.endPanes === closing.endPanes;
-    try {
-      const seen = new Set<string>();
-      for (const paneId of targets) {
-        if (!stillMine()) return;
-        const terminal = this.#app.workspace.terminal(paneId);
-        if (terminal?.spec.kind === "runtime-new") {
-          const { label } = terminal.spec;
-          // oxlint-disable-next-line no-await-in-loop -- a create may already own a host session
-          await terminal.waitForOpenOrPrompt();
-          if (!stillMine()) return;
-          if (terminal.spec.kind === "runtime-new") {
-            this.#app.toast(`${label}: could not confirm the session ended; the next scan decides`);
-            this.#app.setState({ ...this.#state, closing: undefined });
-            this.#app.focusActivePane();
-            return;
-          }
-        }
-        const key = this.#app.runtimeTabs.sessionKeyOf(paneId);
-        if (key === undefined || seen.has(key)) continue;
-        seen.add(key);
-        // oxlint-disable-next-line no-await-in-loop -- end sessions sequentially so SSH prompts never overlap
-        const outcome = await this.#app.runtimeTabs.end(paneId, (prompt, withdrawn) =>
-          this.#askClosePrompt(closing, prompt, withdrawn),
-        );
-        if (outcome.kind === "cancelled" || outcome.kind === "failed") {
-          if (stillMine()) {
-            this.#app.setState({ ...this.#state, closing: undefined });
-            this.#app.focusActivePane();
-          }
-          return;
-        }
-      }
-      if (!stillMine()) return;
-      this.#app.setState({ ...this.#state, closing: undefined });
-      finishClose();
-    } finally {
-      if (stillMine() && this.#state.closing?.ending) {
-        this.#cancelClosePrompt?.();
-        this.#app.setState({ ...this.#state, closing: undefined });
-      }
-    }
-  }
-
-  /**
-   * Live runtime panes, including creates whose verified key has yet to arrive. O(p).
-   */
-  runtimeEndPanes(candidates: readonly PaneId[]): PaneId[] {
-    const targets: PaneId[] = [];
-    for (const paneId of candidates) {
-      const terminal = this.#app.workspace.terminal(paneId);
-      const spec = terminal?.spec;
-      if (!terminal || !isLive(terminal.getStatus().kind)) continue;
-      if (spec?.kind !== "runtime" && spec?.kind !== "runtime-new") continue;
-      if (
-        this.#app.runtimeTabs.isDetached(paneId) ||
-        (spec.kind === "runtime" && spec.detached === true)
-      ) {
-        continue;
-      }
-      targets.push(paneId);
-    }
-    return targets;
-  }
-
-  #askClosePrompt(
-    token: { readonly tabId: string; readonly paneId?: PaneId },
-    prompt: PromptKind,
-    withdrawn?: AbortSignal,
-  ): Promise<AnswerSpec> {
-    const current = this.#state.closing;
-    if (
-      withdrawn?.aborted ||
-      !current ||
-      current.tabId !== token.tabId ||
-      current.paneId !== token.paneId
-    ) {
-      return Promise.resolve({ kind: "cancel" });
-    }
-    return new Promise((resolve) => {
-      let settled = false;
-      const respond = (answer: AnswerSpec) => {
-        if (settled) return;
-        settled = true;
-        if (this.#cancelClosePrompt === cancel) this.#cancelClosePrompt = undefined;
-        const state = this.#state.closing;
-        if (
-          state &&
-          state.tabId === token.tabId &&
-          state.paneId === token.paneId &&
-          state.prompt?.answer === respond
-        ) {
-          const { prompt: _cleared, ...rest } = state;
-          this.#app.setState({ ...this.#state, closing: rest });
-        }
-        resolve(answer);
-      };
-      const cancel = () => respond({ kind: "cancel" });
-      this.#cancelClosePrompt = cancel;
-      withdrawn?.addEventListener("abort", cancel, { once: true });
-      this.#app.setState({
-        ...this.#state,
-        closing: { ...current, prompt: { prompt, answer: respond } },
-      });
-    });
+    this.#app.focusActivePane();
   }
 
   /**
@@ -815,13 +486,13 @@ export class TabController {
    * {@link localShells} listed, starts that shell instead of the default
    * on This computer, for this session only. Says why when it cannot.
    */
-  newTerminalIn(project: ProjectView, shell?: string, runtime?: "plain" | "tmux"): Opened {
+  newTerminalIn(project: ProjectView, shell?: string): Opened {
     const placement: Placement = { host: project.host, project: project.id, kind: "terminal" };
     if (project.host === null) {
       return this.opened(this.#app.workspace.newTab(placement, localSpec(project.id, shell)));
     }
     const host = this.#app.hosts.getSnapshot().view.hosts.find((h) => h.id === project.host);
-    const spec = host ? this.#terminalSpec(host, project, runtime) : "the host was deleted";
+    const spec = host ? specFor(host) : "the host was deleted";
     if (typeof spec === "string") {
       const opened: Opened = { ok: false, reason: `${host?.label ?? project.name}: ${spec}` };
       return this.#app.say(opened);
@@ -829,9 +500,7 @@ export class TabController {
     return this.opened(
       this.#app.workspace.newTab(
         placement,
-        spec.kind === "host" || spec.kind === "runtime-new"
-          ? { ...spec, project: project.id }
-          : spec,
+        spec.kind === "host" ? { ...spec, project: project.id } : spec,
       ),
     );
   }
@@ -851,7 +520,7 @@ export class TabController {
     if (target.kind === "project") return this.newTerminalIn(target.project, shell);
     if (target.kind === "host") {
       const host = this.#app.hosts.getSnapshot().view.hosts.find((h) => h.id === target.hostId);
-      const spec = host ? this.#terminalSpec(host) : "the host was deleted";
+      const spec = host ? specFor(host) : "the host was deleted";
       if (typeof spec === "string") {
         return this.#app.say({ ok: false, reason: `${host?.label ?? target.hostLabel}: ${spec}` });
       }
@@ -1042,7 +711,7 @@ export class TabController {
 
   /** Connects to a saved host in a new tab, or says why it cannot. */
   connectHost(host: HostView): Opened {
-    const spec = this.#terminalSpec(host);
+    const spec = specFor(host);
     if (typeof spec === "string") {
       this.#app.hosts.notify(`${host.label}: ${spec}`);
       return { ok: false, reason: spec };
@@ -1123,6 +792,13 @@ export class TabController {
         if (!ssh) return this.#app.say({ ok: false, reason: "The saved SSH host is unavailable." });
         sibling = { ...ssh, ...(project !== HOME_PROJECT && { project }), ...folder };
       }
+    } else if (spec?.kind === "unavailable" && spec.saved.kind === "session") {
+      // The saved session record is never copied: the split opens a terminal on its host.
+      const { hostId } = spec.saved;
+      const host = this.#app.hosts.getSnapshot().view.hosts.find((item) => item.id === hostId);
+      const terminal = host ? specFor(host) : "The saved host is gone";
+      if (typeof terminal === "string") return this.#app.say({ ok: false, reason: terminal });
+      sibling = terminal;
     }
     // The new pane shows beside the others, so a maximised pane gives way.
     if (this.#state.maximized !== undefined)
@@ -1146,16 +822,7 @@ export class TabController {
    */
   syncWatched(): void {
     const { tabs, activeTabId } = this.#app.workspace.getSnapshot();
-    const { maximized, unshownWindowActivity } = this.#state;
-    if (unshownWindowActivity.size) {
-      const retained = new Map(
-        [...unshownWindowActivity].filter(
-          ([id]) => id !== activeTabId && this.#app.workspace.tab(id),
-        ),
-      );
-      if (retained.size !== unshownWindowActivity.size)
-        this.#app.setState({ ...this.#state, unshownWindowActivity: retained });
-    }
+    const { maximized } = this.#state;
     for (const tab of tabs) {
       for (const pane of paneIds(tab.root)) {
         this.#app.workspace
@@ -1245,13 +912,8 @@ export class TabController {
         next.sessionInfo !== sessionInfo ||
         next.sharing !== sharing
       ) {
-        if (closing && !next.closing) this.#cancelClosePrompt?.();
         this.#app.setState({ ...this.#state, ...next });
       }
     });
-  }
-
-  cancelClose(): void {
-    this.#cancelClosePrompt?.();
   }
 }

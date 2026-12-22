@@ -67,12 +67,6 @@ impl SshConnection for SingleSubsystem {
     ) -> BoxFuture<'a, Result<TerminalStream, ConnectError>> {
         panic!("unexpected shell")
     }
-    fn open_control<'a>(
-        &'a self,
-        _: &'a str,
-    ) -> BoxFuture<'a, Result<TerminalStream, ConnectError>> {
-        panic!("unexpected control channel")
-    }
     fn start_forward<'a>(
         &'a self,
         _: &'a Forward,

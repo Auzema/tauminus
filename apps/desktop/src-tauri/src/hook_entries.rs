@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use crate::host_dependencies::host;
 use crate::ipc::{CommandError, ErrorCode};
-use crate::runtime_install::host;
 use serde::Serialize;
 use specta::Type;
 use tauminus_agents::config_entry::{

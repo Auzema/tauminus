@@ -11,38 +11,31 @@ import { Workbench } from "@/app/workbench.ts";
 import { fakeSessionsOver } from "@/ipc/fake.ts";
 import { fakeAgents } from "@/ipc/fake-agents.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
-import { FakeSessionInventory } from "@/ipc/fake-inventory.ts";
 import { fakeProjects } from "@/ipc/fake-projects.ts";
-import { fakeRuntimeClient, fakeRuntimeControls } from "@/ipc/fake-runtime.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
-import type { SessionInventoryClient, SessionInventoryView } from "@/ipc/index.ts";
 
-import type { RuntimeSessionState } from "./session-info.ts";
 import { SessionInfoDialog } from "./SessionInfoDialog.tsx";
 
 const shells: Workbench[] = [];
 
 beforeEach(() => {
-  fakeRuntimeControls.reset();
   fakeAgents.reset();
 });
 
 afterEach(() => {
   for (const shell of shells.splice(0)) shell.dispose();
+  sessionStorage.clear();
 });
 
-async function setupShell({
-  inventory,
-  herdr = false,
-}: {
-  inventory?: SessionInventoryClient;
-  herdr?: boolean;
-} = {}) {
+async function setupShell(kind: "manual" | "assignSession" = "manual") {
   const hosts = fakeHosts();
   await hosts.saveHost({ label: "web", address: "web.test", tags: [] });
   const saved = (await hosts.list()).hosts.find((h) => h.label === "web");
   if (!saved) throw new Error("missing saved host");
+  const row = { id: "project-1", host: saved.id, path: "/srv/api", name: "api", origin: { kind } };
+  sessionStorage.setItem("e2e.tauminus.projects", JSON.stringify({ projects: [row], next: 2 }));
   const projects = fakeProjects({
+    storage: sessionStorage,
     home: "/home/me",
     folders: [
       { host: null, path: "/home/me" },
@@ -50,19 +43,11 @@ async function setupShell({
     ],
     hosts: () => [saved.id],
   });
-  await projects.add({
-    host: saved.id,
-    path: "/srv/api",
-    name: "api",
-    origin: herdr ? "assignSession" : "manual",
-  });
   const shell = new Workbench({
     sessions: fakeSessionsOver(projects),
-    runtime: fakeRuntimeClient,
     agentSessions: fakeAgents,
     hosts,
     projects,
-    ...(inventory ? { inventory } : {}),
     vault: fakeVault(),
     userAgent: "test",
     storage: localStorage,
@@ -186,216 +171,29 @@ describe("SessionInfoDialog", () => {
     }
   });
 
-  it("shows plain SSH details and connection lifecycle", async () => {
-    const { shell, api } = await setupShell();
-    expect(shell.tabs.newTerminalIn(api).ok).toBe(true);
-    const tab = shell.workspace.activeTab!;
+  it.each(["manual", "assignSession"] as const)(
+    "shows plain SSH details, connection lifecycle and a project of origin %s as added manually",
+    async (origin) => {
+      const { shell, api } = await setupShell(origin);
+      expect(shell.tabs.newTerminalIn(api).ok).toBe(true);
+      const tab = shell.workspace.activeTab!;
 
-    await render(<SessionInfoDialog shell={shell} tab={tab} onClose={() => {}} />);
-    const dialog = page.getByRole("dialog", { name: "web", exact: true });
-    await expect.element(dialog.getByRole("heading", { name: "web", exact: true })).toBeVisible();
-    await expect
-      .element(dialog.getByRole("definition").filter({ hasText: /^web$/u }))
-      .toBeVisible();
-    await expect.element(dialog.getByText("api (/srv/api)")).toBeVisible();
-    await expect.element(dialog.getByText("Plain SSH", { exact: true })).toBeVisible();
-    await expect.element(dialog.getByText("Ends with its connection")).toBeVisible();
-    await expect
-      .element(dialog.getByText("Connection lost; remote process unverified"))
-      .toBeVisible();
-    await expect
-      .element(dialog.getByText("Connection closed; remote process unverified"))
-      .toBeVisible();
-  });
-
-  it("shows tmux version, session/window ids, attach state, pane cwd, and survival rows", async () => {
-    const inv = new FakeSessionInventory();
-    const { shell, saved, api } = await setupShell({ inventory: inv, herdr: true });
-    fakeRuntimeControls.add(saved.id, {
-      id: "$0",
-      name: "build",
-      witness: 1_700_000_100,
-      windows: [
-        { index: 0, name: "editor", panes: 1, startDir: "/srv/demo", currentDir: "/srv/demo/src" },
-        { index: 1, name: "shell", panes: 1, startDir: "/srv/demo", currentDir: null },
-      ],
-    });
-    await shell.inventory!.scan(saved.id);
-
-    const key = { instance: "tmux:4242:1700000000", runtimeId: "$0" };
-    expect(
-      shell.tabs.attachRuntimeSession(saved.id, key, 1_700_000_100, {
-        host: saved.id,
-        project: api.id,
-        kind: "terminal",
-      }).ok,
-    ).toBe(true);
-    const starting = shell.workspace.activeTab!;
-    // The session opens when its terminal is first shown.
-    const host = document.createElement("div");
-    document.body.append(host);
-    shell.workspace.terminal(starting.focused)!.attach(host);
-    await vi.waitFor(() => {
-      expect(shell.runtimeTabs.runtimeInfo(starting.focused)?.attachState).toBe("Attached");
-    });
-
-    const tab = shell.workspace.activeTab!;
-    shell.workspace.renameTab(tab.id, "Custom tab name");
-    await shell.inventory!.setMapping(saved.id, key, api.id);
-    await render(<SessionInfoDialog shell={shell} tab={tab} onClose={() => {}} />);
-    const dialog = page.getByRole("dialog", { name: "build", exact: true });
-    await expect.element(dialog.getByRole("heading", { name: "build", exact: true })).toBeVisible();
-    await expect.element(dialog.getByText("web", { exact: true })).toBeVisible();
-    await expect.element(dialog.getByText("api (/srv/api)")).toBeVisible();
-    await expect.element(dialog.getByText("Created from Assign session")).toBeVisible();
-    await expect.element(dialog.getByText("tmux", { exact: true })).toBeVisible();
-    await expect.element(dialog.getByText("3.4")).toBeVisible();
-    await expect.element(dialog.getByText("$0")).toBeVisible();
-    await expect.element(dialog.getByText("tmux:4242:1700000000")).toBeVisible();
-    await expect.element(dialog.getByText("Attached")).toBeVisible();
-    await expect.element(dialog.getByText("Window 0").first()).toBeVisible();
-    await expect.element(dialog.getByText("editor (active)")).toBeVisible();
-
-    const pane = shell.workspace.terminal(tab.focused)!.tmuxPane;
-    if (pane === undefined) throw new Error("missing attached tmux pane");
-    shell.agentSessions!.start();
-    const rowKey = { ...key, hostId: saved.id };
-    await shell.hosts.saveHost({ id: saved.id, label: "web", address: "web.test", tags: ["prod"] });
-    fakeAgents.restore(rowKey, "codex", pane + 1);
-    fakeAgents.report(rowKey, { launchMode: "normal", attached: true });
-    const mode = dialog.getByRole("group", { name: "Agent mode" });
-    expect(mode.elements()).toHaveLength(0);
-    fakeAgents.report(rowKey, { pane });
-    await expect.element(mode.getByText("Normal", { exact: true })).toBeVisible();
-    await expect.element(mode.getByRole("alert")).not.toBeInTheDocument();
-    fakeAgents.report(rowKey, { pane: null });
-    await expect.element(mode).not.toBeInTheDocument();
-
-    await expect.element(dialog.getByText("Window 1").first()).toBeVisible();
-    await expect
-      .element(dialog.getByText("Working directory: /srv/demo/src").first())
-      .toBeVisible();
-    await expect.element(dialog.getByText("Working directory: Not reported")).toBeVisible();
-    await expect.element(dialog.getByText("Starting directory: /srv/demo").last()).toBeVisible();
-    await expect.element(dialog.getByText("Keeps running").first()).toBeVisible();
-    await expect
-      .element(dialog.getByRole("button", { name: "Remove mapping", exact: true }))
-      .toBeVisible();
-  });
-
-  it("shows a failed first attach when a scanned session has ended", async () => {
-    const { shell, saved } = await setupShell({ inventory: new FakeSessionInventory() });
-    await shell.inventory!.scan(saved.id);
-    const scanned = shell.inventory!.getSnapshot().get(saved.id)!.view!.sessions[0]!;
-    fakeRuntimeControls.end(saved.id, scanned.id);
-    expect(
-      shell.tabs.attachRuntimeSession(
-        saved.id,
-        { instance: scanned.instance, runtimeId: scanned.id },
-        scanned.witness!,
-      ).ok,
-    ).toBe(true);
-    const tab = shell.workspace.activeTab!;
-    const host = document.createElement("div");
-    document.body.append(host);
-    await render(<SessionInfoDialog shell={shell} tab={tab} onClose={() => {}} />);
-    const dialog = page.getByRole("dialog", { name: scanned.name, exact: true });
-    await expect.element(dialog.getByText("Attaching", { exact: true })).toBeVisible();
-    shell.workspace.terminal(tab.focused)!.attach(host);
-    await expect.element(dialog.getByText("Failed", { exact: true })).toBeVisible();
-    await expect.element(dialog.getByText(/Failed: Session ended on host/u)).toBeVisible();
-  });
-
-  it("shows Unknown when runtime version is unreported and Herdr survival text", async () => {
-    const view: SessionInventoryView = {
-      scanning: false,
-      scannedMs: 1_700_000_000_000,
-      runtimes: [{ kind: "herdr", state: "running", version: null, reason: null }],
-      sessions: [
-        {
-          runtime: "herdr",
-          instance: "herdr:core-1",
-          id: "t7",
-          witness: 999,
-          name: "herdr-tab",
-          attached: 0,
-          windows: [{ index: 0, id: 0, name: "main", panes: 1, startDir: null, currentDir: null }],
-          placement: { kind: "unassigned", reason: "Window 0 is outside every project" },
-          space: null,
-          metadataUnavailable: false,
-          paneDirectories: [],
-        },
-      ],
-      skipped: 0,
-      unassigned: 0,
-      new: 0,
-      failure: null,
-      spaces: [],
-    };
-    const inv: SessionInventoryClient = {
-      get: () => Promise.resolve(view),
-      scan: () => Promise.resolve(view),
-    };
-    const { shell, saved, api } = await setupShell({ inventory: inv });
-    await shell.inventory!.scan(saved.id);
-
-    const key = { instance: "herdr:core-1", runtimeId: "t7" };
-    shell.workspace.newTab(
-      { host: saved.id, project: api.id, kind: "terminal" },
-      { kind: "runtime", hostId: saved.id, label: saved.label, key, witness: 999, detached: true },
-    );
-    const tab = shell.workspace.activeTab!;
-
-    await render(<SessionInfoDialog shell={shell} tab={tab} onClose={() => {}} />);
-    const dialog = page.getByRole("dialog", { name: "herdr-tab", exact: true });
-    await expect.element(dialog.getByText("Herdr", { exact: true })).toBeVisible();
-    await expect.element(dialog.getByText("Unknown")).toBeVisible();
-    await expect.element(dialog.getByText("Detached")).toBeVisible();
-    await expect.element(dialog.getByText("t7")).toBeVisible();
-    await expect.element(dialog.getByText("herdr:core-1")).toBeVisible();
-    await expect.element(dialog.getByText("Working directory: Not reported")).toBeVisible();
-    await expect.element(dialog.getByText("Depends on the runtime, announced first")).toBeVisible();
-    await expect
-      .element(dialog.getByText("Lost; a new shell can open in the old folder"))
-      .toBeVisible();
-  });
-
-  it("shows Ended and Reattaching attach states", async () => {
-    const { shell, saved, api } = await setupShell();
-    const key = { instance: "tmux:4242:1700000000", runtimeId: "$1" };
-    shell.workspace.newTab(
-      { host: saved.id, project: api.id, kind: "terminal" },
-      { kind: "runtime", hostId: saved.id, label: saved.label, key, witness: 101 },
-    );
-    const tab = shell.workspace.activeTab!;
-    const base: RuntimeSessionState = {
-      hostId: saved.id,
-      label: saved.label,
-      key,
-      witness: 101,
-      path: "control",
-      control: undefined,
-      windows: [{ window: 0, pane: 1, name: "tail" }],
-      total: 1,
-      active: 0,
-      shownWindows: [{ window: 0, pane: tab.focused }],
-      attachState: "Ended",
-    };
-
-    const view = await render(
-      <SessionInfoDialog shell={shell} tab={tab} runtime={base} onClose={() => {}} />,
-    );
-    const dialog = page.getByRole("dialog");
-    await expect.element(dialog.getByText("Ended", { exact: true })).toBeVisible();
-
-    await view.rerender(
-      <SessionInfoDialog
-        shell={shell}
-        tab={tab}
-        runtime={{ ...base, attachState: "Reattaching" }}
-        onClose={() => {}}
-      />,
-    );
-    await expect.element(dialog.getByText("Reattaching", { exact: true })).toBeVisible();
-  });
+      await render(<SessionInfoDialog shell={shell} tab={tab} onClose={() => {}} />);
+      const dialog = page.getByRole("dialog", { name: "web", exact: true });
+      await expect.element(dialog.getByRole("heading", { name: "web", exact: true })).toBeVisible();
+      await expect
+        .element(dialog.getByRole("definition").filter({ hasText: /^web$/u }))
+        .toBeVisible();
+      await expect.element(dialog.getByText("api (/srv/api)")).toBeVisible();
+      await expect.element(dialog.getByText("Added manually")).toBeVisible();
+      await expect.element(dialog.getByText("Plain SSH", { exact: true })).toBeVisible();
+      await expect.element(dialog.getByText("Ends with its connection")).toBeVisible();
+      await expect
+        .element(dialog.getByText("Connection lost; remote process unverified"))
+        .toBeVisible();
+      await expect
+        .element(dialog.getByText("Connection closed; remote process unverified"))
+        .toBeVisible();
+    },
+  );
 });

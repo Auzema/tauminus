@@ -13,13 +13,11 @@ import {
   type AgentInputGuardView,
   type CommandError,
   type EndpointSpec,
-  type EndView,
   type ErrorClassView,
   type ErrorCode,
   type ForegroundAgentView,
   type ForegroundView,
   type GridSize,
-  type HostOpenKind,
   type LocalShellView,
   type PaneLaunchSpec,
   type PromptKind,
@@ -27,26 +25,18 @@ import {
   type SessionExit,
   type SshTargetSpec,
   type SerialSpec,
-  type RuntimeAttachedView,
-  type SessionKeyView,
-  type TabWindowView,
-  type TopologyView,
   commands,
 } from "./bindings.ts";
 
 export type {
   AnswerSpec,
   EndpointSpec,
-  EndView,
   ErrorCode,
   ForegroundAgentView,
   ForegroundView,
   GridSize,
   LocalShellView,
   PromptKind,
-  SessionKeyView,
-  TabWindowView,
-  TopologyView,
 };
 
 /** Marks the quiet benchmark channel at native dispatch, outside the measured scenario. */
@@ -115,135 +105,11 @@ export type SessionSpec =
   /** A serial port and its line settings. */
   | { kind: "serial"; port: SerialSpec }
   /**
-   * A persistent session on a saved host, attached by its key (ADR 0044).
-   * The backend checks the runtime instance, the session id and the witness
-   * before it attaches, and never creates a session for this spec. Without
-   * `control`, it attaches the session and shows its first window; with it,
-   * the pane of one window that attach showed.
-   */
-  | {
-      kind: "runtime";
-      hostId: string;
-      label: string;
-      key: SessionKeyView;
-      /** The creation second kept beside the key. */
-      witness: number;
-      conversation?: ConversationSpec;
-      /**
-       * Restored from a tab the person had detached: it opens nothing and
-       * shows the tab detached, until they attach it.
-       */
-      detached?: boolean;
-      project?: string;
-      control?: number;
-      window?: number;
-      pane?: number;
-      /** The session's name when it was attached, for the tab's origin mark. */
-      session?: string;
-      /** The Herdr space of a Herdr session, for the tab's origin mark. */
-      space?: string;
-      /**
-       * A Herdr session restored on launch, or whose link came back: it opens
-       * nothing and runs no Herdr command, which could start a stopped core,
-       * until the person chooses Rescan or Start core (ADR 0044).
-       */
-      waiting?: boolean;
-    }
-  /**
-   * An explicit create: a detached session is made on the host and attached.
-   * Once it is attached the pane's spec becomes the `runtime` spec of the
-   * session it made, so a reconnect only attaches.
-   */
-  | {
-      kind: "runtime-new";
-      hostId: string;
-      label: string;
-      name?: string;
-      folder?: string;
-      /**
-       * 32 lowercase hex digits naming this create. The pane makes one on its
-       * first try and keeps it, so a try whose reply was lost finds the
-       * session it made instead of making another.
-       */
-      token?: string;
-      project?: string;
-    }
-  /**
    * A restored pane that opens nothing: its connection was typed in and
    * not kept, its saved host is gone, or it did not read. Opening it fails
    * with `message`; `saved` is what the workspace keeps for it.
    */
   | { kind: "unavailable"; label: string; message: string; saved: PaneLaunchSpec };
-
-/** One page of a session's windows. */
-interface WindowPage {
-  /** Every window the session has. */
-  total: number;
-  /** How many match the query. */
-  matched: number;
-  windows: TabWindowView[];
-}
-
-/**
- * A Herdr terminal's screen as its core painted it for a new observer: its
- * size, and the paint from its start to the mode that ends it.
- */
-export type HerdrScreen = { cols: number; rows: number; paint: Uint8Array };
-
-/** How a session reached the view, once the backend confirmed its key. */
-export type RuntimeAttached = {
-  key: SessionKeyView;
-  witness: number;
-} & (
-  | {
-      path: "pty";
-      /** A Herdr terminal's name and space, from the record its check read. */
-      herdr?: { session: string; space?: string };
-      /**
-       * The stream marks where its first screen is complete. Not for tmux
-       * before 3.2, a client whose terminal-overrides took `Sync` away, or a
-       * Herdr client, which say nowhere where it ends.
-       */
-      firstScreenMark: boolean;
-      /**
-       * Asks tmux to draw this client's whole screen again and to mark the
-       * stream once it has: the empty chunk on `onOutput`, after every byte
-       * of that redraw. It resolves when tmux took the request; a mark that
-       * never comes is a check to ask again. Only for tmux's own client
-       * whose terminal the backend knows, never for Herdr.
-       */
-      checkScreen?: () => Promise<void>;
-      /**
-       * Reads a Herdr terminal's screen as its core paints it for a new
-       * observer now: a request made after the call, bound to the core,
-       * terminal and creation time the attach verified. It rejects when the
-       * paint did not arrive whole. A view whose own screen matches it has a
-       * whole screen. Only for a Herdr client.
-       */
-      readScreen?: () => Promise<HerdrScreen>;
-    }
-  | {
-      path: "control";
-      control: number;
-      /** The first 256 windows of the session; the first one is shown in the pane that attached. */
-      windows: TabWindowView[];
-      /** How many windows the session has: past 256, the rest are found with `windowsPage`. */
-      total: number;
-    }
-);
-
-/** What an attached session tells the app that opened it. */
-export interface RuntimeEvents {
-  /** The session is attached and its first pane shows. */
-  attached(info: RuntimeAttached): void;
-  /** Windows that come, go or are renamed; the client ending. */
-  topology(event: TopologyView): void;
-  /**
-   * A create made its session and a later step failed. The opener keeps this
-   * key, so its retry attaches the session and never creates another.
-   */
-  created(info: { key: SessionKeyView; witness: number }): void;
-}
 
 /** Asks the user during a connect. Must settle: answer `cancel` rather than hang. */
 /**
@@ -312,15 +178,11 @@ export interface SessionEvents {
   onPrompt?: PromptHandler;
   /** Stops a pending saved-host open. An opened session is closed separately. */
   signal?: AbortSignal;
-  /** For a `runtime` session that starts a client of its own. */
-  runtime?: RuntimeEvents;
 }
 
 export interface TerminalSession {
   readonly agentKey?: AgentKeyView;
   readonly conversation?: ConversationSpec;
-  /** The tmux pane this control-mode terminal successfully attached. */
-  readonly tmuxPane?: number;
   readonly id: number;
   /** Raw output callback used to correlate the native terminal benchmark. */
   readonly benchmarkChannel?: number;
@@ -389,7 +251,7 @@ type CommandResult<T> = Promise<
   { status: "ok"; data: T } | { status: "error"; error: CommandError }
 >;
 
-type OpenedSession = Pick<TerminalSession, "id" | "tmuxPane" | "agentKey" | "conversation">;
+type OpenedSession = Pick<TerminalSession, "id" | "agentKey" | "conversation">;
 
 async function unwrap<T>(result: CommandResult<T>): Promise<T> {
   const outcome = await result;
@@ -404,14 +266,9 @@ async function done(result: CommandResult<null>): Promise<void> {
 }
 
 const CANCEL: AnswerSpec = { kind: "cancel" };
-const MAX_PENDING_TOPOLOGY = 256;
 
 function openCancelled(): SessionCommandError {
   return new SessionCommandError({ code: "cancelled", message: "Connection cancelled" });
-}
-
-function topologyOverflow(): SessionCommandError {
-  return new SessionCommandError({ code: "busy", message: "The tmux windows changed too quickly" });
 }
 
 function openCleanupFailed(error: unknown): void {
@@ -420,12 +277,11 @@ function openCleanupFailed(error: unknown): void {
 
 async function withHostOpen<T>(
   hostId: string,
-  kind: HostOpenKind,
   signal: AbortSignal | undefined,
   open: (attempt: number) => CommandResult<T>,
 ): CommandResult<T> {
   if (signal?.aborted) throw openCancelled();
-  const attempt = await unwrap(commands.hostOpenBegin(hostId, kind));
+  const attempt = await unwrap(commands.hostOpenBegin(hostId));
   const cancel = () => commands.hostOpenCancel(attempt).catch(openCleanupFailed);
   if (signal?.aborted) {
     await cancel();
@@ -442,39 +298,6 @@ async function withHostOpen<T>(
   } finally {
     signal?.removeEventListener("abort", abort);
   }
-}
-
-/**
- * Shows `pane` as the pane of `window`. When the window holds another pane by
- * now (another client moved it), the host is asked for the window by its id
- * once, and the pane it reports is shown. A window that closed since answers
- * `window_gone`.
- */
-async function attachWindowPane(
-  control: number,
-  window: number,
-  pane: number,
-  size: GridSize,
-  channels: () => readonly [
-    Channel<
-      | ArrayBuffer
-      | GridSize
-      | { screenGap: true }
-      | { screenSnapshot: string; size: GridSize; utf8Prefix: number[] }
-    >,
-    Channel<SessionExit>,
-  ],
-): CommandResult<OpenedSession> {
-  const attach = async (target: number): CommandResult<OpenedSession> => {
-    const result = await commands.runtimePaneAttach(control, window, target, size, ...channels());
-    return result.status === "ok"
-      ? { status: "ok", data: { id: result.data, tmuxPane: target } }
-      : result;
-  };
-  const first = await attach(pane);
-  if (first.status === "ok" || first.error.code !== "window_changed") return first;
-  const found = await commands.runtimeWindowResolve(control, window);
-  return found.status === "ok" ? attach(found.data.pane) : found;
 }
 
 export const tauriSessions: SessionClient = {
@@ -530,12 +353,6 @@ export const tauriSessions: SessionClient = {
           },
         };
       });
-    } else if (spec.kind === "runtime" && spec.control !== undefined && spec.pane !== undefined) {
-      // The window is named with its pane: the backend shows the pane only as
-      // that window's.
-      opening = attachWindowPane(spec.control, spec.window ?? 0, spec.pane, size, channels);
-    } else if (spec.kind === "runtime" || spec.kind === "runtime-new") {
-      opening = openRuntime(spec, size, channels, events);
     } else if (spec.kind === "local") {
       opening = commands.sessionOpen(
         spec.project,
@@ -551,7 +368,7 @@ export const tauriSessions: SessionClient = {
     } else if (spec.kind === "mosh") {
       opening = commands.moshConnect(spec.hostId, size, ...channels(), prompts());
     } else {
-      opening = withHostOpen(spec.hostId, "shell", events.signal, (attempt) =>
+      opening = withHostOpen(spec.hostId, events.signal, (attempt) =>
         commands.hostConnect(
           spec.hostId,
           attempt,
@@ -571,13 +388,7 @@ export const tauriSessions: SessionClient = {
     const opened = await unwrap(opening);
     const session = typeof opened === "number" ? { id: opened } : opened;
     const { id } = session;
-    if (
-      events.signal?.aborted &&
-      (spec.kind === "plain-agent" ||
-        spec.kind === "host" ||
-        spec.kind === "runtime" ||
-        spec.kind === "runtime-new")
-    ) {
+    if (events.signal?.aborted && (spec.kind === "plain-agent" || spec.kind === "host")) {
       await commands.sessionClose(id).catch(openCleanupFailed);
       throw openCancelled();
     }
@@ -636,219 +447,4 @@ export const tauriSessions: SessionClient = {
     };
   },
   localShells: () => unwrap(commands.localShells()),
-};
-
-/**
- * Attaches (or, for `runtime-new`, creates and attaches) a session. A `pty`
- * answer is the session itself. A `control` answer gives the windows, and the
- * first window's pane is attached here; the others are the app's to show.
- */
-async function openRuntime(
-  spec: Extract<SessionSpec, { kind: "runtime" | "runtime-new" }>,
-  size: GridSize,
-  channels: () => readonly [
-    Channel<
-      | ArrayBuffer
-      | GridSize
-      | { screenGap: true }
-      | { screenSnapshot: string; size: GridSize; utf8Prefix: number[] }
-    >,
-    Channel<SessionExit>,
-  ],
-  { onPrompt, signal, runtime }: SessionEvents,
-): CommandResult<OpenedSession> {
-  const publish = (event: TopologyView) => runtime?.topology(event);
-  const pending: TopologyView[] = [];
-  let overflow = false;
-  const buffer = (event: TopologyView) => {
-    if (pending.length === MAX_PENDING_TOPOLOGY) overflow = true;
-    else pending.push(event);
-  };
-  let adopted = false;
-  let receive: ((event: TopologyView) => void) | undefined = buffer;
-  const deliver = (event: TopologyView) => {
-    if (adopted || !signal?.aborted) receive?.(event);
-  };
-  const opened = await withHostOpen(spec.hostId, "runtime", signal, (attempt) => {
-    const topology = new Channel<TopologyView>();
-    topology.onmessage = deliver;
-    const [output, exit] = channels();
-    return spec.kind === "runtime"
-      ? commands.runtimeAttach(
-          spec.hostId,
-          attempt,
-          spec.key,
-          spec.witness,
-          size,
-          topology,
-          output,
-          exit,
-          promptChannel(onPrompt),
-        )
-      : commands
-          .runtimeCreate(
-            spec.hostId,
-            attempt,
-            { name: spec.name ?? null, folder: spec.folder ?? null, token: spec.token ?? null },
-            size,
-            topology,
-            output,
-            exit,
-            promptChannel(onPrompt),
-          )
-          .then((result) => {
-            if (result.status === "ok") return result;
-            // The host made the session before this failed: the tab keeps
-            // its key, so a retry attaches it and never creates another.
-            const { created, ...rest } = result.error;
-            const error: CommandError = rest;
-            if (created && created.witness !== null) {
-              runtime?.created({ key: created.key, witness: created.witness });
-            }
-            return { status: "error" as const, error };
-          });
-  });
-  if (opened.status === "error") {
-    receive = undefined;
-    pending.length = 0;
-    // A create that was sent and not answered may have made the session: that
-    // is not a cancel, and the tab keeps its token for the next try.
-    if (signal?.aborted && opened.error.code !== "unconfirmed") throw openCancelled();
-    return opened;
-  }
-  const view: RuntimeAttachedView = opened.data;
-  if (view.path === "pty") {
-    receive = publish;
-    adopted = true;
-    const { herdr } = view;
-    runtime?.attached({
-      path: "pty",
-      key: view.key,
-      witness: view.witness ?? 0,
-      firstScreenMark: view.firstScreenMark,
-      ...(view.screenCheck
-        ? { checkScreen: () => done(commands.runtimeScreenCheck(spec.hostId, view.session)) }
-        : {}),
-      ...(view.screenRead
-        ? {
-            readScreen: async () => {
-              const screen = await unwrap(commands.runtimeHerdrScreen(spec.hostId, view.session));
-              return { cols: screen.cols, rows: screen.rows, paint: Uint8Array.from(screen.paint) };
-            },
-          }
-        : {}),
-      ...(herdr
-        ? {
-            herdr: {
-              session: herdr.session,
-              ...(herdr.space === null ? {} : { space: herdr.space }),
-            },
-          }
-        : {}),
-    });
-    return { status: "ok", data: { id: view.session } };
-  }
-  const { control, windows, total } = view;
-  // The session exists from here on. Its key goes to the pane before the
-  // first window attaches, so a link that drops in between leaves a retry
-  // that attaches this session and never creates another.
-  if (spec.kind === "runtime-new" && view.witness !== null) {
-    runtime?.created({ key: view.key, witness: view.witness });
-  }
-  let detaching: Promise<unknown> | undefined;
-  const detach = () => (detaching ??= commands.runtimeDetach(control).catch(openCleanupFailed));
-  const abort = () => void detach();
-  try {
-    if (signal?.aborted) throw openCancelled();
-    if (overflow) throw topologyOverflow();
-    const [first] = windows;
-    if (!first) {
-      return {
-        status: "error",
-        error: { code: "not_found", message: "the tmux session has no window" },
-      };
-    }
-    receive = (event) => {
-      buffer(event);
-      if (overflow) void detach();
-    };
-    signal?.addEventListener("abort", abort, { once: true });
-    const attached = await attachWindowPane(control, first.window, first.pane, size, channels);
-    if (signal?.aborted || overflow) {
-      if (attached.status === "ok")
-        await commands.sessionClose(attached.data.id).catch(openCleanupFailed);
-      if (overflow) throw topologyOverflow();
-      throw openCancelled();
-    }
-    if (attached.status === "ok") {
-      signal?.removeEventListener("abort", abort);
-      runtime?.attached({
-        path: "control",
-        key: view.key,
-        witness: view.witness ?? 0,
-        control,
-        windows,
-        total,
-      });
-      adopted = true;
-      receive = publish;
-      for (const event of pending) deliver(event);
-    }
-    return attached;
-  } finally {
-    signal?.removeEventListener("abort", abort);
-    pending.length = 0;
-    // A client no tab shows would stay attached, holding window sizes.
-    if (!adopted) {
-      receive = undefined;
-      await detach();
-    }
-  }
-}
-
-/** What the app asks of an attached session. */
-export interface RuntimeClient {
-  /** A new window, which comes back as a topology event. */
-  newWindow(control: number): Promise<void>;
-  /** Leaves the session running in tmux and stops showing it. */
-  detach(control: number): Promise<void>;
-  /**
-   * A page of the session's windows whose name or number holds `query`, read
-   * from tmux now: the way to a window the bar does not list. Each window on
-   * the page can be shown.
-   */
-  windowsPage(control: number, query: string, offset: number, limit: number): Promise<WindowPage>;
-  /**
-   * Finds a window a page offered on the host now and tracks it, so showing
-   * it works however many pages were read since. Rejects with `window_gone`
-   * when it closed meanwhile.
-   */
-  resolveWindow(control: number, window: number): Promise<TabWindowView>;
-  /**
-   * Ends the session `key` on `hostId` if its server and `witness` still
-   * match, forwarding any SSH prompts through `onPrompt`.
-   */
-  end(
-    hostId: string,
-    key: SessionKeyView,
-    witness: number,
-    onPrompt?: PromptHandler,
-  ): Promise<EndView>;
-  /**
-   * Start core: runs `hc server start` on `hostId` (ADR 0044). Only a
-   * person's click calls it. Absent where the backend has no Herdr client.
-   */
-  startHerdr?(hostId: string, onPrompt?: PromptHandler): Promise<void>;
-}
-
-export const tauriRuntime: RuntimeClient = {
-  newWindow: (control) => done(commands.runtimeWindowNew(control)),
-  detach: (control) => done(commands.runtimeDetach(control)),
-  windowsPage: (control, query, offset, limit) =>
-    unwrap(commands.runtimeWindows(control, query, offset, limit)),
-  resolveWindow: (control, window) => unwrap(commands.runtimeWindowResolve(control, window)),
-  end: (hostId, key, witness, onPrompt) =>
-    unwrap(commands.runtimeEnd(hostId, key, witness, promptChannel(onPrompt))),
-  startHerdr: (hostId, onPrompt) =>
-    done(commands.runtimeHerdrStart(hostId, promptChannel(onPrompt))),
 };

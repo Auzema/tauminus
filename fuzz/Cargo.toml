@@ -22,7 +22,6 @@ libfuzzer-sys = "=0.4.13"
 tauminus-agents = { path = "../crates/tauminus-agents" }
 tauminus-app = { path = "../crates/tauminus-app" }
 tauminus-domain = { path = "../crates/tauminus-domain" }
-tauminus-runtime = { path = "../crates/tauminus-runtime" }
 
 [[bin]]
 name = "hook_journal"
@@ -42,9 +41,4 @@ doc = false
 [[bin]]
 name = "git_status"
 path = "fuzz_targets/git_status.rs"
-doc = false
-
-[[bin]]
-name = "tmux_listing"
-path = "fuzz_targets/tmux_listing.rs"
 doc = false

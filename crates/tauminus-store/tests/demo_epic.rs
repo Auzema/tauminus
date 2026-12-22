@@ -1,31 +1,31 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The native EPIC restart gate uses M4's captured tmux inventory, M2's disk
-//! workspace and M9's host settings. The fixture never opens a connection.
+//! The native EPIC restart gate: two projects, their tabs (one of them saved by
+//! v0.1.0 with tmux and Herdr panes) and a host setting survive quit. The
+//! fixture never opens a connection.
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use tauminus_app::HostBook;
-use tauminus_app::inventory::{SessionRecord, SessionScanner};
-use tauminus_app::ports::{ExecOutput, ProjectStore};
+use tauminus_app::ports::ProjectStore;
 use tauminus_app::settings::SettingsBook;
+use tauminus_app::state::StateStore;
 use tauminus_app::workspaces::Workspaces;
 use tauminus_domain::settings::{Registry, Scope, Value, ValueSource};
 use tauminus_domain::workspace::{
-    PaneLaunch, PaneTree, ProjectSelection, SavedTab, TabKind, WorkspaceDoc,
+    PaneLaunch, PaneTree, ProjectSelection, SavedTab, TabKind, Transport, WorkspaceDoc,
 };
 use tauminus_domain::{
-    Host, HostId, HostName, HostPath, HostRef, Label, OsFamily, Placement, ProjectId,
-    ProjectOrigin, RuntimeId, RuntimeInstance, SessionKey, place,
+    Host, HostId, HostName, HostPath, HostRef, Label, OsFamily, ProjectId, ProjectOrigin,
 };
-use tauminus_runtime::TmuxScanner;
 use tauminus_store::state::SqliteStateStore;
 use tauminus_store::{JsonHostStore, JsonPaneTrees, JsonProjectStore, JsonSettingsStore};
 
-const CAPTURE: &[u8] = include_bytes!("../../tauminus-runtime/tests/fixtures/tmux-3.5.txt");
+/// A split as v0.1.0 wrote it: a tmux pane, a Herdr pane, an agent's pane with
+/// its conversation, and a plain SSH pane.
+const OLD_SPLIT: &str = r#"{"version":1,"tree":{"split":{"direction":"row","sizes":[25.0,25.0,25.0,25.0],"children":[{"pane":{"kind":"session","host":"dev-box","instance":"tmux:4242:1700000000","runtimeId":"$0","witness":1700000005}},{"pane":{"kind":"session","host":"dev-box","instance":"herdr:core-1","runtimeId":"t7","witness":42,"detached":true}},{"pane":{"kind":"session","host":"dev-box","instance":"tmux:4242:1700000000","runtimeId":"$3","witness":1700000009,"conversation":{"cli":"codex","id":"conversation-17","hostId":"dev-box"}}},{"pane":{"kind":"host","host":"dev-box","transport":"ssh"}}]}}}"#;
 const SCROLLBACK: &str = "terminal.scrollback";
 
 struct Directory(PathBuf);
@@ -36,23 +36,9 @@ impl Drop for Directory {
     }
 }
 
-fn scan(host: &HostRef) -> Vec<SessionRecord> {
-    let output = ExecOutput {
-        stdout: CAPTURE.to_vec(),
-        stderr: vec![],
-        code: Some(0),
-        post_pin_error: None,
-        stopped_at_cap: false,
-        truncated: false,
-    };
-    let facts = TmuxScanner.parse(host, OsFamily::Posix, &output).unwrap();
-    assert_eq!(facts.skipped, 0);
-    assert_eq!(facts.sessions.len(), 2);
-    facts.sessions
-}
-
 struct Device {
     hosts: Arc<HostBook>,
+    state: Arc<SqliteStateStore>,
     projects: JsonProjectStore,
     workspace: Workspaces,
     settings: SettingsBook,
@@ -73,16 +59,25 @@ impl Device {
         let settings = SettingsBook::open(
             Registry::builtin(),
             Arc::new(JsonSettingsStore::new(path.join("settings.json"))),
-            state,
+            state.clone(),
         )
         .await
         .unwrap();
         Self {
             hosts,
+            state,
             projects: JsonProjectStore::new(path.join("projects.json")),
             workspace,
             settings,
         }
+    }
+}
+
+fn ssh_pane(host: &HostId) -> PaneLaunch {
+    PaneLaunch::Host {
+        host: host.to_string(),
+        transport: Transport::Ssh,
+        folder: None,
     }
 }
 
@@ -114,33 +109,20 @@ async fn save(path: &Path, host: &HostId) {
     device.projects.save(&projects).await.unwrap();
 
     let mut doc = WorkspaceDoc::default();
-    for record in scan(&target) {
-        let Placement::Project { id, .. } = place(&record.session, &projects, &BTreeMap::new())
-        else {
-            panic!("{} has no matching project", record.session.name);
-        };
-        let tab_id = format!("tab-{id}");
-        let key = record.session.key;
+    for (project, title) in [("api", "build"), ("notes", "notes and logs")] {
+        let tab = format!("tab-{project}");
         doc.selections.push(ProjectSelection {
-            project: id.to_string(),
-            tab: tab_id.clone(),
+            project: project.into(),
+            tab: tab.clone(),
         });
         doc.tabs.push(SavedTab {
-            window_ratios: BTreeMap::new(),
-            id: tab_id,
-            title: record.session.name,
-            host: key.host,
-            project: id,
+            id: tab,
+            title: title.into(),
+            host: target.clone(),
+            project: ProjectId::parse(project).unwrap(),
             kind: TabKind::Terminal,
             folder: None,
-            tree: PaneTree::pane(PaneLaunch::Session {
-                host: host.to_string(),
-                instance: key.instance.to_string(),
-                runtime_id: key.runtime_id.to_string(),
-                witness: record.witness,
-                detached: true,
-                conversation: None,
-            }),
+            tree: PaneTree::pane(ssh_pane(host)),
         });
     }
     doc.active_tab = Some("tab-notes".into());
@@ -151,6 +133,12 @@ async fn save(path: &Path, host: &HostId) {
         .await
         .unwrap();
     device.workspace.flush().await.unwrap();
+    // The old version's bytes replace one tree, as an upgrade finds them.
+    device
+        .state
+        .put_pane_tree("tab-notes".into(), OLD_SPLIT.into())
+        .await
+        .unwrap();
 }
 
 async fn verify_restart(path: &Path, host: &HostId) {
@@ -165,46 +153,60 @@ async fn verify_restart(path: &Path, host: &HostId) {
     let hosts = device.hosts.snapshot().await;
     assert_eq!(hosts.host(host).unwrap().label.as_str(), "Demo host");
     let projects = device.projects.load().await.unwrap();
-    let sessions = scan(&HostRef::Saved(host.clone()));
-    for (name, id) in [("build", "api"), ("notes and logs", "notes")] {
-        let session = sessions.iter().find(|r| r.session.name == name).unwrap();
-        let tab = loaded.doc.tabs.iter().find(|t| t.title == name).unwrap();
+    for (title, id) in [("build", "api"), ("notes and logs", "notes")] {
+        let tab = loaded.doc.tabs.iter().find(|t| t.title == title).unwrap();
         assert_eq!(tab.id, format!("tab-{id}"));
         assert_eq!(tab.project.as_str(), id);
-        assert_eq!(tab.host, session.session.key.host);
-        assert_eq!(
-            place(&session.session, &projects, &BTreeMap::new()),
-            Placement::Project {
-                id: tab.project.clone(),
-                confirmed: false
-            }
-        );
+        assert_eq!(tab.host, HostRef::Saved(host.clone()));
+        assert!(projects.get(&tab.project).is_some());
         assert!(loaded.doc.selections.contains(&ProjectSelection {
             project: id.into(),
             tab: tab.id.clone()
         }));
-        let PaneTree::Pane {
-            launch:
-                PaneLaunch::Session {
-                    host: stored_host,
-                    instance,
-                    runtime_id,
-                    witness,
-                    detached: true,
-                    ..
-                },
-            ..
-        } = &tab.tree
-        else {
-            panic!("{name} did not reopen as a detached persistent session");
-        };
-        let key = SessionKey::new(
-            HostRef::Saved(HostId::parse(stored_host).unwrap()),
-            RuntimeInstance::parse(instance).unwrap(),
-            RuntimeId::parse(runtime_id).unwrap(),
-        );
-        assert_eq!((&key, *witness), (&session.session.key, session.witness));
     }
+    assert_eq!(loaded.doc.tabs[0].tree, PaneTree::pane(ssh_pane(host)));
+    let PaneTree::Split { children, .. } = &loaded.doc.tabs[1].tree else {
+        panic!("the old split did not load whole");
+    };
+    let kept: Vec<_> = children
+        .iter()
+        .map(|child| match child {
+            PaneTree::Pane {
+                launch:
+                    PaneLaunch::Session {
+                        instance,
+                        conversation,
+                        ..
+                    },
+                ..
+            } => (
+                instance.as_str(),
+                conversation.as_ref().map(|c| c.id.as_str()),
+            ),
+            other => {
+                assert_eq!(*other, PaneTree::pane(ssh_pane(host)));
+                ("ssh", None)
+            }
+        })
+        .collect();
+    assert_eq!(
+        kept,
+        [
+            ("tmux:4242:1700000000", None),
+            ("herdr:core-1", None),
+            ("tmux:4242:1700000000", Some("conversation-17")),
+            ("ssh", None),
+        ]
+    );
+    // An unrelated change writes the old split back as it was.
+    let mut doc = loaded.doc;
+    doc.active_tab = Some("tab-api".into());
+    device.workspace.save(doc).unwrap();
+    device.workspace.flush().await.unwrap();
+    assert_eq!(
+        device.state.pane_tree("tab-notes".into()).await.unwrap(),
+        Some(OLD_SPLIT.to_owned())
+    );
     assert_eq!(
         device.settings.get(SCROLLBACK, Some(host)).unwrap(),
         (Value::Int(25_000), ValueSource::Host)
@@ -216,7 +218,7 @@ async fn verify_restart(path: &Path, host: &HostId) {
 }
 
 #[test]
-fn both_project_sessions_and_the_host_setting_survive_quit() {
+fn both_projects_old_panes_and_the_host_setting_survive_quit() {
     let host = HostId::parse("dev-box").unwrap();
     let unique = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

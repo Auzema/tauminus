@@ -65,10 +65,6 @@ export function fakeRecents(options: { storage?: Storage; projects?: string[] } 
       if (project === "home") return;
       save([project, ...list.filter((id) => id !== project)].slice(0, MAX));
     },
-    forgetProject: async (project) => {
-      checkProject(project);
-      save(list.filter((id) => id !== project));
-    },
     fail(next) {
       failing = next;
     },

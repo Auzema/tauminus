@@ -64,7 +64,6 @@ const projectRow = (host: HostNode, p: ProjectView): Row => ({
   host,
   project: p,
   open: false,
-  tmux: false,
 });
 
 describe("reorder", () => {

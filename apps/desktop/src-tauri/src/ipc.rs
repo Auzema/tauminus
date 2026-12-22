@@ -72,7 +72,7 @@ pub(crate) struct SessionExit {
     /// `null` when the process ended without an exit status, e.g. by signal.
     pub(crate) exit_code: Option<u32>,
     /// The connection went away before the remote side ended; connecting
-    /// again may find the shell, or its tmux session, still there.
+    /// again starts a new shell.
     pub(crate) lost: bool,
     /// Total bytes sent on this session's output channel before exit.
     // Export a non-null JS number. Serde still sends the full u64 count,
@@ -126,10 +126,6 @@ impl TryFrom<GridSize> for TerminalSize {
 pub(crate) enum ErrorCode {
     InvalidArgument,
     NotFound,
-    /// A tmux window a list offered is closed on the host now.
-    WindowGone,
-    /// A tmux window holds another pane than the one the view asked for.
-    WindowChanged,
     LimitReached,
     LaunchFailed,
     /// Could not reach the host: DNS, refused, timeout, proxy, or network.
@@ -151,17 +147,8 @@ pub(crate) enum ErrorCode {
     WrongPassword,
     /// A system service, such as the OS keychain, is missing.
     Unavailable,
-    /// This host cannot do it: an old tmux, say. The view takes the
-    /// plain way instead.
+    /// This host cannot do it.
     Unsupported,
-    /// The host has no runtime to run the session: tmux is not installed,
-    /// or not on the login shell's PATH. Installing it is the fix, not
-    /// another platform.
-    RuntimeMissing,
-    /// tmux is on the host, and its client ended while the session was set
-    /// up. Whether a session was made is known apart: a create that made one
-    /// keeps its key.
-    RuntimeFailed,
     /// The state of the session forbids it, such as a transfer that is
     /// still running.
     NotAllowed,
@@ -195,13 +182,8 @@ pub(crate) enum ErrorCode {
     CannotReplace,
     /// The host took longer than the limit to answer. Trying again may work.
     TimedOut,
-    /// The runtime instance or the witness a tab holds is not the one the
-    /// host has now: the server restarted, or another session took the id.
-    /// The tab keeps its place and offers a new session.
+    /// The session the view asked for is not the one there is now.
     SessionChanged,
-    /// The runtime instance is the same and the session ended, or no server
-    /// runs. The tab keeps its place and offers a new session.
-    SessionGone,
     /// The host could not be asked, or its answer cannot be trusted. The tab
     /// keeps its state and offers Retry.
     CheckFailed,
@@ -215,16 +197,13 @@ pub(crate) enum ErrorCode {
     FolderUnavailable,
     // Native launch policy refused the request before starting any process.
     AgentPolicyRejected,
-    /// No connection to the host is open, so a setting stored on the host
-    /// cannot change. Nothing was saved.
-    HostOffline,
 }
 
 #[derive(Debug, Clone, Serialize, Type)]
 pub(crate) struct CommandError {
     pub(crate) code: ErrorCode,
     pub(crate) message: String,
-    /// For a failed connect, which of the eight classes of spec 4.3 it is,
+    /// For a failed connect, which class of spec 4.3 it is,
     /// so the pane names the real cause rather than one per code.
     #[specta(optional)]
     pub(crate) class: Option<ErrorClassView>,
@@ -343,12 +322,6 @@ impl OutputSink for ChannelSink {
             rows: size.rows(),
         }));
     }
-
-    /// An empty chunk on the output channel, in order with the output: the
-    /// session's first screen is complete in what came before it.
-    fn send_drawn(&self) {
-        let _ = self.output.send(TerminalFrame::Bytes(Vec::new()));
-    }
 }
 
 #[cfg(test)]
@@ -377,7 +350,6 @@ mod tests {
             // Cross the u32 boundary without allocating gigabytes of output.
             sink.sent.store(prior, Ordering::Relaxed);
             sink.send_output(vec![0; 3]).unwrap();
-            sink.send_drawn();
             sink.send_output(vec![0; 5]).unwrap();
             assert!(sink.send_output(vec![0; 8]).is_err());
             if lost {

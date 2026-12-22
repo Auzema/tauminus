@@ -36,7 +36,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use sha2::{Digest, Sha256};
 use tauminus_domain::workspace::{
     Direction, MAX_PANES, MAX_SPLIT_DEPTH, PaneLaunch, PaneTree, ProjectSelection, SavedTab,
-    TabKind, Transport, UnavailableReason, WindowRatios, WorkspaceDoc, WorkspaceError,
+    TabKind, Transport, UnavailableReason, WorkspaceDoc, WorkspaceError,
 };
 use tauminus_domain::{HostId, HostRef, ProjectId, SerialSettings};
 use thiserror::Error;
@@ -66,18 +66,10 @@ const UNREADABLE_TAB: &str = "This tab could not be read";
 
 /// Turns a pane tree into the text `state.db` holds, and back.
 pub trait PaneTreeCodec: Send + Sync + 'static {
-    fn encode_with_ratios(&self, tree: &PaneTree, ratios: &WindowRatios) -> String;
-    fn encode(&self, tree: &PaneTree) -> String {
-        self.encode_with_ratios(tree, &WindowRatios::new())
-    }
+    fn encode(&self, tree: &PaneTree) -> String;
     /// # Errors
     /// Text that does not hold a pane tree, with a reason fit to show.
-    fn decode_with_ratios(&self, text: &str) -> Result<(PaneTree, WindowRatios), String>;
-    /// # Errors
-    /// Text that does not hold a pane tree, with a reason fit to show.
-    fn decode(&self, text: &str) -> Result<PaneTree, String> {
-        self.decode_with_ratios(text).map(|(tree, _)| tree)
-    }
+    fn decode(&self, text: &str) -> Result<PaneTree, String>;
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -417,23 +409,16 @@ impl Workspaces {
             let tree = text
                 .clone()
                 .ok_or_else(|| "it has no pane tree".to_owned())
-                .and_then(|t| self.inner.codec.decode_with_ratios(&t))
-                .and_then(|(t, ratios)| {
-                    t.check()
-                        .map(|tree| (tree, ratios))
-                        .map_err(|e| e.to_string())
-                });
+                .and_then(|t| self.inner.codec.decode(&t))
+                .and_then(|t| t.check().map_err(|e| e.to_string()));
             let readable = tree.is_ok();
-            let (tree, window_ratios) = tree.unwrap_or_else(|why| {
+            let tree = tree.unwrap_or_else(|why| {
                 tracing::warn!(tab = %tab.id, %why, "a saved tab could not be read");
-                (
-                    PaneTree::pane(PaneLaunch::Unavailable {
-                        label: UNREADABLE_TAB.to_owned(),
-                        reason: UnavailableReason::NotRestorable,
-                        conversation: None,
-                    }),
-                    WindowRatios::new(),
-                )
+                PaneTree::pane(PaneLaunch::Unavailable {
+                    label: UNREADABLE_TAB.to_owned(),
+                    reason: UnavailableReason::NotRestorable,
+                    conversation: None,
+                })
             });
             let tab = SavedTab {
                 id: tab.id,
@@ -443,7 +428,6 @@ impl Workspaces {
                 kind,
                 folder: tab.folder,
                 tree,
-                window_ratios,
             };
             match tab.check_fields() {
                 Ok(()) => {
@@ -532,12 +516,7 @@ impl Workspaces {
         let mut tabs = Vec::with_capacity(doc.tabs.len());
         let mut pane_trees = Vec::with_capacity(doc.tabs.len());
         for (position, tab) in doc.tabs.into_iter().enumerate() {
-            pane_trees.push((
-                tab.id.clone(),
-                self.inner
-                    .codec
-                    .encode_with_ratios(&tab.tree, &tab.window_ratios),
-            ));
+            pane_trees.push((tab.id.clone(), self.inner.codec.encode(&tab.tree)));
             tabs.push(TabRecord {
                 id: tab.id,
                 workspace_id: workspace_id.to_owned(),
@@ -837,7 +816,6 @@ fn convert(
         // These tabs were opened outside any project, so they belong to the
         // Home project on This computer, as a tab opened so now does.
         tabs.push(SavedTab {
-            window_ratios: WindowRatios::new(),
             id: format!("{workspace_id}-{index}"),
             // Named by what runs in it until the user renames it.
             title: String::new(),

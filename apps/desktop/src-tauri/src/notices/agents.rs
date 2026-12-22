@@ -50,11 +50,8 @@ impl AgentNotices {
         let shown = s.pane.clone().filter(|_| focused);
         s.gate.shown(shown);
     }
-    pub(crate) fn cancel_if(&self, key: &SessionKey, still_current: impl FnOnce() -> bool) {
-        let mut device = self.lock();
-        if still_current() {
-            device.gate.cancel(key);
-        }
+    pub(crate) fn cancel(&self, key: &SessionKey) {
+        self.lock().gate.cancel(key);
     }
     pub(crate) fn seen_if(&self, key: &SessionKey, still_current: impl FnOnce() -> bool) {
         let mut device = self.lock();
@@ -355,7 +352,10 @@ pub(crate) fn activate_session<R: Runtime>(app: &AppHandle<R>, key: AgentKeyView
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use tauminus_domain::agent_launch::AgentCli;
     use tauminus_domain::settings::Scope;
+
+    use crate::agents::{Opened, Quiet, open_agent};
 
     pub(crate) fn enable_os_notices(app: &tauri::App<tauri::test::MockRuntime>) {
         let settings = app.state::<Settings>();
@@ -374,23 +374,12 @@ pub(crate) mod tests {
         use tauminus_app::ports::PaneSignal;
         use tauminus_domain::agent_status::{Evidence, HostTime, InputKind, Stamp};
         use tauminus_domain::osc_status::{AgentQuestion, StatusState};
-        use tauminus_domain::{RuntimeId, RuntimeInstance, SessionId};
 
         let (app, _scratch) = crate::ipc_tests::app("agent-notice-question-revision");
         enable_os_notices(&app);
         let agents = app.state::<AgentsState>();
-        let key = SessionKey::new(
-            HostRef::Local,
-            RuntimeInstance::tmux(42, 1000),
-            RuntimeId::parse("$1").unwrap(),
-        );
-        agents
-            .sessions
-            .discovered(key.clone(), None, None, None)
-            .unwrap();
-        let stream = SessionId::new(1);
-        let slot = agents.sessions.reserve(&key).unwrap();
-        agents.sessions.attach(slot, stream).unwrap();
+        let agent = open_agent(&app, &HostRef::Local, AgentCli::ClaudeCode, None, Quiet);
+        let (key, stream) = (agent.key.clone(), agent.session);
         let report = |seq, choice| {
             agents
                 .sessions
@@ -469,37 +458,39 @@ pub(crate) mod tests {
         }
     }
 
-    fn permission_event(
-        agent: tauminus_domain::agent_launch::LaunchToken,
-        offset: u64,
-    ) -> tauminus_app::ports::JournalItem {
-        use tauminus_app::ports::JournalItem;
-        use tauminus_domain::agent_journal::Position;
-        use tauminus_domain::agent_status::{Evidence, HookReport, HostTime, InputKind, Stamp};
+    fn report(
+        app: &tauri::App<tauri::test::MockRuntime>,
+        agent: &Opened,
+        seq: u64,
+        state: tauminus_domain::osc_status::StatusState,
+    ) {
+        use tauminus_app::ports::PaneSignal;
+        use tauminus_domain::agent_status::{Evidence, HostTime, Stamp};
 
-        JournalItem::Evidence {
-            agent,
-            evidence: Evidence::Hook(
-                Stamp {
-                    seq: 1,
-                    at: HostTime(10),
+        app.state::<AgentsState>()
+            .sessions
+            .pane(
+                agent.session,
+                &PaneSignal::Evidence {
+                    evidence: Evidence::Osc7501(
+                        Stamp {
+                            seq,
+                            at: HostTime(seq),
+                        },
+                        state,
+                    ),
+                    rule: None,
                 },
-                HookReport::NeedsInput(Some(InputKind::Permission)),
-            ),
-            position: Position {
-                generation: 1,
-                offset,
-            },
-            restart: 0,
-        }
+            )
+            .unwrap();
     }
 
     #[test]
     fn quiet_mode_keeps_the_needs_input_mark_and_only_suppresses_native_display() {
         use std::sync::{Arc, mpsc};
         use std::time::Duration;
-        use tauminus_domain::agent_launch::LaunchToken;
-        use tauminus_domain::{RuntimeId, RuntimeInstance};
+        use tauminus_domain::agent_status::InputKind;
+        use tauminus_domain::osc_status::StatusState;
 
         let (app, _scratch) = crate::ipc_tests::app("quiet-agent-mark");
         enable_os_notices(&app);
@@ -537,13 +528,7 @@ pub(crate) mod tests {
             });
         };
         next(&mut watcher, &mut list);
-        for (id, quiet) in [(1u8, true), (2, false)] {
-            let key = SessionKey::new(
-                HostRef::Local,
-                RuntimeInstance::tmux(42, 1000),
-                RuntimeId::parse(&format!("${id}")).unwrap(),
-            );
-            let agent = LaunchToken::from_bytes([id; 16]);
+        for quiet in [true, false] {
             let settings = app.state::<Settings>();
             tauri::async_runtime::block_on(settings.book().unwrap().write(
                 &Scope::App,
@@ -551,15 +536,20 @@ pub(crate) mod tests {
                 Value::Bool(quiet),
             ))
             .unwrap();
-            sessions
-                .discovered(key.clone(), Some(agent.clone()), None, None)
+            let agent = open_agent(&app, &HostRef::Local, AgentCli::ClaudeCode, None, Quiet);
+            let key = agent.key.clone();
+            // The launch and its terminal are two changes.
+            let mut change = || marks.recv_timeout(timeout).unwrap();
+            let before = std::iter::repeat_with(&mut change)
+                .find(|mark| mark["row"]["attached"] == true)
                 .unwrap();
-            next(&mut watcher, &mut list);
-            let before = marks.recv_timeout(timeout).unwrap();
             assert_ne!(before["row"]["activity"], "needsInput");
 
-            sessions.journal(&HostRef::Local, permission_event(agent, u64::from(id)));
-            next(&mut watcher, &mut list);
+            let asks = StatusState::Blocked(Some(InputKind::Permission));
+            report(&app, &agent, 1, asks);
+            while !watcher.timers.contains_key(&key) {
+                next(&mut watcher, &mut list);
+            }
             let delivery = watcher
                 .timers
                 .remove(&key)
@@ -591,59 +581,18 @@ pub(crate) mod tests {
     #[test]
     fn only_the_acknowledged_result_cancels_the_pending_notice() {
         use std::time::Duration;
-        use tauminus_app::ports::JournalItem;
-        use tauminus_domain::agent_journal::Position;
-        use tauminus_domain::agent_launch::LaunchToken;
-        use tauminus_domain::agent_status::{Evidence, HookReport, HostTime, Outcome, Stamp};
-        use tauminus_domain::{RuntimeId, RuntimeInstance};
+        use tauminus_domain::osc_status::StatusState;
 
         let (app, _scratch) = crate::ipc_tests::app("agent-notice-observed-result");
-        let key = SessionKey::new(
-            HostRef::Local,
-            RuntimeInstance::tmux(42, 1000),
-            RuntimeId::parse("$1").unwrap(),
-        );
         let agents = app.state::<AgentsState>();
-        let token = LaunchToken::from_bytes([1; 16]);
-        agents
-            .sessions
-            .discovered(key.clone(), Some(token.clone()), None, None)
-            .unwrap();
-        for (seq, report) in [
-            (1, HookReport::Working),
-            (2, HookReport::TurnEnded(Outcome::Completed)),
-        ] {
-            agents.sessions.journal(
-                &HostRef::Local,
-                JournalItem::Evidence {
-                    agent: token.clone(),
-                    evidence: Evidence::Hook(
-                        Stamp {
-                            seq,
-                            at: HostTime(seq),
-                        },
-                        report,
-                    ),
-                    position: Position {
-                        generation: 1,
-                        offset: seq,
-                    },
-                    restart: 0,
-                },
-            );
-        }
+        let agent = open_agent(&app, &HostRef::Local, AgentCli::ClaudeCode, None, Quiet);
+        let key = agent.key.clone();
+        report(&app, &agent, 1, StatusState::Working);
+        report(&app, &agent, 2, StatusState::Done);
         let serial = agents.sessions.row(&key).unwrap().state.result_serial();
         assert!(serial > 0);
         let notices = app.state::<AgentNotices>();
-        let other = SessionKey::new(
-            HostRef::Local,
-            RuntimeInstance::tmux(42, 1000),
-            RuntimeId::parse("$2").unwrap(),
-        );
-        agents
-            .sessions
-            .discovered(other.clone(), None, None, None)
-            .unwrap();
+        let other = open_agent(&app, &HostRef::Local, AgentCli::ClaudeCode, None, Quiet);
         let due = notices
             .lock()
             .gate
@@ -652,7 +601,7 @@ pub(crate) mod tests {
         crate::agents::agent_seen(
             app.state(),
             app.state(),
-            AgentKeyView::from(&other),
+            AgentKeyView::from(&other.key),
             Some(crate::layout::PaneLayoutClass::Desktop),
             Some("0".into()),
         )

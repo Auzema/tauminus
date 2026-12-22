@@ -39,7 +39,7 @@
     const pending = [];
     for (const id of hosts) {
       step(mode + " waiting for prompt " + pending.length);
-      const attempt = await invoke("host_open_begin", { hostId: id, kind: "shell" });
+      const attempt = await invoke("host_open_begin", { hostId: id });
       let received;
       const prompt = new Promise((resolve) => { received = resolve; });
       const opened = invoke("host_connect", {

@@ -36,8 +36,7 @@ function inventory(system: string | undefined, distroId?: string, checkedMs = 1)
                   ],
           },
         ];
-  const off = { enabled: false, needsUpdate: false, reason: null };
-  return { probes, defaultShell: null, tmuxControl: off, herdrBackgroundSessions: off };
+  return { probes, defaultShell: null };
 }
 
 interface Pending {

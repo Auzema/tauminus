@@ -29,7 +29,6 @@ fn split(children: Vec<PaneTree>) -> PaneTree {
 
 fn tab(id: &str, project: &str, tree: PaneTree) -> SavedTab {
     SavedTab {
-        window_ratios: WindowRatios::new(),
         id: id.into(),
         title: format!("Tab {id}"),
         host: HostRef::Local,
@@ -120,30 +119,6 @@ fn unusable_sizes_become_equal_shares() {
         };
         assert_eq!(sizes, [1.0, 1.0]);
     }
-}
-
-#[test]
-fn invalid_projected_shares_cannot_discard_the_tab() {
-    let mut saved = tab("tab", "home", local());
-    let valid = format!(r#"{}:[0,["row",0,1]]:desktop:0"#, "a".repeat(64));
-    saved.window_ratios = WindowRatios::from([
-        (valid.clone(), vec![37.0, 63.0]),
-        ("wrong".into(), vec![50.0, 50.0]),
-        (
-            format!(r#"{}:[0,["row",0,1]]:phone:0"#, "a".repeat(64)),
-            vec![0.0, 100.0],
-        ),
-    ]);
-    let doc = WorkspaceDoc {
-        tabs: vec![saved],
-        ..WorkspaceDoc::default()
-    }
-    .check(MAX_PANES)
-    .unwrap();
-    assert_eq!(
-        doc.tabs[0].window_ratios,
-        WindowRatios::from([(valid, vec![37.0, 63.0])])
-    );
 }
 
 #[test]

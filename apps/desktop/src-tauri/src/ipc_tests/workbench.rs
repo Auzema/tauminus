@@ -403,8 +403,6 @@ fn workbench_restores_only_public_project_and_workspace_state() {
     let mut named_workspace = workspace.clone();
     named_workspace["tabs"][0]["tree"]["desktopSizes"] = json!([37.0, 63.0]);
     named_workspace["tabs"][0]["tree"]["phoneSizes"] = json!([72.0, 28.0]);
-    let window_ratio = format!(r#"{}:[0,["row",0,1,2]]:desktop:0"#, "a".repeat(64));
-    named_workspace["tabs"][0]["windowRatios"] = json!({window_ratio: [20.0,30.0,50.0]});
     let saved = call(
         &app,
         "workspace_named_save",
@@ -423,10 +421,6 @@ fn workbench_restores_only_public_project_and_workspace_state() {
     let split = &reopened["workspace"]["tabs"][0];
     assert_ne!(split["id"], workspace["tabs"][0]["id"]);
     assert_eq!(split["tree"], named_workspace["tabs"][0]["tree"]);
-    assert_eq!(
-        split["windowRatios"],
-        named_workspace["tabs"][0]["windowRatios"]
-    );
     let deleted = call(&app, "workspace_named_load", json!({"id": snapshot})).unwrap_err();
     assert_eq!(deleted["code"], "not_found");
 

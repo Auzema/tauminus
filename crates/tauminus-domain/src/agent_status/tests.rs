@@ -107,27 +107,6 @@ fn a_hook_number_past_the_helpers_counting_changes_nothing_and_is_never_stored()
     );
 }
 
-/// What the list shows is what makes a report a change: the numbers of the last
-/// reports and `confirmed_at` move with every accepted line and show nothing.
-#[test]
-fn a_report_that_moves_only_the_numbers_shows_nothing_new() {
-    let working = run(start(), &[hook(1, HookReport::Working)]);
-    let again = apply(working, hook(2, HookReport::Working));
-    assert_ne!(again, working, "the numbers and the confirmation moved");
-    assert!(!again.shows_differently(&working));
-    assert!(!working.shows_differently(&again));
-    for next in [
-        apply(working, hook(2, HookReport::Idle)),
-        working.mark_stale(),
-        apply(
-            working,
-            hook(2, HookReport::NeedsInput(Some(InputKind::Permission))),
-        ),
-    ] {
-        assert!(next.shows_differently(&working));
-    }
-}
-
 /// After a verified break the next hook report is the new baseline, at any
 /// number, once; the bound applies again from it. Without the break the same
 /// jump is refused, and a report of another source does not take the baseline.
@@ -166,8 +145,6 @@ fn after_a_verified_break_the_next_hook_report_is_the_baseline_once() {
         apply(lower, hook(2, HookReport::Idle)).activity(),
         Activity::Idle
     );
-    // The break shows nothing by itself.
-    assert!(!resync.shows_differently(&working));
 }
 
 #[test]
@@ -505,7 +482,7 @@ fn a_higher_source_takes_over_from_a_lower_one() {
 fn the_process_exit_removes_hook_precedence() {
     let working = run(start(), &[hook(1, HookReport::Working)]);
     let exited = apply(working, process(1, CRASHED));
-    assert!(exited.has_exited());
+    assert!(exited.exit_cause().is_some());
     assert_eq!(exited.activity(), Activity::Unknown);
     assert_eq!(exited.result(), Some(TurnResult::Interrupted));
     assert_eq!(exited.source(), Some(Source::Process));
@@ -1183,7 +1160,7 @@ fn check_invariants(state: &AgentState, before: &AgentState, seen: &Seen) {
     if state.source() == Some(Source::Weak) {
         assert_eq!(state.activity(), Activity::NeedsInput);
     }
-    if state.has_exited() {
+    if state.exit_cause().is_some() {
         assert_eq!(state.activity(), Activity::Unknown);
     }
 }

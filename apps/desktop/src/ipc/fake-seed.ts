@@ -7,32 +7,8 @@
 // empty start every spec had before.
 
 import type { HostInput, GroupInput } from "./hosts.ts";
-import type {
-  AgentKeyView,
-  AgentRowView,
-  AgentStartView,
-  SessionInventoryView,
-} from "./bindings.ts";
+import type { AgentRowView, AgentStartView } from "./bindings.ts";
 import type { FakeProjects, FakeRepo } from "./fake-projects.ts";
-
-export interface FakeWindow {
-  index: number;
-  name: string;
-  panes: number;
-  /** The pane the window shows, when another client replaced the first one. */
-  pane?: number;
-  startDir?: string | null;
-  currentDir?: string | null;
-}
-
-export interface FakeSession {
-  id: string;
-  name: string;
-  witness: number;
-  attached?: number;
-  windows: FakeWindow[];
-  placement?: SessionInventoryView["sessions"][number]["placement"];
-}
 
 interface SeedProject {
   /** A seeded host's id, or `null` for This computer. */
@@ -41,12 +17,10 @@ interface SeedProject {
   name: string;
 }
 
-/** A question waiting on a specific fixture agent and tmux pane before the app opens. */
-export interface SeedAgentQuestion {
-  key: AgentKeyView;
-  cli: NonNullable<AgentRowView["cli"]>;
-  pane: number;
-  project: string;
+/** What an agent asks right after its launch. */
+export interface SeedAgentQuestion extends Pick<AgentStartView, "hostId" | "projectId" | "cli"> {
+  /** The terminal title it sets. */
+  name: string;
   text: string;
   keys: [string, string][];
 }
@@ -57,11 +31,10 @@ export interface Seed {
     AgentRowView,
     "key" | "cli" | "activity" | "result" | "projectId"
   >[];
+  /** One for each matching launch, in order. */
   agentQuestions?: readonly SeedAgentQuestion[];
   /** A fake CLI that reports idle from its hook after launch. */
   idleAgent?: Pick<AgentStartView, "hostId" | "projectId" | "cli">;
-  /** External tmux servers present before the workspace opens. */
-  runtimes?: Record<string, { instance: string; sessions: FakeSession[] }>;
   groups: readonly (GroupInput & { id: string })[];
   hosts: readonly (HostInput & { id: string })[];
   projects: readonly SeedProject[];

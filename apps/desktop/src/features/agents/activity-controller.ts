@@ -2,17 +2,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import type { AgentKeyView } from "@/ipc/index.ts";
-import { ACTIVITY_RANK, type PaneAttention } from "@/features/terminal/activity.ts";
+import type { PaneAttention } from "@/features/terminal/activity.ts";
 import type { TerminalController } from "@/features/terminal/controller.ts";
 import { isLive } from "@/features/workspace/close-tab.ts";
 import { type PaneId, paneIds } from "@/features/workspace/layout.ts";
 import type { Tab } from "@/features/workspace/workspace.ts";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
 import { rememberPaneConversation } from "@/app/agent-conversation.ts";
-import { agentKeyId, type AgentAttentionView, type AgentRowView } from "@/ipc/agents.ts";
+import { agentKeyId, type AgentAttentionView } from "@/ipc/agents.ts";
 import type { WindowState } from "@/app/window-state.ts";
 import type { Workbench } from "@/app/workbench.ts";
-import { controlPaneAgent, paneAgent } from "./pane-agent.ts";
 
 const PANE_MARK = {
   needsInput: "waiting",
@@ -86,50 +85,26 @@ export class AgentActivityController {
       : undefined;
   }
 
-  /** Route each report to its live pane, or to its session tab while another tmux window is shown. */
-  #markAgentActivity(row: AgentRowView, activity: Exclude<PaneAttention, "idle">): void {
-    const plain = this.plainAgentPane(row.key);
-    if (plain) {
-      this.#app.workspace.terminal(plain.pane)?.markAgentActivity(activity);
-      return;
-    }
-    const host = row.key.hostId;
-    if (host === null) return;
-    const key = this.#app.runtimeTabs.keyForAgentPane(host, row.key, row.pane);
-    const tab = this.#app.runtimeTabs.openTab(host, key);
-    if (!tab) return;
-    const pane =
-      row.pane === null || this.#app.runtimeTabs.runtimeInfo(tab.focused)?.path === "pty"
-        ? tab.focused
-        : paneIds(tab.root).find((id) => paneAgent(this.#app, id, "live", [row]));
-    const terminal = pane === undefined ? undefined : this.#app.workspace.terminal(pane);
-    if (terminal) {
-      terminal.markAgentActivity(activity);
-      return;
-    }
-    if (this.#app.workspace.activeTab?.id === tab.id) return;
-    const marks = this.#state.unshownWindowActivity;
-    if (ACTIVITY_RANK[activity] <= ACTIVITY_RANK[marks.get(tab.id) ?? "idle"]) return;
-    this.#app.setState({
-      ...this.#state,
-      unshownWindowActivity: new Map(marks).set(tab.id, activity),
-    });
-  }
-
   /**
-   * Finds the open tab and live pane carrying a plain agent's key. O(p).
+   * The open tab and pane that holds an agent's key, also once the agent
+   * ended or its connection was lost. O(p).
    */
-  plainAgentPane(key: AgentKeyView): { tab: Tab; pane: PaneId } | undefined {
-    if (key.runtimeId !== "pty") return undefined;
+  agentPane(key: AgentKeyView): { tab: Tab; pane: PaneId } | undefined {
     const id = agentKeyId(key);
     for (const tab of this.#app.workspace.getSnapshot().tabs) {
       for (const pane of paneIds(tab.root)) {
-        const plain = this.#livePlainAgentKey(pane);
-        if (!plain || agentKeyId(plain) !== id) continue;
-        return { tab, pane };
+        const spec = this.#app.workspace.terminal(pane)?.spec;
+        if (spec?.kind === "plain-agent" && spec.key && agentKeyId(spec.key) === id)
+          return { tab, pane };
       }
     }
     return undefined;
+  }
+
+  /** As {@link agentPane}, only while the agent runs or starts there. O(p). */
+  plainAgentPane(key: AgentKeyView): { tab: Tab; pane: PaneId } | undefined {
+    const held = this.agentPane(key);
+    return held && this.#livePlainAgentKey(held.pane) ? held : undefined;
   }
 
   /**
@@ -152,19 +127,10 @@ export class AgentActivityController {
     const shownKey = (focusedOnly = false): AgentKeyView | undefined => {
       const tab = this.#app.workspace.activeTab;
       if (!tab) return undefined;
-      const liveKey = (pane: PaneId): AgentKeyView | undefined => {
-        const plain = this.#livePlainAgentKey(pane);
-        if (plain) return plain;
-        const runtime = this.#app.runtimeTabs.runtimeInfo(pane);
-        if (runtime?.attachState !== "Attached") return undefined;
-        if (runtime.path !== "control") return { hostId: runtime.hostId, ...runtime.key };
-        const tmuxPane = this.#app.workspace.terminal(pane)?.tmuxPane;
-        return controlPaneAgent(agents.backendRows(), runtime, tmuxPane)?.key;
-      };
       // The focused pane first; a tab that shows several panes falls back to
       // the others when the focused one holds no session.
       const focused = tab.focused;
-      const focusedKey = liveKey(focused);
+      const focusedKey = this.#livePlainAgentKey(focused);
       if (
         focusedOnly ||
         this.#app.windowLayout.isPhone ||
@@ -174,7 +140,7 @@ export class AgentActivityController {
         return focusedKey;
       for (const pane of paneIds(tab.root)) {
         if (pane === focused) continue;
-        const text = liveKey(pane);
+        const text = this.#livePlainAgentKey(pane);
         if (text !== undefined) return text;
       }
       return undefined;
@@ -278,12 +244,12 @@ export class AgentActivityController {
     };
     const unsubStart = this.#app.start.subscribe(check);
     const unsubAttention = agents.onAttention((row, edge) => {
-      this.#markAgentActivity(row, PANE_MARK[edge]);
+      const plain = this.plainAgentPane(row.key);
+      if (plain) this.#app.workspace.terminal(plain.pane)?.markAgentActivity(PANE_MARK[edge]);
     });
     const unsubStore = agents.subscribe(check);
     const unsubWorkspace = this.#app.workspace.subscribe(check);
     const unsubShell = this.#app.subscribe(check);
-    const unsubTabs = this.#app.runtimeTabs.subscribe(check);
     if (typeof document !== "undefined") {
       document.addEventListener("visibilitychange", onVisibility);
       window.addEventListener("focus", onVisibility);
@@ -294,7 +260,6 @@ export class AgentActivityController {
       unsubStore();
       unsubWorkspace();
       unsubShell();
-      unsubTabs();
       for (const unsub of terminalSubs.values()) unsub();
       terminalSubs.clear();
       if (typeof document !== "undefined") {

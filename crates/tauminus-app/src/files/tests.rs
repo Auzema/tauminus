@@ -3283,17 +3283,24 @@ async fn the_note_stays_until_a_discard_succeeds_and_says_when_no_tries_are_left
     let transfer = cancelled_with_a_waiting_discard(&files, &fake, id, "big").await;
     let first = get(&files, transfer).leftover.unwrap();
     for round in 1..=DISCARD_TRIES {
+        let calls = fake.discard_calls.load(Ordering::SeqCst);
         files
             .open(&login("db", "db.internal"), prompter())
             .await
             .unwrap();
+        // Each session tries once.
+        until(&files, transfer, |_| {
+            fake.discard_calls.load(Ordering::SeqCst) > calls
+        })
+        .await;
         tokio::time::sleep(Duration::from_millis(30)).await;
         let note = get(&files, transfer).leftover.unwrap();
         if round < DISCARD_TRIES {
             assert_eq!(note, first, "still waiting after session {round}");
         }
     }
-    let note = get(&files, transfer).leftover.unwrap();
+    let spent = until(&files, transfer, |t| t.leftover.as_ref() != Some(&first)).await;
+    let note = spent.leftover.unwrap();
     assert!(note.contains("no more tries are left"), "{note}");
     assert!(
         note.contains("until this file is transferred again"),

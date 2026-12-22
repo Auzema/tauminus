@@ -303,9 +303,7 @@ fn write_loop<L: Line>(
         let bytes = match message {
             TerminalInput::Pending(..) => unreachable!("delivery split above"),
             TerminalInput::Text(text) => zeroize::Zeroizing::new(codec.encode(&text)),
-            TerminalInput::Secret(secret) | TerminalInput::ControlLine(secret) => {
-                zeroize::Zeroizing::new(codec.encode(&secret))
-            }
+            TerminalInput::Secret(secret) => zeroize::Zeroizing::new(codec.encode(&secret)),
             TerminalInput::Data(bytes) => zeroize::Zeroizing::new(bytes),
             TerminalInput::SecretBytes(bytes) => bytes,
             // A serial line carries no PTY size. Only its terminal renderer resizes.
@@ -527,7 +525,7 @@ mod tests {
     fn write_one(line: FakeLine, allow: bool) -> (Option<TestOutcome>, Vec<u8>) {
         let sent = std::sync::Arc::clone(&line.sent);
         let (tx, rx) = mpsc::channel(4);
-        let (delivery, outcome) = InputDelivery::for_test(false, move || allow);
+        let (delivery, outcome) = InputDelivery::for_test(move || allow);
         tx.try_send(TerminalInput::Pending(
             Box::new(TerminalInput::Text("ls\r".into())),
             delivery,

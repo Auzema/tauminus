@@ -590,23 +590,16 @@ export class TerminalTools {
     );
   }
 
-  /** Scope ordinary PTYs to this app instance and persistent runtimes to their canonical key. */
+  /** Scopes a session to this app instance. */
   async historySession(paneId: PaneId): Promise<string | null> {
     const tab = this.#app.workspace
       .getSharedSnapshot()
       .tabs.find((candidate) => paneIds(candidate.root).includes(paneId));
     const retained = tab ? (this.#tabHistory.get(tab.id) ?? new Set<string>()) : undefined;
     if (retained && tab) this.#tabHistory.set(tab.id, retained);
-    const runtime = this.#app.runtimeTabs.sessionKeyOf(paneId);
-    let key: string;
-    if (runtime !== undefined) {
-      const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(runtime));
-      key = `runtime-${Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
-    } else {
-      const id = this.#app.workspace.terminal(paneId)?.sessionId;
-      if (id === undefined) return null;
-      key = `${this.#historyWindow}-${id}`;
-    }
+    const id = this.#app.workspace.terminal(paneId)?.sessionId;
+    if (id === undefined) return null;
+    const key = `${this.#historyWindow}-${id}`;
     retained?.add(key);
     return key;
   }
@@ -623,11 +616,7 @@ export class TerminalTools {
     const host = savedHostId(spec);
     if (!this.#mayRecordHistory(host)) return undefined;
     const label =
-      spec?.kind === "host" ||
-      spec?.kind === "telnet" ||
-      spec?.kind === "mosh" ||
-      spec?.kind === "runtime" ||
-      spec?.kind === "runtime-new"
+      spec?.kind === "host" || spec?.kind === "telnet" || spec?.kind === "mosh"
         ? spec.label
         : "Local";
     const project =

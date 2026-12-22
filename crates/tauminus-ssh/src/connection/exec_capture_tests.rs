@@ -16,8 +16,6 @@ use tokio::time::{sleep, timeout};
 use super::*;
 use crate::{AgentSource, HostKeyStore, RusshConnector};
 
-mod herdr;
-
 struct TestClient;
 
 impl client::Handler for TestClient {
@@ -345,7 +343,7 @@ async fn an_agent_pty_never_requests_forwarding_on_a_capable_connection() {
     let connection = connected_fixture_with_forwarding(Arc::clone(&fixture), true).await;
     let size = TerminalSize::new(80, 24).unwrap();
     let options = SessionOptions {
-        command: Some("ok".into()),
+        shell: Some(("ok".into(), Vec::new())),
         forward_agent: true,
         ..Default::default()
     };

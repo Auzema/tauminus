@@ -81,7 +81,7 @@ function layoutEntries(shell: Workbench, maximized: boolean): MenuEntry[] {
   const count = tab ? paneIds(tab.root).length : 0;
   const current = tab ? layoutChoiceOf(tab.root, maximized) : undefined;
   // A tab that cannot split (a web preview) has no layouts either.
-  const cannot = tab ? splitReason(tab, workspace.focusedSpec()) : "No tab is open";
+  const cannot = tab ? splitReason(tab) : "No tab is open";
   const layouts: MenuEntry[] = LAYOUT_CHOICES.map(({ id, label }) => {
     const reason = layoutReason(id, count);
     const checked = current === id;
@@ -125,7 +125,7 @@ export function LayoutMenu({ shell }: { shell: Workbench }) {
   useSyncExternalStore(shell.workspace.subscribe, () => shell.workspace.getSnapshot());
   const tab = shell.workspace.activeTab;
   // Only terminal and agent tabs have panes to lay out.
-  const off = tab ? splitReason(tab, shell.workspace.focusedSpec()) : "No tab is open";
+  const off = tab ? splitReason(tab) : "No tab is open";
   const chord = keymap.chords("pane.nextLayout")[0];
   return (
     <>

@@ -6,8 +6,6 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use serde::Deserialize;
-use specta::Type;
 use tauminus_domain::HostId;
 use tauri::{Manager as _, State};
 use tokio::sync::oneshot;
@@ -20,16 +18,8 @@ const MAX_PENDING: usize = 128;
 const MAX_PENDING_PER_HOST: usize = 64;
 const CLAIM_WITHIN: Duration = Duration::from_secs(30);
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Type)]
-#[serde(rename_all = "camelCase")]
-pub(crate) enum HostOpenKind {
-    Shell,
-    Runtime,
-}
-
 struct Ticket {
     host: HostId,
-    kind: HostOpenKind,
     deadline: Instant,
     sender: oneshot::Sender<()>,
     receiver: Option<oneshot::Receiver<()>>,
@@ -49,7 +39,7 @@ impl PendingOpens {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn begin(&self, host: HostId, kind: HostOpenKind) -> Result<u32, CommandError> {
+    fn begin(&self, host: HostId) -> Result<u32, CommandError> {
         let mut state = self.lock();
         let now = Instant::now();
         state
@@ -75,7 +65,6 @@ impl PendingOpens {
             id,
             Ticket {
                 host,
-                kind,
                 deadline: now + CLAIM_WITHIN,
                 sender,
                 receiver: Some(receiver),
@@ -84,15 +73,10 @@ impl PendingOpens {
         Ok(id)
     }
 
-    pub(crate) fn claim(
-        &self,
-        id: u32,
-        host: &HostId,
-        kind: HostOpenKind,
-    ) -> Result<Opening<'_>, CommandError> {
+    pub(crate) fn claim(&self, id: u32, host: &HostId) -> Result<Opening<'_>, CommandError> {
         let mut state = self.lock();
         let ticket = state.tickets.get_mut(&id).ok_or_else(cancelled)?;
-        if &ticket.host != host || ticket.kind != kind || ticket.receiver.is_none() {
+        if &ticket.host != host || ticket.receiver.is_none() {
             return Err(cancelled());
         }
         if ticket.deadline <= Instant::now() {
@@ -132,9 +116,6 @@ pub(crate) fn page_reloaded<R: tauri::Runtime>(webview: &tauri::Webview<R>) {
     webview
         .state::<Arc<crate::ssh::PromptBroker>>()
         .cancel_all();
-    webview
-        .state::<Arc<tauminus_app::TmuxSessions>>()
-        .retire_all();
     let closed = webview
         .state::<Arc<tauminus_app::SessionManager>>()
         .close_all();
@@ -161,7 +142,7 @@ impl Opening<'_> {
             result = work => result,
         };
         // A cancellation that removed the ticket during the last poll still
-        // wins, even when that poll opened a shell or a runtime session.
+        // wins, even when that poll opened a shell.
         if self.tickets.lock().tickets.remove(&self.id).is_none() {
             if let Ok(opened) = result.as_ref() {
                 close(opened);
@@ -203,9 +184,8 @@ pub(crate) async fn check_saved_host(hosts: &Hosts, host: &HostId) -> Result<(),
 pub(crate) fn host_open_begin(
     opens: State<'_, PendingOpens>,
     host_id: String,
-    kind: HostOpenKind,
 ) -> Result<u32, CommandError> {
-    opens.begin(parse_host(&host_id)?, kind)
+    opens.begin(parse_host(&host_id)?)
 }
 
 #[tauri::command]
@@ -226,29 +206,25 @@ mod tests {
         let opens = PendingOpens::default();
         let busy = parse_host("db").unwrap();
         for _ in 0..MAX_PENDING_PER_HOST {
-            opens.begin(busy.clone(), HostOpenKind::Shell).unwrap();
+            opens.begin(busy.clone()).unwrap();
         }
         assert!(matches!(
-            opens.begin(busy, HostOpenKind::Runtime).unwrap_err().code,
+            opens.begin(busy).unwrap_err().code,
             ErrorCode::LimitReached
         ));
-        assert!(
-            opens
-                .begin(parse_host("web").unwrap(), HostOpenKind::Shell)
-                .is_ok()
-        );
+        assert!(opens.begin(parse_host("web").unwrap()).is_ok());
     }
 
     #[tokio::test(start_paused = true)]
     async fn only_unclaimed_tickets_expire_and_reload_cancels_the_rest() {
         let opens = PendingOpens::default();
         let host = parse_host("db").unwrap();
-        let unclaimed = opens.begin(host.clone(), HostOpenKind::Shell).unwrap();
-        let active = opens.begin(host.clone(), HostOpenKind::Shell).unwrap();
-        let opening = opens.claim(active, &host, HostOpenKind::Shell).unwrap();
-        assert!(opens.claim(active, &host, HostOpenKind::Shell).is_err());
+        let unclaimed = opens.begin(host.clone()).unwrap();
+        let active = opens.begin(host.clone()).unwrap();
+        let opening = opens.claim(active, &host).unwrap();
+        assert!(opens.claim(active, &host).is_err());
         tokio::time::advance(CLAIM_WITHIN).await;
-        assert!(opens.claim(unclaimed, &host, HostOpenKind::Shell).is_err());
+        assert!(opens.claim(unclaimed, &host).is_err());
         assert!(opens.lock().tickets.contains_key(&active));
         opens.cancel_all();
         let result = opening.run(pending::<Result<(), _>>(), |()| {}).await;
@@ -259,8 +235,8 @@ mod tests {
     async fn cancelling_during_the_final_poll_closes_its_late_result() {
         let opens = PendingOpens::default();
         let host = parse_host("db").unwrap();
-        let id = opens.begin(host.clone(), HostOpenKind::Shell).unwrap();
-        let opening = opens.claim(id, &host, HostOpenKind::Shell).unwrap();
+        let id = opens.begin(host.clone()).unwrap();
+        let opening = opens.claim(id, &host).unwrap();
         let mut closed = None;
         let result = opening
             .run(

@@ -28,8 +28,6 @@ export interface MenuItem {
   run?: () => void;
   /** Disclosure items change the menu in place. */
   expanded?: boolean;
-  /** An independent checkbox that stays open while the user picks a command. */
-  toggled?: boolean;
   /** Why the item is unavailable. Announced separately from the label and shortcut. */
   reason?: string;
   /** Short inline alternative. The full reason remains the accessible description. */
@@ -242,14 +240,8 @@ export function Menu({
       <button
         key={keys[i]}
         type="button"
-        role={
-          it.toggled !== undefined
-            ? "menuitemcheckbox"
-            : it.checked !== undefined
-              ? "menuitemradio"
-              : "menuitem"
-        }
-        aria-checked={it.toggled ?? it.checked}
+        role={it.checked !== undefined ? "menuitemradio" : "menuitem"}
+        aria-checked={it.checked}
         className={cx("tm-menu-item", it.danger && "tm-menu-danger")}
         aria-expanded={it.submenu ? false : it.expanded}
         aria-haspopup={it.submenu ? "menu" : undefined}
@@ -272,7 +264,7 @@ export function Menu({
             setTrail([...trail, it.label]);
             return;
           }
-          if (it.expanded === undefined && it.toggled === undefined) onClose(true);
+          if (it.expanded === undefined) onClose(true);
           it.run?.();
         }}
       >

@@ -92,8 +92,7 @@ class PendingAgents extends FakeAgents {
 describe("AgentsRegion", () => {
   it("keeps the monospace header above an independently scrolling list", async () => {
     const { app, agents } = await setup();
-    agents.trackHooks(null);
-    await agents.start({
+    agents.openPlain({
       hostId: null,
       cli: "claude",
       args: [],
@@ -122,8 +121,7 @@ describe("AgentsRegion", () => {
 
   it("renders the non-empty groups in order and hides the empty ones", async () => {
     const { app, agents } = await setup();
-    agents.trackHooks(null);
-    await agents.start({
+    agents.openPlain({
       hostId: null,
       cli: "claude",
       args: [],
@@ -131,7 +129,7 @@ describe("AgentsRegion", () => {
       folder: null,
       executable: null,
     });
-    const a = await agents.start({
+    const a = agents.openPlain({
       hostId: null,
       cli: "codex",
       args: [],
@@ -187,7 +185,6 @@ describe("AgentsRegion", () => {
 
   it("keeps the desktop group and row order on the phone and shows the status word for both pointers", async () => {
     const { app, agents } = await setup();
-    agents.trackHooks(null);
     const request = {
       hostId: null,
       cli: "codex",
@@ -196,10 +193,10 @@ describe("AgentsRegion", () => {
       folder: null,
       executable: null,
     };
-    const working = await agents.start(request);
-    const completed = await agents.start(request);
-    const waiting = await agents.start(request);
-    const starting = await agents.start(request);
+    const working = agents.openPlain(request);
+    const completed = agents.openPlain(request);
+    const waiting = agents.openPlain(request);
+    const starting = agents.openPlain(request);
     agents.report(working, { activity: "working" });
     agents.report(completed, { activity: "idle", result: "completed", unseen: true });
     agents.report(waiting, { activity: "needsInput", inputKind: "permission" });
@@ -256,7 +253,6 @@ describe("AgentsRegion", () => {
 
   it("keeps the phone header chips in step with the visible agent groups", async () => {
     const { app, agents } = await setup();
-    agents.trackHooks(null);
     const session = {
       hostId: null,
       cli: "codex",
@@ -265,8 +261,8 @@ describe("AgentsRegion", () => {
       folder: null,
       executable: null,
     };
-    const waiting = await agents.start(session);
-    await agents.start(session);
+    const waiting = agents.openPlain(session);
+    agents.openPlain(session);
     agents.report(waiting, { activity: "needsInput", inputKind: "permission" });
     try {
       await page.viewport(390, 844);
@@ -300,8 +296,7 @@ describe("AgentsRegion", () => {
 
   it("shows the exact status beside its icon on touch, without focusing or hovering the row", async () => {
     const { app, agents } = await setup();
-    agents.trackHooks(null);
-    const a = await agents.start({
+    const a = agents.openPlain({
       hostId: null,
       cli: "claude",
       args: [],
@@ -333,8 +328,7 @@ describe("AgentsRegion", () => {
 
   it("says a stale row is the last known", async () => {
     const { app, agents } = await setup();
-    agents.trackHooks(null);
-    const a = await agents.start({
+    const a = agents.openPlain({
       hostId: null,
       cli: "claude",
       args: [],
@@ -349,8 +343,7 @@ describe("AgentsRegion", () => {
   });
 
   it("moves the divider by keyboard and stays between 20 and 75", async () => {
-    const { app, agents } = await setup();
-    agents.trackHooks(null);
+    const { app } = await setup();
     app.windowLayout.setSidebar({ form: "tree", width: 300 });
     await render(
       <div style={{ width: 1400, height: 700 }}>
@@ -391,8 +384,7 @@ describe("AgentsRegion", () => {
     const { app, agents } = await setup();
     const host = app.hosts.getSnapshot().view.hosts[0];
     if (!host) throw new Error("the fake saved a host");
-    agents.trackHooks(host.id);
-    await agents.start({
+    agents.openPlain({
       hostId: host.id,
       cli: "claude-code",
       args: [],
@@ -410,11 +402,10 @@ describe("AgentsRegion", () => {
 
   it("advances the relative time on a live clock", async () => {
     const { app, agents } = await setup();
-    agents.trackHooks(null);
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
     try {
       vi.setSystemTime(agents.now);
-      const a = await agents.start({
+      const a = agents.openPlain({
         hostId: null,
         cli: "claude",
         args: [],
@@ -442,11 +433,10 @@ describe("AgentsRegion", () => {
     const { app, agents } = await setup();
     const host = app.hosts.getSnapshot().view.hosts[0];
     if (!host) throw new Error("the fake saved a host");
-    agents.trackHooks(host.id);
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
     try {
       vi.setSystemTime(agents.now);
-      const a = await agents.start({
+      const a = agents.openPlain({
         hostId: host.id,
         cli: "claude",
         args: [],
@@ -500,8 +490,7 @@ describe("AgentsRegion", () => {
 
   it("gives each status its own icon shape and colour", async () => {
     const { app, agents } = await setup();
-    agents.trackHooks(null);
-    const a = await agents.start({
+    const a = agents.openPlain({
       hostId: null,
       cli: "claude-code",
       args: [],
@@ -509,7 +498,7 @@ describe("AgentsRegion", () => {
       folder: null,
       executable: null,
     });
-    const b = await agents.start({
+    const b = agents.openPlain({
       hostId: null,
       cli: "claude-code",
       args: [],
@@ -517,7 +506,7 @@ describe("AgentsRegion", () => {
       folder: null,
       executable: null,
     });
-    const c = await agents.start({
+    const c = agents.openPlain({
       hostId: null,
       cli: "claude-code",
       args: [],
@@ -552,8 +541,7 @@ describe("AgentsRegion", () => {
 
   it("shows the session name as the main line and names the input kind in the status mark", async () => {
     const { app, agents } = await setup();
-    agents.trackHooks(null);
-    const a = await agents.start({
+    const a = agents.openPlain({
       hostId: null,
       cli: "claude-code",
       args: [],
@@ -564,8 +552,8 @@ describe("AgentsRegion", () => {
     agents.report(a, { activity: "needsInput", inputKind: "permission" });
     await show(app);
     const row = region().getByRole("listitem").element();
-    // The session name (the runtime id, with no inventory name) is the main line.
-    expect(row.querySelector(".font-medium")?.textContent).toBe("$1");
+    // The session name (the key's own id, with no pane here) is the main line.
+    expect(row.querySelector(".font-medium")?.textContent).toBe("pty");
     // As in the reference, the desktop row has no status words; the mark names the kind (9.2).
     expect(row.textContent).not.toContain("permission");
     expect(region().getByRole("img", { name: "Needs input: permission" }).elements()).toHaveLength(
@@ -577,7 +565,6 @@ describe("AgentsRegion", () => {
 
   it("labels each group by its heading and shows the row count", async () => {
     const { app, agents } = await setup();
-    agents.trackHooks(null);
     const request = {
       hostId: null,
       cli: "claude",
@@ -586,7 +573,7 @@ describe("AgentsRegion", () => {
       folder: null,
       executable: null,
     };
-    const keys = await Promise.all([agents.start(request), agents.start(request)]);
+    const keys = [agents.openPlain(request), agents.openPlain(request)];
     for (const key of keys) agents.report(key, { activity: "working" });
     await show(app);
     expect(region().getByRole("region", { name: "In progress (2)" }).elements()).toHaveLength(1);
@@ -685,9 +672,8 @@ describe("AgentsRegion", () => {
 
   it("renders hostile session names and evidence labels as plain text", async () => {
     const { app, agents } = await setup();
-    agents.trackHooks(null);
     const hostileSession = '$(touch /tmp/pwn)<img src=x onerror="window.agXssProbe=1"> ; rm -rf /';
-    const key = { hostId: null, instance: "tmux:1:1", runtimeId: hostileSession };
+    const key = { hostId: null, instance: "plain:1", runtimeId: hostileSession };
     agents.restore(key, "claude");
     agents.report(key, {
       activity: "needsInput",

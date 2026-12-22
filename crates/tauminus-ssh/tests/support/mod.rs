@@ -359,7 +359,6 @@ pub(crate) async fn collect(stream: &mut TerminalStream) -> (String, Option<u32>
                 Some(TerminalEvent::Closed) => return None,
                 Some(TerminalEvent::Lost) => panic!("connection lost before exit"),
                 Some(TerminalEvent::Resized(_)) => {}
-                Some(TerminalEvent::Drawn) => panic!("a shell marks no first screen"),
                 None => panic!("stream closed before exit"),
             }
         }

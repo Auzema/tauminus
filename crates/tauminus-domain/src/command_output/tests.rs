@@ -255,9 +255,6 @@ fn only_shell_panes_keep_full_output() {
     let mut agent = meta(SessionKind::Local, false);
     agent.agent = true;
     assert_eq!(keeps_full_output(&agent, ON), Err(NotKept::Pane));
-    let mut tmux = meta(SessionKind::Ssh, true);
-    tmux.tmux_client = true;
-    assert_eq!(keeps_full_output(&tmux, ON), Err(NotKept::Pane));
     assert!(pane_keeps_output(&meta(SessionKind::Telnet, false)));
     assert!(!pane_keeps_output(&agent));
 }

@@ -79,7 +79,7 @@ export const TERMINAL_READS = [
 ] as const;
 
 /** Where the terminal limits are, as the backend registry has them. */
-export const SIZE_RANGE = { min: 10, max: 20 } as const;
+const SIZE_RANGE = { min: 10, max: 20 } as const;
 const SCROLLBACK_RANGE = { min: 1_000, max: 100_000 } as const;
 
 export function validFont(family: unknown): family is string {

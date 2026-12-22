@@ -13,13 +13,13 @@
 //!
 //! At every start, before the user's arguments (27-R7):
 //!
-//! | Agent | Approval flags | Per-run hooks |
-//! |---|---|---|
-//! | Claude Code | `--permission-mode default`, and `--session-id <uuid>` for a new conversation | `--settings` with inline JSON, on a POSIX host |
-//! | Codex | Version-specific human approval and sandbox settings (ADR 0045) | none: they need the user's yes (ADR 0037) |
-//! | Gemini CLI | `--approval-mode default` | none known |
-//! | `OpenCode` | none on the command line | none known |
-//! | Custom | none | none |
+//! | Agent | Approval flags |
+//! |---|---|
+//! | Claude Code | `--permission-mode default`, and `--session-id <uuid>` for a new conversation |
+//! | Codex | Version-specific human approval and sandbox settings (ADR 0045) |
+//! | Gemini CLI | `--approval-mode default` |
+//! | `OpenCode` | none on the command line |
+//! | Custom | none |
 //!
 //! A user argument that would set one of these again, or turn approvals
 //! off, refuses the launch instead of guessing which value the CLI keeps.
@@ -37,15 +37,11 @@
 //! # Limits
 //!
 //! At most [`MAX_ARGS`] user arguments and [`MAX_ARG_BYTES`] bytes in all.
-//! A hook command is at most [`MAX_HOOK_BYTES`] bytes.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use tauminus_app::ports::{AgentInventory, FoundAgent, HelperLocator, InventoryError, Located};
-use tauminus_domain::agent_launch::{
-    AgentCli, AgentMode, LaunchToken, custom_executable, is_plain_path,
-};
+use tauminus_domain::agent_launch::{AgentCli, AgentMode, LaunchToken, custom_executable};
 use tauminus_domain::agent_status::Source;
 use tauminus_domain::{HostRef, OsFamily};
 use thiserror::Error;
@@ -53,32 +49,12 @@ use thiserror::Error;
 use crate::capability::capabilities;
 
 pub use tauminus_domain::agent_launch::{MAX_ARG_BYTES, MAX_ARGS};
-/// Bytes in a hook command, program and arguments together.
-pub const MAX_HOOK_BYTES: usize = 1024;
 
 mod supervised_codex;
 pub use supervised_codex::plan_supervised_codex;
 
-/// The hook events a Claude Code launch reports to the journal (ADR 0037,
-/// spike `M5-01`).
-pub const CLAUDE_HOOK_EVENTS: [&str; 9] = [
-    "SessionStart",
-    "UserPromptSubmit",
-    "PreToolUse",
-    "PostToolUse",
-    "PermissionRequest",
-    "Notification",
-    "Stop",
-    "SubagentStop",
-    "SessionEnd",
-];
-
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum LaunchError {
-    #[error(
-        "The parent program or its arguments changed after confirmation. Review the launch again."
-    )]
-    ParentChanged,
     #[error("Not installed on {host}")]
     NotInstalled { cli: AgentCli, host: String },
     #[error("the executable is empty or holds a control character")]
@@ -93,8 +69,6 @@ pub enum LaunchError {
     Nul,
     #[error("{flag} is set by Tauminus for {cli} and cannot be passed")]
     Reserved { cli: AgentCli, flag: String },
-    #[error("the hook command is not an absolute plain path, or is too long or holds a NUL")]
-    BadHook,
     #[error(
         "No verified mandatory approval policy for Codex {0}. Choose another agent or run the host check again after updating Codex."
     )]
@@ -135,51 +109,6 @@ pub enum LaunchError {
     Inventory(#[from] InventoryError),
 }
 
-/// The command a hook runs: the status hook of the journal (ADR 0037).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HookCommand {
-    program: String,
-    args: Vec<String>,
-}
-
-impl HookCommand {
-    /// O(n).
-    ///
-    /// # Errors
-    /// [`LaunchError::BadHook`] for a program that is not an absolute plain
-    /// path (a relative name or `~/x` would be found through the `PATH` or the
-    /// project's folder; see [`is_plain_path`]), a NUL, or a command over
-    /// [`MAX_HOOK_BYTES`] as the hook runs it, quotes included.
-    pub fn new(program: &str, args: &[&str]) -> Result<Self, LaunchError> {
-        if !is_plain_path(program)
-            || std::iter::once(program)
-                .chain(args.iter().copied())
-                .any(|w| w.contains('\0'))
-        {
-            return Err(LaunchError::BadHook);
-        }
-        let hook = Self {
-            program: program.to_owned(),
-            args: args.iter().map(|&a| a.to_owned()).collect(),
-        };
-        // Bound what the CLI receives: each word adds quotes and a space.
-        if hook.posix_line().len() > MAX_HOOK_BYTES {
-            return Err(LaunchError::BadHook);
-        }
-        Ok(hook)
-    }
-
-    /// The command as a POSIX shell line, each word in single quotes: the
-    /// CLI runs a hook through `sh`.
-    fn posix_line(&self) -> String {
-        std::iter::once(&self.program)
-            .chain(&self.args)
-            .map(|word| format!("'{}'", word.replace('\'', r"'\''")))
-            .collect::<Vec<_>>()
-            .join(" ")
-    }
-}
-
 /// What to launch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchRequest {
@@ -192,8 +121,6 @@ pub struct LaunchRequest {
     pub agent: LaunchToken,
     /// The runtime session's token, for `TAUMINUS_SESSION`.
     pub session: Option<LaunchToken>,
-    /// The journal hook, where the CLI takes one per run.
-    pub hook: Option<HookCommand>,
     /// How the host runs commands.
     pub family: OsFamily,
     /// The executable of a custom command; ignored for the others.
@@ -345,16 +272,8 @@ fn build_plan(
         if let Some(id) = &request.conversation {
             argv.extend(["--session-id".into(), id.clone()]);
         }
-        let journal = request
-            .hook
-            .as_ref()
-            .filter(|_| request.family == OsFamily::Posix);
-        if journal.is_none() {
-            status = Source::Osc7501;
-        }
-        if let Some(journal) = journal {
-            argv.extend(["--settings".into(), claude_settings(journal)]);
-        }
+        // No launch plans a status hook, so the CLI's own reports are the source.
+        status = Source::Osc7501;
     }
     argv.extend(request.args.iter().cloned());
     let mut env = vec![("TAUMINUS_AGENT", request.agent.to_string())];
@@ -368,18 +287,6 @@ fn build_plan(
         env,
         status,
     })
-}
-
-/// The journal hook as the inline settings argument: one command entry for
-/// every event in [`CLAUDE_HOOK_EVENTS`].
-fn claude_settings(journal: &HookCommand) -> String {
-    let entry =
-        serde_json::json!({ "hooks": [{ "type": "command", "command": journal.posix_line() }] });
-    let hooks: BTreeMap<_, Vec<_>> = CLAUDE_HOOK_EVENTS
-        .into_iter()
-        .map(|event| (event, vec![entry.clone()]))
-        .collect();
-    serde_json::json!({ "hooks": hooks }).to_string()
 }
 
 // A local launch can still be a one-shot command through saved CLI arguments.
@@ -651,26 +558,6 @@ impl Launcher {
             });
         };
         supervised_codex::supervised_with_helper(found, request, &helper, local)
-    }
-
-    /// Use the same inventory entry and preset that the operator approved.
-    pub(super) async fn plan_parent(
-        &self,
-        host: &HostRef,
-        request: &LaunchRequest,
-        reviewed: &tauminus_app::agents::ReviewedParentLaunch,
-    ) -> Result<LaunchPlan, LaunchError> {
-        check_mode(host, request.cli, request.mode)?;
-        if request.cli != reviewed.cli
-            || request.mode != reviewed.mode
-            || request.args != reviewed.args
-            || request.executable.is_some()
-            || self.inventory.find(host, request.cli).await?.as_ref() != Some(&reviewed.agent)
-        {
-            return Err(LaunchError::ParentChanged);
-        }
-        self.plan_installed(host, &reviewed.agent, request, false)
-            .await
     }
 
     /// Plans from stored inventory and resolves the verified helper on the

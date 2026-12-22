@@ -15,10 +15,9 @@
 use std::sync::Arc;
 
 use super::{
-    DeviceClass, InstallRunRecord, InventoryCacheRecord, MAX_INSTALL_RUNS, MAX_LAYOUT_BYTES,
-    MAX_PANE_TREE_BYTES, MAX_RECENT_KINDS, MAX_RECENTS_PER_KIND, MAX_TABS, MAX_WORKSPACES,
-    ProjectSelectionRecord, RecentRecord, SessionRecord, StateError, StateStore, TabRecord,
-    WorkspaceRecord, WorkspaceSet,
+    DeviceClass, InventoryCacheRecord, MAX_LAYOUT_BYTES, MAX_PANE_TREE_BYTES, MAX_RECENT_KINDS,
+    MAX_RECENTS_PER_KIND, MAX_TABS, MAX_WORKSPACES, ProjectSelectionRecord, RecentRecord,
+    SessionRecord, StateError, StateStore, TabRecord, WorkspaceRecord, WorkspaceSet,
 };
 
 /// A store and whatever must outlive it (a temporary folder).
@@ -44,10 +43,7 @@ macro_rules! state_store_contract_tests {
             make_durable_returns_after_earlier_writes,
             sessions_round_trip,
             seen_marks_never_decrease,
-            mappings_round_trip,
             inventory_round_trip,
-            session_rows_have_their_own_size_limit,
-            install_runs_round_trip_and_keep_open_rows,
             recents_move_to_front_and_keep_the_newest,
             diff_notes_consume_only_the_prepared_revisions,
             diff_notes_keep_project_scope_and_allow_updates_at_capacity,
@@ -901,25 +897,6 @@ pub async fn seen_marks_never_decrease(store: Arc<dyn StateStore>) {
 
 /// # Panics
 /// When the store breaks the contract.
-pub async fn mappings_round_trip(store: Arc<dyn StateStore>) {
-    assert_eq!(store.mapping("s1".into()).await.unwrap(), None);
-    store.put_mapping("s2".into(), "p2".into()).await.unwrap();
-    store.put_mapping("s1".into(), "p1".into()).await.unwrap();
-    store.put_mapping("s1".into(), "p3".into()).await.unwrap();
-    assert_eq!(
-        store.mapping("s1".into()).await.unwrap().as_deref(),
-        Some("p3")
-    );
-    assert_eq!(
-        store.mappings().await.unwrap(),
-        [("s1".into(), "p3".into()), ("s2".into(), "p2".into())]
-    );
-    assert!(store.delete_mapping("s1".into()).await.unwrap());
-    assert!(!store.delete_mapping("s1".into()).await.unwrap());
-}
-
-/// # Panics
-/// When the store breaks the contract.
 pub async fn inventory_round_trip(store: Arc<dyn StateStore>) {
     assert_eq!(store.inventory("h1".into()).await.unwrap(), None);
     let first = InventoryCacheRecord {
@@ -939,42 +916,6 @@ pub async fn inventory_round_trip(store: Arc<dyn StateStore>) {
     assert!(store.delete_inventory("h1".into()).await.unwrap());
     assert!(!store.delete_inventory("h1".into()).await.unwrap());
     assert_eq!(store.inventory("h1".into()).await.unwrap(), None);
-}
-
-/// # Panics
-/// When the store breaks the contract.
-pub async fn session_rows_have_their_own_size_limit(store: Arc<dyn StateStore>) {
-    use super::{MAX_INVENTORY_BYTES, MAX_SESSION_ROW_BYTES, SESSION_ROWS};
-    let row = |bytes: usize| InventoryCacheRecord {
-        payload: "x".repeat(bytes),
-        fetched_ms: 1,
-    };
-    let is_limit = |r: Result<(), StateError>| matches!(r, Err(StateError::Limit { .. }));
-    let sessions = format!("{SESSION_ROWS}ssh:web");
-    // A preflight row stops at 32 KiB, a session row at 256 KiB.
-    assert!(is_limit(
-        store
-            .put_inventory("ssh:web".into(), row(MAX_INVENTORY_BYTES + 1))
-            .await
-    ));
-    store
-        .put_inventory(sessions.clone(), row(MAX_SESSION_ROW_BYTES))
-        .await
-        .unwrap();
-    assert!(is_limit(
-        store
-            .put_inventory(sessions.clone(), row(MAX_SESSION_ROW_BYTES + 1))
-            .await
-    ));
-    // A refused write leaves the stored row.
-    assert_eq!(
-        store
-            .inventory(sessions)
-            .await
-            .unwrap()
-            .map(|r| r.payload.len()),
-        Some(MAX_SESSION_ROW_BYTES)
-    );
 }
 
 fn recent(kind: &str, item: &str, used_ms: i64) -> RecentRecord {
@@ -1089,13 +1030,13 @@ pub async fn writes_over_a_bound_are_refused(store: Arc<dyn StateStore>) {
     ));
 }
 
-/// Settings, session records, seen marks, mappings and cached inventories
+/// Settings, session records, seen marks and cached inventories
 /// each stop at their bound: a new key is `Limit`, a known key still works.
 ///
 /// # Panics
 /// When the store breaks the contract.
 pub async fn the_other_tables_refuse_rows_over_their_bounds(store: Arc<dyn StateStore>) {
-    use super::{MAX_INVENTORY_HOSTS, MAX_MAPPINGS, MAX_SEEN_MARKS, MAX_SESSIONS, MAX_SETTINGS};
+    use super::{MAX_INVENTORY_HOSTS, MAX_SEEN_MARKS, MAX_SESSIONS, MAX_SETTINGS};
     let is_limit = |r: Result<(), StateError>| matches!(r, Err(StateError::Limit { .. }));
 
     for i in 0..MAX_SETTINGS {
@@ -1129,20 +1070,6 @@ pub async fn the_other_tables_refuse_rows_over_their_bounds(store: Arc<dyn State
     }
     assert!(is_limit(store.note_seen("extra".into(), 1).await.map(drop)));
     assert_eq!(store.note_seen("s00000".into(), 7).await.unwrap(), 7);
-
-    for i in 0..MAX_MAPPINGS {
-        store
-            .put_mapping(format!("s{i:05}"), "p".into())
-            .await
-            .unwrap();
-    }
-    assert!(is_limit(
-        store.put_mapping("extra".into(), "p".into()).await
-    ));
-    store
-        .put_mapping("s00000".into(), "q".into())
-        .await
-        .unwrap();
 
     let entry = InventoryCacheRecord {
         payload: "{}".into(),
@@ -1184,10 +1111,6 @@ pub async fn empty_keys_are_refused(store: Arc<dyn StateStore>) {
         store.put_setting(String::new(), "v".into()).await,
         Err(StateError::Invalid { .. })
     ));
-    assert!(matches!(
-        store.put_mapping("s".into(), String::new()).await,
-        Err(StateError::Invalid { .. })
-    ));
     let long = "x".repeat(super::MAX_ID_BYTES + 1);
     assert!(matches!(
         store.put_session(session(&long)).await,
@@ -1215,10 +1138,9 @@ pub async fn oversized_lookup_keys_are_refused(store: Arc<dyn StateStore>) {
     limit(store.delete_session(long()).await.map(drop));
     limit(store.seen(long()).await.map(drop));
     limit(store.forget_seen(long()).await.map(drop));
-    limit(store.mapping(long()).await.map(drop));
-    limit(store.delete_mapping(long()).await.map(drop));
     limit(store.inventory(long()).await.map(drop));
     limit(store.delete_inventory(long()).await.map(drop));
+    limit(store.delete_install_runs(long()).await.map(drop));
     limit(store.recents(long()).await.map(drop));
     limit(store.list_diff_notes(long()).await.map(drop));
     limit(
@@ -1315,158 +1237,4 @@ pub async fn make_durable_returns_after_earlier_writes(store: Arc<dyn StateStore
     );
     // A second barrier with nothing new to cover is fine.
     store.make_durable().await.unwrap();
-}
-
-fn install_run(id: &str, host: &str, phase: &str, started_ms: i64) -> InstallRunRecord {
-    let ended = phase == "ended";
-    InstallRunRecord {
-        id: id.into(),
-        host_id: host.into(),
-        runtime: "tmux".into(),
-        account: "deploy (uid 1000)".into(),
-        argv: "[\"sudo\",\"-n\",\"true\"]".into(),
-        argv_digest: "d".repeat(64),
-        binding: Some("b1".into()),
-        root: true,
-        started_ms,
-        ended_ms: ended.then_some(started_ms + 5),
-        phase: phase.into(),
-        outcome: ended.then(|| "interrupted".to_owned()),
-        why: None,
-        inherits_since_ms: None,
-        endpoint: "ops@web.example:22".into(),
-        programs: "apt|apt-get|dpkg|/usr/bin/apt-get".into(),
-        recovery: "sudo=/usr/bin/sudo|sh=/usr/bin/dash|ps=/usr/bin/ps|awk=/usr/bin/mawk|id=/usr/bin/id|sleep=/usr/bin/sleep".into(),
-        step_token: String::new(),
-        step_sent_ms: None,
-        dispatched_ms: None,
-    }
-}
-
-/// # Panics
-/// When the store breaks the contract.
-async fn install_run_rewrite_keeps_place(store: &Arc<dyn StateStore>) {
-    // A rewrite of a row keeps its place.
-    store
-        .put_install_run(install_run("b", "h1", "held", 20))
-        .await
-        .unwrap();
-    let open = store.open_install_runs().await.unwrap();
-    assert_eq!(
-        open.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
-        ["b", "a"]
-    );
-    store
-        .put_install_run(install_run("b", "h1", "running", 20))
-        .await
-        .unwrap();
-}
-
-/// # Panics
-/// When the store breaks the contract.
-pub async fn install_runs_round_trip_and_keep_open_rows(store: Arc<dyn StateStore>) {
-    // Only runs that are not ended are read back, with every field, in the order they were first
-    // written: never the order of their clocks, which can move backward between runs.
-    store
-        .put_install_run(install_run("b", "h1", "running", 20))
-        .await
-        .unwrap();
-    store
-        .put_install_run(install_run("a", "h2", "held", 10))
-        .await
-        .unwrap();
-    store
-        .put_install_run(install_run("c", "h1", "ended", 5))
-        .await
-        .unwrap();
-    let open = store.open_install_runs().await.unwrap();
-    assert_eq!(
-        open,
-        vec![
-            install_run("b", "h1", "running", 20),
-            install_run("a", "h2", "held", 10)
-        ]
-    );
-    install_run_rewrite_keeps_place(&store).await;
-    // A run moves from running to ended by the same id, and then is no longer open.
-    store
-        .put_install_run(install_run("b", "h1", "ended", 20))
-        .await
-        .unwrap();
-    assert_eq!(store.open_install_runs().await.unwrap().len(), 1);
-    // A row that breaks the rules is refused and changes nothing.
-    let mut bad = install_run("z", "h1", "running", 30);
-    bad.outcome = Some("failed".into());
-    assert!(store.put_install_run(bad).await.is_err());
-    let mut bad = install_run("z", "h1", "weird", 30);
-    bad.phase = "weird".into();
-    assert!(store.put_install_run(bad).await.is_err());
-    assert_eq!(store.open_install_runs().await.unwrap().len(), 1);
-    // A held run whose installer is gone carries its outcome and reason and stays open; the
-    // outcome without the reason, or the reason without the outcome, is refused.
-    let mut waiting = install_run("w", "h2", "held", 15);
-    waiting.outcome = Some("interrupted".into());
-    waiting.ended_ms = Some(16);
-    waiting.why = Some("cancelled".into());
-    store.put_install_run(waiting.clone()).await.unwrap();
-    assert!(store.open_install_runs().await.unwrap().contains(&waiting));
-    let mut no_reason = waiting.clone();
-    no_reason.id = "w2".into();
-    no_reason.why = None;
-    assert!(store.put_install_run(no_reason).await.is_err());
-    let mut reason_only = install_run("w3", "h2", "held", 15);
-    reason_only.why = Some("cancelled".into());
-    assert!(store.put_install_run(reason_only).await.is_err());
-    store
-        .put_install_run(install_run("w", "h2", "ended", 15))
-        .await
-        .unwrap();
-    // Several runs are written together or not at all.
-    let both = vec![
-        install_run("p1", "h9", "running", 40),
-        install_run("p2", "h9", "ended", 30),
-    ];
-    store.put_install_runs(both).await.unwrap();
-    assert!(
-        store
-            .open_install_runs()
-            .await
-            .unwrap()
-            .iter()
-            .any(|r| r.id == "p1")
-    );
-    let mut bad = install_run("p4", "h9", "running", 50);
-    bad.phase = "weird".into();
-    let refused = vec![install_run("p3", "h9", "running", 45), bad];
-    assert!(store.put_install_runs(refused).await.is_err());
-    assert!(
-        !store
-            .open_install_runs()
-            .await
-            .unwrap()
-            .iter()
-            .any(|r| r.id == "p3")
-    );
-    store.delete_install_runs("h9".into()).await.unwrap();
-    // Deleting a host removes its rows, and only its rows.
-    assert_eq!(store.delete_install_runs("h1".into()).await.unwrap(), 2);
-    assert_eq!(store.open_install_runs().await.unwrap().len(), 1);
-    // Over the cap the oldest ended rows go, and an open row stays.
-    for n in 0..=MAX_INSTALL_RUNS {
-        let id = format!("e{n:04}");
-        store
-            .put_install_run(install_run(
-                &id,
-                "h3",
-                "ended",
-                100 + i64::try_from(n).unwrap(),
-            ))
-            .await
-            .unwrap();
-    }
-    assert_eq!(store.open_install_runs().await.unwrap().len(), 1);
-    assert_eq!(
-        store.delete_install_runs("h3".into()).await.unwrap(),
-        MAX_INSTALL_RUNS - 1
-    );
 }

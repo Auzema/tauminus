@@ -1,13 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Scripts contain no host-supplied text. Never run hc: it can start Herdr Core.
+//! Scripts contain no host-supplied text.
 use std::borrow::Cow;
 use std::fmt::Write as _;
 use tauminus_domain::OsFamily;
 
-pub(super) const GROUPS: [&str; 8] = [
-    "os", "shells", "access", "claude", "codex", "opencode", "gemini", "runtimes",
+pub(super) const GROUPS: [&str; 7] = [
+    "os", "shells", "access", "claude", "codex", "opencode", "gemini",
 ];
 
 #[cfg(test)]
@@ -145,7 +145,6 @@ found root "$root" '' unknown no"#
         "codex" => "discover codex --version".into(),
         "opencode" => "discover opencode --version".into(),
         "gemini" => "discover gemini --version".into(),
-        "runtimes" => "discover tmux -V\ndiscover herdr-core --version".into(),
         _ => unreachable!("fixed probe group"),
     };
     format!("{POSIX}\n{body}\n")
@@ -424,7 +423,6 @@ foreach ($name in @('cmd.exe', 'powershell.exe', 'pwsh.exe', 'bash.exe', 'zsh.ex
         "codex" => "Discover codex --version",
         "opencode" => "Discover opencode --version",
         "gemini" => "Discover gemini --version",
-        "runtimes" => "Discover tmux -V\nDiscover herdr-core --version",
         _ => unreachable!("fixed probe group"),
     };
     format!("{WINDOWS}\n{body}\nexit 0\n")

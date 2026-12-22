@@ -10,10 +10,6 @@ import type { InventoryView, ProjectView } from "@/ipc/index.ts";
 export type Probe = InventoryView["probes"][number];
 export type Fact = Probe["data"][number];
 
-/** The session runtime chosen on Choose environment (4.5-R4). */
-export type RuntimeChoice = "reuse" | "tmux" | "herdr-core" | "none";
-type InstallChoice = Extract<RuntimeChoice, "tmux" | "herdr-core">;
-
 /** One check's name with why it failed or does not apply. */
 interface CheckNote {
   check: string;
@@ -34,12 +30,6 @@ export interface PreflightFacts {
   shells: readonly Fact[];
   login: Fact | undefined;
   agents: readonly AgentFound[];
-  runtimes: readonly Fact[];
-  /** Backend compatibility verdict for the installed client and running tmux server. */
-  tmuxUpdateReason: string | undefined;
-  tmuxCheckReason: string | undefined;
-  /** Why tmux and Herdr were not checked; `undefined` when the check ran. */
-  runtimesUnchecked: string | undefined;
   unsupported: readonly CheckNote[];
   failed: readonly CheckNote[];
 }
@@ -53,7 +43,6 @@ const CHECK_NAME: Record<string, string> = {
   codex: "Codex",
   opencode: "OpenCode",
   gemini: "Gemini CLI",
-  runtimes: "tmux and Herdr",
 };
 
 const AGENT_GROUPS = ["claude", "codex", "opencode", "gemini"] as const;
@@ -87,8 +76,6 @@ export function readPreflight(inventory: InventoryView): PreflightFacts {
   else if (shells.length === 0 && byGroup.get("shells")?.status !== "failed") {
     failed.push({ check: "Shells", reason: "no shell found" });
   }
-  const runtimes = byGroup.get("runtimes");
-  const runtimesChecked = runtimes?.status === "found" || runtimes?.status === "notFound";
   return {
     os: system
       ? `${system.name}${system.version ? ` ${system.version}` : ""}${system.path ? ` (${system.path})` : ""}`
@@ -102,14 +89,6 @@ export function readPreflight(inventory: InventoryView): PreflightFacts {
         signedIn: d.signedIn,
       })),
     ),
-    runtimes: found("runtimes"),
-    tmuxCheckReason: runtimes?.status === "found" ? (runtimes.reason ?? undefined) : undefined,
-    tmuxUpdateReason: inventory.tmuxControl.needsUpdate
-      ? (inventory.tmuxControl.reason ?? "The installed tmux needs an update")
-      : undefined,
-    runtimesUnchecked: runtimesChecked
-      ? undefined
-      : (runtimes?.reason ?? (runtimes ? "the check did not finish" : "no check ran")),
     unsupported: inventory.probes
       .filter((p) => p.status === "unsupported")
       .map((p) => ({ check: checkName(p.group), reason: p.reason ?? "no check available" })),
@@ -117,101 +96,11 @@ export function readPreflight(inventory: InventoryView): PreflightFacts {
   };
 }
 
-/** `tmux 3.4` from a fact whose version may already carry its name. */
+/** `zsh 5.9` from a fact whose version may already carry its name. */
 export function described(fact: Fact): string {
   if (!fact.version) return fact.name;
   return fact.version.startsWith(fact.name) ? fact.version : `${fact.name} ${fact.version}`;
 }
-
-const isHerdr = (fact: Fact) => fact.name.startsWith("herdr");
-const isTmux = (fact: Fact) => fact.name === "tmux";
-
-/** A compatible tmux takes precedence over the separately available Herdr runtime. */
-function reusableRuntime(facts: PreflightFacts): Fact | undefined {
-  return installedNow(facts, "tmux") ?? installedNow(facts, "herdr-core");
-}
-
-interface RuntimeOption {
-  value: RuntimeChoice;
-  label: string;
-  /** What it is or does, in a few words. */
-  detail: string;
-  /** What survives a lost connection with this choice (4.5-R4). */
-  survives: string;
-  /** Why it cannot be chosen; `undefined` when it can. */
-  unavailable: string | undefined;
-}
-
-const HERDR_TERMINAL =
-  "Open starts a plain SSH terminal. It ends when the connection drops. Herdr is available separately.";
-
-export function terminalRuntime(
-  facts: PreflightFacts,
-  choice: RuntimeChoice,
-  installed?: Fact,
-): "plain" | "tmux" {
-  if (choice === "none" || (installed && isHerdr(installed))) return "plain";
-  return installedNow(facts, "tmux") ? "tmux" : "plain";
-}
-
-const KEEPS_SESSIONS =
-  "Sessions keep running on the host when the connection drops, and reattach once it is back.";
-
-/** The four choices of Session runtime, in the spec's order. */
-export function runtimeOptions(facts: PreflightFacts, canInstall: boolean): RuntimeOption[] {
-  const tmux = facts.runtimes.find(isTmux);
-  const herdr = facts.runtimes.find(isHerdr);
-  const reusable = reusableRuntime(facts);
-  const blockedTmux = facts.tmuxUpdateReason ?? facts.tmuxCheckReason;
-  const noInstall = canInstall ? undefined : "Installs are not available in this build";
-  return [
-    {
-      value: "reuse",
-      label: "Reuse installed",
-      detail: reusable
-        ? described(reusable)
-        : blockedTmux
-          ? blockedTmux
-          : facts.runtimesUnchecked
-            ? "Not checked"
-            : "Nothing installed",
-      survives: reusable && isHerdr(reusable) ? HERDR_TERMINAL : KEEPS_SESSIONS,
-      unavailable: reusable
-        ? undefined
-        : (blockedTmux ??
-          (facts.runtimesUnchecked
-            ? `tmux and Herdr were not checked: ${facts.runtimesUnchecked}`
-            : "No tmux or Herdr Core found")),
-    },
-    {
-      value: "tmux",
-      label: facts.tmuxUpdateReason ? "Update tmux" : "Install tmux",
-      detail:
-        facts.tmuxUpdateReason ??
-        "Installs tmux with the host's package manager, after you review the commands.",
-      survives: KEEPS_SESSIONS,
-      unavailable: tmux && !facts.tmuxUpdateReason ? `${described(tmux)} is installed` : noInstall,
-    },
-    {
-      value: "herdr-core",
-      label: "Show install steps",
-      detail: "Install Herdr Core manually for agent-aware sessions.",
-      survives: HERDR_TERMINAL,
-      unavailable: herdr ? `${described(herdr)} is installed` : noInstall,
-    },
-    {
-      value: "none",
-      label: "Continue without persistence",
-      detail: "Plain SSH.",
-      survives: "Sessions end when the connection drops.",
-      unavailable: undefined,
-    },
-  ];
-}
-
-/** Reuse when something is installed; otherwise the user chooses. */
-export const firstRuntime = (facts: PreflightFacts): RuntimeChoice | undefined =>
-  reusableRuntime(facts) ? "reuse" : undefined;
 
 /** The host's chosen default when the check still finds it, else its login shell. */
 export function firstShell(facts: PreflightFacts, chosen: string | null): string | undefined {
@@ -223,23 +112,9 @@ export function firstShell(facts: PreflightFacts, chosen: string | null): string
  * The shell to store as the host's default, or `undefined` when new
  * terminals already start it: its chosen default, else its login shell.
  */
-export function shellToSave(
-  inventory: InventoryView,
-  shell: string,
-  launch: "tmux" | "plain" = "plain",
-): string | undefined {
-  // A tmux server may use a different default even when SSH starts the chosen login shell.
-  if (launch === "tmux" && inventory.defaultShell !== shell) return shell;
+export function shellToSave(inventory: InventoryView, shell: string): string | undefined {
   const now = firstShell(readPreflight(inventory), inventory.defaultShell);
   return shell === now ? undefined : shell;
-}
-
-/** The runtime a re-check found after its install, or `undefined`: no install is assumed. */
-export function installedNow(facts: PreflightFacts, runtime: RuntimeChoice): Fact | undefined {
-  if (runtime === "tmux" && !facts.tmuxUpdateReason && !facts.tmuxCheckReason)
-    return facts.runtimes.find(isTmux);
-  if (runtime === "herdr-core") return facts.runtimes.find(isHerdr);
-  return undefined;
 }
 
 /** Where steps 3 to 5 stand. */
@@ -247,43 +122,18 @@ export interface EnvironmentState {
   /** The host's key was accepted and the try signed in. */
   accepted: boolean;
   facts?: PreflightFacts;
-  runtime?: RuntimeChoice;
   shell?: string;
-  /** What the re-check after an install found. */
-  installed?: Fact;
   failure?: string;
 }
 
 /** Ready shows only after a verified key, a clean preflight and no failure (4.4-R8). */
 export function canBeReady(state: EnvironmentState): boolean {
-  const { facts, runtime } = state;
-  if (!state.accepted || !facts || facts.failed.length > 0 || state.failure !== undefined) {
-    return false;
-  }
-  if (state.shell === undefined || runtime === undefined) return false;
-  if (runtime === "none") return true;
-  if (runtime === "reuse") return reusableRuntime(facts) !== undefined;
-  return installs(state.installed, runtime);
-}
-
-/** Whether `installed`, what a re-check found after an install, is `runtime`. */
-export function installs(installed: Fact | undefined, runtime: InstallChoice): boolean {
-  if (!installed) return false;
-  return runtime === "tmux" ? isTmux(installed) : isHerdr(installed);
-}
-
-export function runtimeSummary(
-  facts: PreflightFacts,
-  runtime: RuntimeChoice,
-  installed: Fact | undefined,
-): string {
-  if (runtime === "none") return "Plain SSH, no persistence";
-  const used = installed ?? reusableRuntime(facts);
-  if (!used) return "Plain SSH, no persistence";
-  const label = described(used) + (installed ? ", installed now and its version re-checked" : "");
-  return terminalRuntime(facts, runtime, installed) === "tmux"
-    ? label
-    : label + ". " + HERDR_TERMINAL;
+  return (
+    state.accepted &&
+    state.facts?.failed.length === 0 &&
+    state.failure === undefined &&
+    state.shell !== undefined
+  );
 }
 
 const SIGNED_IN: Record<string, string> = {

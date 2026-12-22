@@ -12,13 +12,11 @@ import {
   type AgentKeyView,
   type AgentListEventView,
   type AgentRowView,
-  type AgentStartResultView,
   type AgentStartView,
   type CommandError,
   commands,
   type HookEntryView,
   type HostFamilyView,
-  type LaunchModeView,
   type YoloPolicyView,
 } from "./bindings.ts";
 import { SessionCommandError } from "./sessions.ts";
@@ -31,9 +29,7 @@ export type {
   AgentKeyView,
   AgentListEventView,
   AgentRowView,
-  AgentStartResultView,
   AgentStartView,
-  LaunchModeView,
   YoloPolicyView,
 };
 
@@ -52,10 +48,6 @@ export interface AgentsClient {
    * depends on the OS is `limited` with the condition.
    */
   capabilities(family?: HostFamilyView): Promise<AgentCapabilitiesView[]>;
-  /** Returns the started or recovered session, including access when requested. */
-  start(request: AgentStartView): Promise<AgentStartResultView>;
-  orchestrationActive(key: AgentKeyView): Promise<boolean>;
-  revokeOrchestration(key: AgentKeyView): Promise<boolean>;
   /**
    * Streams the Agents list of every host to `onEvent`: every row first,
    * and again after the view fell behind, then one change per update. A
@@ -77,8 +69,6 @@ export interface AgentsClient {
   ): AgentInputGateView | Promise<AgentInputGateView>;
   /** Sends the agent CLI's cancel key: the user asked to stop the turn. */
   cancel(key: AgentKeyView): Promise<void>;
-  /** Starts the conversation again in a new session; the old row stays. */
-  resume(key: AgentKeyView): Promise<AgentKeyView>;
   /** This device showed the session's result. */
   seen(key: AgentKeyView, device?: "desktop" | "phone", serial?: string): Promise<void>;
   noticePane?(key: AgentKeyView | null): Promise<void>;
@@ -156,9 +146,6 @@ export const tauriAgents: AgentsClient = {
     await unwrap(commands.agentHookRemove(host, id, true));
   },
   capabilities: (family) => commands.agentCapabilities(family ?? null),
-  start: (request) => unwrap(commands.agentStart(request)),
-  orchestrationActive: (key) => unwrap(commands.agentOrchestrationActive(key)),
-  revokeOrchestration: (key) => unwrap(commands.agentOrchestrationRevoke(key)),
   async list(onEvent) {
     const stream = share();
     // A listener that joins late starts from the rows the page holds.
@@ -180,7 +167,6 @@ export const tauriAgents: AgentsClient = {
   cancel: async (key) => {
     await unwrap(commands.agentCancel(key));
   },
-  resume: (key) => unwrap(commands.agentResume(key)),
   noticePane: async (key) => {
     await unwrap(commands.agentNoticePane(key));
   },

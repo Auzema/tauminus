@@ -83,7 +83,6 @@ async function show(overrides: Partial<HostTreeProps> = {}) {
         projects={PROJECTS}
         tabs={TABS}
         tree={tree}
-        sessionTabs={new Set(["t2"])}
         activeTab="t1"
         selectedProject="home"
         localOs="Linux"
@@ -274,13 +273,10 @@ describe("HostTree", () => {
     expect(calls.newTerminal).toEqual(["ui"]);
   });
 
-  it("shows Herdr and tmux marks only while the tab list is closed", async () => {
+  it("marks no project for how an earlier version found it", async () => {
     await show();
-    await expect
-      .element(item("api"))
-      .toHaveAccessibleDescription("From Herdr on web Has tmux tabs");
-    await expect.element(item("ui")).not.toHaveAccessibleDescription(/tmux/u);
-    await page.getByRole("button", { name: "Show tabs in api" }).click();
+    await expect.element(item("api")).toBeVisible();
+    await expect.element(item("api")).not.toHaveAccessibleDescription(/herdr|tmux/iu);
     expect(item("api").element().querySelector("[data-marker]")).toBeNull();
   });
 
@@ -467,8 +463,8 @@ describe("HostTree", () => {
       { id: "t3", host: "web", project: "api" },
       { id: "t4", host: "web", project: "api" },
     ];
-    // api holds three tabs, one of them a tmux tab, and a Herdr mark.
-    await show({ tabs, sessionTabs: new Set(["t4"]) });
+    // api holds three tabs, and an earlier version found it through Herdr.
+    await show({ tabs });
     expectNameOnly();
     await page.getByRole("button", { name: "Show tabs in api" }).click();
     expect(names()).toContain("title t4");
@@ -562,50 +558,6 @@ describe("HostTree", () => {
     expect(item("old-box").element().querySelector("[data-row-actions]")).toBeNull();
     expect(item("old-box").element().querySelector("[data-status]")).toBeNull();
     expect(names()).toContain("title t5");
-  });
-
-  it("shows a scan under its host and a failed scan's cause with Retry, also from the keyboard", async () => {
-    const retried: (string | null)[] = [];
-    const failed: HostNode = {
-      ...WEB,
-      discovery: { kind: "failed", message: "The host did not answer within 15 s" },
-    };
-    await show({ hosts: [LOCAL, failed], onRetryScan: (host) => retried.push(host.id) });
-    const note = page.getByRole("treeitem", {
-      name: "Session scan failed: The host did not answer within 15 s",
-    });
-    await expect.element(note).toHaveAttribute("aria-level", "2");
-    await expect.element(note).toHaveAttribute("aria-posinset", "1");
-    // One line: a 12 px icon, the cause dim at 12 px, a text Retry; the message in full in the tooltip.
-    const cause = note.getByText("The host did not answer within 15 s").element();
-    expect(getComputedStyle(cause).fontSize).toBe("12px");
-    expect(getComputedStyle(cause).color).toBe(probe("--tm-muted"));
-    expect(cause.getAttribute("data-tip")).toBe(
-      "Can\u2019t list sessions: The host did not answer within 15 s",
-    );
-    expect(note.element().querySelector("[data-error-icon]")?.getAttribute("width")).toBe("12");
-    const retry = note.getByRole("button", { name: "Retry" }).element();
-    expect(retry.classList.contains("tm-btn")).toBe(false);
-    expect(note.element().getBoundingClientRect().height).toBe(30);
-    await note.getByRole("button", { name: "Retry" }).click();
-    expect(retried).toEqual(["web"]);
-    // Enter on the row is the same Retry, since its button is out of the tab order.
-    await note.click();
-    expect(retried).toEqual(["web", "web"]);
-    note.element().focus();
-    await userEvent.keyboard("{Enter}");
-    expect(retried).toEqual(["web", "web", "web"]);
-  });
-
-  it("shows Scanning sessions with no button and nothing to activate", async () => {
-    const retried: (string | null)[] = [];
-    const scanning: HostNode = { ...WEB, discovery: { kind: "scanning" } };
-    await show({ hosts: [LOCAL, scanning], onRetryScan: (host) => retried.push(host.id) });
-    const note = page.getByRole("treeitem", { name: "Scanning sessions" });
-    await expect.element(note).toBeVisible();
-    await expect.element(note.getByRole("button")).not.toBeInTheDocument();
-    await note.click();
-    expect(retried).toEqual([]);
   });
 
   it("sizes hosts, projects and tabs in px, whatever the root font size", async () => {
@@ -878,7 +830,6 @@ function renderTreeWithSessionInfo(initialOpen?: string) {
           projects={PROJECTS}
           tabs={TABS}
           tree={tree}
-          sessionTabs={new Set(["t2"])}
           activeTab="t1"
           selectedProject="home"
           localOs="Linux"
@@ -1049,11 +1000,8 @@ function StatefulTree({
 }
 
 const systemInventory = (system?: string): InventoryView => {
-  const off = { enabled: false, needsUpdate: false, reason: null };
   return {
     defaultShell: null,
-    tmuxControl: off,
-    herdrBackgroundSessions: off,
     probes: system
       ? [
           {

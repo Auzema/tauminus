@@ -73,8 +73,6 @@ export function rememberPaneConversation(
   pane: PaneId,
   terminal: TerminalController,
 ): void {
-  // A failed reattachment can share its key with a replacement. Only a live
-  // attachment may supply new metadata for an existing saved runtime.
   if (terminal.getStatus().kind !== "running") return;
   const row = paneAgent(shell, pane);
   if (
@@ -84,12 +82,12 @@ export function rememberPaneConversation(
   ) {
     terminal.agentReady = true;
   }
-  if (row?.cli && row.conversation) {
-    const conversation = { cli: row.cli, id: row.conversation, hostId: row.key.hostId };
-    if (terminal.spec.kind === "runtime")
-      shell.runtimeTabs.rememberConversation(pane, row.key, conversation);
-    else terminal.rememberConversation(conversation);
-  }
+  if (row?.cli && row.conversation)
+    terminal.rememberConversation({
+      cli: row.cli,
+      id: row.conversation,
+      hostId: row.key.hostId,
+    });
 }
 
 /** Read the CLI's last diagnostic after xterm has joined split chunks and interpreted styling. */

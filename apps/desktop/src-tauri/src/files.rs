@@ -1094,7 +1094,7 @@ pub(crate) fn transfers_status(files: State<'_, Arc<Files>>) -> Vec<TransferView
         .collect()
 }
 
-// Cancellation can spawn part-file cleanup, and requeueing can start a worker.
+// Cancellation can spawn part-file cleanup, and requeuing can start a worker.
 // Dispatch those operations on the runtime even for synchronous queue APIs.
 /// Stops a transfer for good and removes its part files. False when it
 /// had ended already.

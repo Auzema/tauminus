@@ -316,7 +316,7 @@ describe("fakeProjects", () => {
     expect((await client.list())[0]?.id).toBe("home");
   });
 
-  it("checks names and keeps origin apart from anything a tab runs", async () => {
+  it("checks names and marks a project as added manually", async () => {
     const { client } = rig();
     const error = await failure(client.add({ host: "web", path: "/srv/api", name: "a\nb" }));
     expect(errorField(error)).toBe("name");
@@ -324,13 +324,9 @@ describe("fakeProjects", () => {
       host: "web",
       path: "/srv/web",
       name: "  Site ",
-      origin: "assignSession",
     });
     expect(made.added.name).toBe("Site");
-    expect(made.added.origin).toEqual({ kind: "assignSession" });
-    expect((await client.add({ host: "web", path: "/srv/api" })).added.origin).toEqual({
-      kind: "manual",
-    });
+    expect(made.added.origin).toEqual({ kind: "manual" });
   });
 
   it("stops at 512 projects on a host and 2 000 in all", async () => {

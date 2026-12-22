@@ -1,12 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Device settings for notifications from transfers, connection changes and runtime installs.
+//! Device settings for notifications from transfers and connection changes.
 use std::sync::Arc;
 use tauminus_app::Files;
 use tauminus_app::notify::TransferNotice;
+use tauminus_domain::HostId;
 use tauminus_domain::settings::Value;
-use tauminus_domain::{HostId, HostRef};
 use tauri::{AppHandle, Manager, Runtime};
 
 pub(crate) fn native<R: Runtime>(
@@ -113,7 +113,7 @@ impl Links {
             let mut previous = None;
             loop {
                 let state = match &*link.borrow_and_update() {
-                    LinkStatus::Connected(_)
+                    LinkStatus::Connected
                     | LinkStatus::Syncing
                     | LinkStatus::StateUnavailable(_) => Some(true),
                     lost if lost.is_lost() => Some(false),
@@ -140,23 +140,6 @@ impl Links {
         });
         current.insert(host.clone(), (generation, task));
     }
-}
-
-pub(crate) fn runtime<R: Runtime>(app: &AppHandle<R>, host: &HostRef, ready: bool) {
-    let host = match host {
-        HostRef::Saved(id) => Some(id),
-        HostRef::Local => None,
-    };
-    event(
-        app,
-        "notify.install",
-        host,
-        if ready {
-            "Runtime installation completed"
-        } else {
-            "Runtime installation failed"
-        },
-    );
 }
 
 #[cfg(test)]

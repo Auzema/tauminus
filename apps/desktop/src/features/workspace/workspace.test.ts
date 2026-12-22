@@ -86,9 +86,7 @@ describe("Workspace tabs", () => {
     const other = workspace.openPreview({ ...place, project: "docs" }, "docs");
     expect(workspace.openPreview(place)).toBe(first);
     expect(workspace.activeTab).toMatchObject({ id: first, previewRule: "dev" });
-    const tab = workspace.activeTab!;
     expect(workspace.split("row").ok).toBe(false);
-    expect(workspace.splitIn(tab.id, tab.focused, "column", undefined).ok).toBe(false);
     expect(workspace.openPreview(place, "api")).toBe(first);
     expect(workspace.activeTab?.previewRule).toBe("api");
     expect(tabIds(workspace)).toEqual([first, other]);

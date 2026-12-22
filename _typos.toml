@@ -15,6 +15,10 @@ extend-ignore-re = [
     'ba stion', 'Bad configuration option: compresion',
     # Truncated /effort hint in the compact agent prompt matcher.
     'effort\|\(e\(f\(fo\?\)\?\)\?\)\?…',
+    # Vietnamese interface text.
+    '"[^"\n]*[ăâđêôơưĂÂĐÊÔƠƯ\x{1EA0}-\x{1EF9}][^"\n]*"',
+    # Rows of single letters in the terminal search test.
+    'text: "(?:xx)?ba"',
     # Filename suffix typed after the terminal has echoed its prefix.
     '"ine\.md "',
     # A prefix of "effort" that an agent's footer draws as it types.
@@ -36,6 +40,7 @@ flate = "flate"
 tauminus = "tauminus"
 
 [default.extend-identifiers]
+PNGs = "PNGs"
 # Linux truncates the WebKit process name to 15 bytes in /proc/PID/stat.
 WebKitWebProces = "WebKitWebProces"
 # Device ID field returned by xcrun simctl.

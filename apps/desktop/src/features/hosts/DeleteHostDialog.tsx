@@ -27,20 +27,16 @@ function rows(impact: HostImpact): readonly { kind: string; names: readonly stri
   ].filter((row) => row.names.length > 0);
 }
 
-/** The sentences that say what each button leaves and what it ends. */
+/** The sentences that say what deleting the host ends. */
 function notes(impact: HostImpact, host: string): readonly string[] {
   const lines: string[] = [];
-  if (impact.kept.length > 0) {
-    const names = impact.kept.join(" and ");
-    lines.push(`Detach keeps the ${names} sessions running on ${host}. End stops them.`);
-  }
-  if (impact.ending > 0) {
+  if (impact.sessions.length > 0) {
     lines.push(
-      `Plain SSH sessions end when their panes close, and the remote process is unverified: Tauminus does not check what is left on ${host} afterwards.`,
+      `Its open sessions end, and the remote process is unverified: Tauminus does not check what is left on ${host} afterwards.`,
     );
   }
   if (impact.tunnels.length > 0 || impact.transfers.length > 0) {
-    lines.push("Tunnels stop and transfers are cancelled either way.");
+    lines.push("Tunnels stop and transfers are cancelled.");
   }
   if (impact.tabs.length > 0) lines.push(`The host's tabs close.`);
   return lines;
@@ -48,10 +44,9 @@ function notes(impact: HostImpact, host: string): readonly string[] {
 
 /**
  * The question before a saved host is deleted (spec 4.1-R6, 25.3). It lists
- * what is open on the host, by count and name, and asks: detach, so the
- * host's tmux and Herdr sessions keep running; end them; or cancel. Nothing
- * on the host's machine is deleted. Cancel has the focus and End them is the
- * danger button.
+ * what is open on the host, by count and name, says that it ends, and asks to
+ * delete or cancel. Nothing on the host's machine is deleted. Cancel has the
+ * focus.
  */
 function DeleteHostDialog({ shell, host }: { shell: Workbench; host: HostView }) {
   // Re-read as tabs, tunnels and transfers come and go while it is open.
@@ -64,23 +59,22 @@ function DeleteHostDialog({ shell, host }: { shell: Workbench; host: HostView })
   useEffect(() => shell.windowLifecycle.watchQuitImpact(), [shell]);
 
   const impact = shell.hostActions.hostImpact(host.id, quitTransfers);
-  const [pending, setPending] = useState<"detach" | "end">();
+  const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
   const cancel = () => {
     if (!pending) shell.hostActions.cancelDeleteHost();
   };
-  const run = async (how: "detach" | "end") => {
-    setPending(how);
+  const run = async () => {
+    setPending(true);
     setError(undefined);
     try {
-      await shell.hostActions.deleteHost(host.id, how);
+      await shell.hostActions.deleteHost(host.id);
     } catch (failure) {
       setError(messageOf(failure));
-      setPending(undefined);
+      setPending(false);
     }
   };
   const checking = impact.transfersStatus === "loading";
-  const runtime = impact.kept.length > 0;
   const lines = notes(impact, host.label);
   return (
     <Dialog
@@ -91,39 +85,12 @@ function DeleteHostDialog({ shell, host }: { shell: Workbench; host: HostView })
       onClose={cancel}
       footer={
         <>
-          <Button data-autofocus disabled={pending !== undefined} onClick={cancel}>
+          <Button data-autofocus disabled={pending} onClick={cancel}>
             Cancel
           </Button>
-          {impact.open ? (
-            <>
-              <Button
-                variant="danger"
-                disabled={pending !== undefined || checking}
-                onClick={() => void run("end")}
-              >
-                {pending === "end" ? "Ending…" : "End them"}
-              </Button>
-              <Button
-                variant="primary"
-                disabled={pending !== undefined || checking}
-                onClick={() => void run("detach")}
-              >
-                {pending === "detach"
-                  ? "Detaching…"
-                  : runtime
-                    ? "Detach and keep running"
-                    : "Detach"}
-              </Button>
-            </>
-          ) : (
-            <Button
-              variant="danger"
-              disabled={pending !== undefined || checking}
-              onClick={() => void run("detach")}
-            >
-              {pending === undefined ? "Delete host" : "Deleting…"}
-            </Button>
-          )}
+          <Button variant="danger" disabled={pending || checking} onClick={() => void run()}>
+            {pending ? "Deleting…" : "Delete host"}
+          </Button>
         </>
       }
     >

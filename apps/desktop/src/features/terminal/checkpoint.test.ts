@@ -10,7 +10,7 @@ import checkpoint from "../../../../../ci/fixtures/terminal/combining-checkpoint
 import reverseWrap from "../../../../../ci/fixtures/terminal/reverse-wrap-checkpoints.json";
 import editors from "../../../../../ci/fixtures/terminal/large-editor-checkpoints.json";
 import sparse from "../../../../../ci/fixtures/terminal/sparse-resize-checkpoint.json";
-import { sameScreen } from "./screen-compare.ts";
+import { sameScreen } from "./screen-testing.ts";
 
 function terminal(): Terminal {
   const term = new Terminal({ cols: 80, rows: 24, allowProposedApi: true });

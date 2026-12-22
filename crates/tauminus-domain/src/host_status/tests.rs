@@ -13,30 +13,12 @@ fn axes_change_independently() {
     // Connected is not live before the host's state was read.
     assert_eq!(s.freshness, Freshness::NeverRead);
     assert!(s.refreshed());
-    s.set_runtime(Runtime::Running {
-        version: Some("3.6a".into()),
-    });
-    assert_eq!(s.freshness, Freshness::Live);
-
-    // Runtime changes alone.
-    s.set_runtime(Runtime::NeedsUpdate {
-        runtime: RuntimeKind::Tmux,
-        version: Some("2.9".into()),
-    });
     assert_eq!(s.connection, Connection::Connected);
     assert_eq!(s.freshness, Freshness::Live);
 
-    // Connection changes alone: runtime keeps its last value, freshness
-    // becomes Cached at the time of the loss.
+    // Freshness becomes Cached at the time of the loss.
     let lost = Connection::failed(ErrorClass::Timeout, 1, Some(1_500), 1_000);
     s.set_connection(lost, 1_000);
-    assert_eq!(
-        s.runtime,
-        Runtime::NeedsUpdate {
-            runtime: RuntimeKind::Tmux,
-            version: Some("2.9".into())
-        }
-    );
     assert_eq!(s.freshness, Freshness::Cached { at_ms: 1_000 });
 
     // A second change while cached keeps the first time.
@@ -76,7 +58,7 @@ fn connected_does_not_read_live_until_refreshed() {
 fn each_class_has_its_own_action_and_kind() {
     let actions: HashSet<_> = ErrorClass::ALL.iter().map(|c| c.action()).collect();
     // Network and timeout share Reconnect; every other class has its own.
-    assert_eq!(actions.len(), 7);
+    assert_eq!(actions.len(), 6);
     assert_eq!(ErrorClass::HostKey.action(), FixAction::ReviewHostKey);
 
     let passing: Vec<_> = ErrorClass::ALL
@@ -117,30 +99,6 @@ fn each_class_has_its_own_action_and_kind() {
             reason: ErrorClass::Timeout
         }
     );
-    assert!(ErrorClass::RuntimeNeedsUpdate.is_runtime());
-}
-
-#[test]
-fn connected_host_with_runtime_issue_stays_connected() {
-    let mut s = HostStatus::connecting();
-    s.set_connection(Connection::Connected, 1);
-    s.set_runtime(Runtime::CheckFailed {
-        reason: "tmux: not found".into(),
-    });
-    assert_eq!(s.connection, Connection::Connected);
-    assert!(s.runtime.blocks_terminal());
-    assert!(
-        !Runtime::Running {
-            version: Some("3.6a".into())
-        }
-        .blocks_terminal()
-    );
-}
-
-#[test]
-fn a_missing_runtime_blocks_a_terminal_and_a_stopped_server_does_not() {
-    assert!(Runtime::NotInstalled.blocks_terminal());
-    assert!(!Runtime::NotRunning.blocks_terminal());
 }
 
 #[test]
@@ -195,17 +153,4 @@ fn status_bar_counts_offline_and_reconnecting() {
         },
     ];
     assert_eq!(offline_and_reconnecting(&all), (2, 2));
-}
-
-#[test]
-fn survival_is_unknown_by_default() {
-    let s = HostStatus::connecting();
-    assert_eq!(
-        s.survival,
-        Survival {
-            logout: Known::Unknown,
-            reboot: Known::Unknown
-        }
-    );
-    assert_eq!(s.runtime, Runtime::Unchecked);
 }

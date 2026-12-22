@@ -3,10 +3,8 @@
 
 //! The M7 editor and Git boundary on a saved host, using a throwaway repository on sshd.
 use super::*;
-use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::Mutex;
-use tauminus_app::ports::AgentTmux as _;
 use tauminus_app::ports::{Admission, FsError};
 use tauminus_app::project_files::contract::project_files_for_test;
 use tauminus_app::project_files::{
@@ -37,10 +35,7 @@ impl Repository {
             &[&client.scratch.path("id.pub")],
             None,
             SshdOptions {
-                extra: vec![
-                    format!("Subsystem sftp {subsystem}"),
-                    format!("SetEnv TMUX_TMPDIR={}", client.scratch.0.display()),
-                ],
+                extra: vec![format!("Subsystem sftp {subsystem}")],
                 ..SshdOptions::default()
             },
         );
@@ -361,12 +356,9 @@ impl tauminus_app::ports::AgentAdmission for Permit {
     fn admit<'a>(
         &'a self,
         _: &'a HostId,
-    ) -> BoxFuture<
-        'a,
-        Result<tauminus_app::ports::AdmissionFence, tauminus_app::ports::AgentRuntimeError>,
-    > {
+    ) -> BoxFuture<'a, Result<AdmissionFence, tauminus_app::ports::AgentRuntimeError>> {
         Box::pin(async {
-            Ok(tauminus_app::ports::AdmissionFence::new(
+            Ok(AdmissionFence::new(
                 self.0.subscribe(),
                 Arc::new(Mutex::new(())),
             ))
@@ -764,60 +756,6 @@ async fn saved_host_task_worktree_requires_the_reviewed_connection_and_repositor
     .unwrap();
     let expected = format!("{}\nrefs/heads/task/chosen\n", added.path);
     assert_eq!(std::fs::read_to_string(&marker).unwrap(), expected);
-    let tmux_start = |name: &str, byte: u8, hold: &Path| tauminus_app::ports::AgentTmuxStart {
-        name: tauminus_domain::SessionName::parse(name).unwrap(),
-        folder: Some(added.path.to_string()),
-        cli: tauminus_domain::agent_launch::AgentCli::Custom,
-        session: tauminus_domain::agent_launch::LaunchToken::from_bytes([byte; 16]),
-        agent: tauminus_domain::agent_launch::LaunchToken::from_bytes([byte + 1; 16]),
-        argv: vec![
-            "/bin/sh".into(),
-            "-c".into(),
-            r#"{ pwd -P; git symbolic-ref HEAD; } >> "$1"; while test -e "$2"; do sleep 1; done"#
-                .into(),
-            "fixture".into(),
-            marker.display().to_string(),
-            hold.display().to_string(),
-        ],
-        checked_checkout: None,
-        worker_dispatch: None,
-    };
-    let tmux_available = which("tmux").is_some();
-    let HostRef::Saved(host_id) = host else {
-        panic!("the task fixture is a saved host");
-    };
-    let login = access.login_binding(host_id).await.unwrap();
-    let binding = Some(login.as_str());
-    assert!(
-        tmux_available || std::env::var_os("CI").is_none(),
-        "CI needs tmux"
-    );
-    let gate = repo.client.scratch.path("keep-agent-alive");
-    let mut expected = expected;
-    if tmux_available {
-        std::fs::write(&gate, b"hold").unwrap();
-        let start = tmux_start("selected-agent", 7, &gate);
-        assert!(
-            new_access
-                .start(host, Some(&lease), binding, &start)
-                .await
-                .is_err()
-        );
-        let created = access
-            .start(host, Some(&lease), binding, &start)
-            .await
-            .unwrap();
-        let pane = created
-            .pane
-            .expect("successful task launch has a checked pane receipt");
-        assert_eq!(
-            access.pane_of(&created.key, &start.agent).await.unwrap(),
-            Some(pane)
-        );
-        let _ = writeln!(expected, "{}\nrefs/heads/task/chosen", added.path);
-        assert_eq!(std::fs::read_to_string(&marker).unwrap(), expected);
-        std::fs::remove_file(&gate).unwrap();
-    }
     repo.git(&[
         "-C",
         added.path.as_str(),
@@ -836,31 +774,6 @@ async fn saved_host_task_worktree_requires_the_reviewed_connection_and_repositor
     })
     .await
     .unwrap();
-    if tmux_available {
-        let start = tmux_start("wrong-branch-agent", 31, &gate);
-        let error = access
-            .start(host, Some(&lease), binding, &start)
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(error, tauminus_app::ports::AgentRuntimeError::Failed(ref reason) if reason.contains("selected task checkout changed")),
-            "{error:?}"
-        );
-        assert!(
-            access
-                .find(
-                    host,
-                    Some(&lease),
-                    binding,
-                    false,
-                    &start.session,
-                    &start.agent
-                )
-                .await
-                .unwrap()
-                .is_none()
-        );
-    }
     assert_eq!(std::fs::read_to_string(&marker).unwrap(), expected);
     assert_eq!(
         repo.git(&["-C", added.path.as_str(), "symbolic-ref", "HEAD"])
@@ -907,16 +820,6 @@ async fn saved_host_task_worktree_requires_the_reviewed_connection_and_repositor
     .await
     .unwrap();
     assert_eq!(std::fs::read_to_string(&marker).unwrap(), expected);
-    if tmux_available {
-        let start = tmux_start("replaced-agent", 11, &gate);
-        assert!(
-            access
-                .start(host, Some(&lease), binding, &start)
-                .await
-                .is_err()
-        );
-        assert_eq!(std::fs::read_to_string(&marker).unwrap(), expected);
-    }
     drop(lifetime);
 
     // Retain the original directory and expose a different committed repository at its old name.

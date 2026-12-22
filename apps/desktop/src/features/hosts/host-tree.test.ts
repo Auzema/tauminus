@@ -15,11 +15,9 @@ import {
   revealOf,
   rowHeight,
   rowOffsets,
-  sessionRowKey,
   treeRows,
   unlistedHosts,
 } from "./host-tree.ts";
-import type { HostSessions, SessionIndex, SessionRef } from "./session-rows.ts";
 import { hostKey, projectKey } from "./tree-state.ts";
 
 const LOCAL: HostNode = { id: null, label: "This computer", prod: false, saved: undefined };
@@ -95,16 +93,6 @@ describe("treeRows", () => {
     expect(rows[api]).toMatchObject({ pos: 1, size: 2, parent: 2 });
     expect(rows[api + 2]).toMatchObject({ pos: 2, size: 2, parent: api });
     expect(rows[0]).toMatchObject({ pos: 1, size: 2, parent: -1 });
-  });
-
-  it("marks a project with a tmux tab", () => {
-    const rows = treeRows([WEB], indexTree(PROJECTS, TABS), opened(), {
-      sessionTabs: new Set(["t3"]),
-    });
-    expect(rows.filter((r) => r.kind === "project").map((r) => [r.key, r.tmux])).toEqual([
-      ["p:api", true],
-      ["p:ui", false],
-    ]);
   });
 
   it("puts a tab of a saved host's project under that host only", () => {
@@ -205,50 +193,6 @@ describe("tabs outside a listed project", () => {
   });
 });
 
-describe("a host's scan note", () => {
-  const scanning: HostNode = { ...WEB, discovery: { kind: "scanning" } };
-  const failed: HostNode = {
-    ...WEB,
-    discovery: { kind: "failed", message: "The host did not answer within 15 s" },
-  };
-
-  it("is the first row under an open host, before its projects", () => {
-    const rows = treeRows([scanning], indexTree(PROJECTS, TABS), opened());
-    expect(summary(rows)).toEqual(["1:h:web", "2:d:web", "2:p:api", "2:p:ui"]);
-    const note = rows[1];
-    expect(note?.kind).toBe("note");
-    // Its place counts among the host's children: three of three.
-    expect(rows.slice(1).map((r) => [r.pos, r.size, r.parent])).toEqual([
-      [1, 3, 0],
-      [2, 3, 0],
-      [3, 3, 0],
-    ]);
-  });
-
-  it("carries a failed scan's message and is not there without a scan or under a closed host", () => {
-    const [, note] = treeRows([failed], indexTree(PROJECTS, TABS), opened());
-    expect(note?.kind === "note" && note.discovery).toEqual(failed.discovery);
-    expect(summary(treeRows([WEB], indexTree(PROJECTS, TABS), opened()))).not.toContain("2:d:web");
-    expect(summary(treeRows([failed], indexTree(PROJECTS, TABS), () => false))).toEqual([
-      "1:h:web",
-    ]);
-  });
-
-  it("sits beside Add project for a host with no project", () => {
-    const empty: HostNode = { ...DB, discovery: { kind: "scanning" } };
-    const rows = treeRows([empty], indexTree(PROJECTS, TABS), opened());
-    expect(summary(rows)).toEqual(["1:h:db", "2:d:db", "2:a:db"]);
-    expect(rows.map((r) => r.size)).toEqual([1, 2, 2]);
-  });
-
-  it("is a leaf: Left goes to the host, Right does nothing, Enter acts", () => {
-    const rows = treeRows([failed], indexTree(PROJECTS, TABS), opened());
-    expect(keyAction(rows, 1, "ArrowLeft")).toEqual({ kind: "focus", index: 0 });
-    expect(keyAction(rows, 1, "ArrowRight")).toBeUndefined();
-    expect(keyAction(rows, 1, "Enter")).toEqual({ kind: "activate", index: 1 });
-  });
-});
-
 describe("keyAction", () => {
   const rows = treeRows([LOCAL, WEB], indexTree(PROJECTS, TABS), opened("p:api"));
   const at = (key: string) => rows.findIndex((r) => r.key === key);
@@ -333,146 +277,5 @@ describe("virtual rows", () => {
       const linear = rows.findIndex((_, i) => (offsets[i + 1] ?? 0) > top);
       expect(firstVisible(offsets, top)).toBe(linear);
     }
-  });
-});
-
-function ref(id: string, name = id, reason?: string): SessionRef {
-  return {
-    key: `web\u0000tmux:1:2\u0000${id}`,
-    host: "web",
-    runtime: "tmux",
-    instance: "tmux:1:2",
-    id,
-    witness: 1,
-    name,
-    windows: 2,
-    metadataUnavailable: false,
-    ...(reason === undefined ? {} : { reason }),
-  };
-}
-
-function found(extra: Partial<HostSessions>): SessionIndex {
-  const base: HostSessions = {
-    proposed: new Map(),
-    unassigned: [],
-    moreProposed: 0,
-    moreUnassigned: 0,
-    waiting: extra.unassigned?.length ?? 0,
-  };
-  return new Map([["web", { ...base, ...extra }]]);
-}
-
-describe("sessions in the tree", () => {
-  const index = indexTree(PROJECTS, TABS);
-
-  it("shows a proposed session after the tabs of the project that takes it", () => {
-    const sessions = found({ proposed: new Map([["api", [ref("$0", "build")]]]) });
-    const rows = treeRows([WEB], index, opened("p:api"), { sessions });
-    expect(summary(rows)).toEqual([
-      "1:h:web",
-      "2:p:api",
-      "3:t:t2",
-      "3:t:t3",
-      `3:${sessionRowKey(ref("$0"))}`,
-      "2:p:ui",
-    ]);
-    const proposed = rows.find((r) => r.kind === "session");
-    expect(proposed?.parent).toBe(1);
-    // The sessions count among the project's children.
-    expect(rows.filter((r) => r.parent === 1).map((r) => [r.pos, r.size])).toEqual([
-      [1, 3],
-      [2, 3],
-      [3, 3],
-    ]);
-  });
-
-  it("shows nothing under a closed project, and a proposed session beside New terminal in an empty one", () => {
-    const sessions = found({ proposed: new Map([["ui", [ref("$1")]]]) });
-    expect(treeRows([WEB], index, opened(), { sessions }).some((r) => r.kind === "session")).toBe(
-      false,
-    );
-    const rows = treeRows([WEB], index, opened("p:ui"), { sessions });
-    expect(summary(rows).slice(-3)).toEqual(["2:p:ui", "3:n:ui", `3:${sessionRowKey(ref("$1"))}`]);
-  });
-
-  it("puts the sessions that wait in an Unassigned list under their host, with its own rows", () => {
-    const sessions = found({
-      unassigned: [ref("$2", "scratch", "Window 0 is outside every project")],
-    });
-    const rows = treeRows([WEB], index, opened(), { sessions });
-    const group = rows.find((r) => r.kind === "unassigned");
-    expect(group).toMatchObject({ level: 2, parent: 0, open: true, count: 1 });
-    expect(rows.at(-1)).toMatchObject({
-      kind: "unassignedSession",
-      level: 3,
-      parent: rows.indexOf(group!),
-    });
-    // The list is not a project: no project row has its key.
-    expect(rows.filter((r) => r.kind === "project").map((r) => r.key)).toEqual(["p:api", "p:ui"]);
-  });
-
-  it("hides the Unassigned list when nothing waits", () => {
-    for (const sessions of [
-      found({}),
-      found({ proposed: new Map([["api", [ref("$0")]]]) }),
-      undefined,
-    ]) {
-      const rows = treeRows([WEB], index, opened("p:api"), sessions ? { sessions } : {});
-      expect(rows.some((r) => r.kind === "unassigned" || r.kind === "unassignedSession")).toBe(
-        false,
-      );
-    }
-  });
-
-  it("ends a list that has more than its pages show with a Show more row of its own", () => {
-    const proposed = treeRows([WEB], index, opened(), { sessions: found({ moreProposed: 7 }) });
-    expect(proposed.at(-1)).toMatchObject({
-      kind: "moreSessions",
-      list: "proposed",
-      count: 7,
-      level: 2,
-      parent: 0,
-    });
-    const sessions = found({ unassigned: [ref("$2"), ref("$3")], moreUnassigned: 5, waiting: 7 });
-    const rows = treeRows([WEB], index, opened(), { sessions });
-    const group = rows.findIndex((r) => r.kind === "unassigned");
-    // The group's count is the true one, and the row is the last child of the group.
-    expect(rows[group]).toMatchObject({ count: 7 });
-    expect(rows.at(-1)).toMatchObject({
-      kind: "moreSessions",
-      list: "unassigned",
-      count: 5,
-      level: 3,
-      parent: group,
-      pos: 3,
-      size: 3,
-    });
-    expect(rows.filter((r) => r.parent === group).map((r) => r.size)).toEqual([3, 3, 3]);
-  });
-
-  it("is a leaf Enter and Space act on, like any other row", () => {
-    const rows = treeRows([WEB], index, opened(), { sessions: found({ moreProposed: 7 }) });
-    const at = rows.findIndex((r) => r.kind === "moreSessions");
-    expect(keyAction(rows, at, "Enter")).toEqual({ kind: "activate", index: at });
-    expect(keyAction(rows, at, " ")).toEqual({ kind: "activate", index: at });
-    expect(keyAction(rows, at, "ArrowRight")).toBeUndefined();
-  });
-
-  it("is a branch that stays open and acts as nothing: Enter and Right do not select or close it", () => {
-    const rows = treeRows([WEB], index, opened(), {
-      sessions: found({ unassigned: [ref("$2")] }),
-    });
-    const at = rows.findIndex((r) => r.kind === "unassigned");
-    // Right moves into its first session; Left goes up; it never toggles.
-    expect(keyAction(rows, at, "ArrowRight")).toEqual({ kind: "focus", index: at + 1 });
-    expect(keyAction(rows, at, "ArrowLeft")).toEqual({ kind: "focus", index: 0 });
-  });
-
-  it("keeps each host's sessions with that host", () => {
-    const rows = treeRows([WEB, DB], index, opened(), {
-      sessions: found({ unassigned: [ref("$2")] }),
-    });
-    const group = rows.filter((r) => r.kind === "unassigned");
-    expect(group.map((r) => r.host.id)).toEqual(["web"]);
   });
 });

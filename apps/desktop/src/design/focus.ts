@@ -141,7 +141,7 @@ export function focusFellBack(): boolean {
 }
 
 /** A window caption press keeps the current dialog field and its selection. */
-export function useKeepFocusOnCaptionPress(enabled = true): void {
+function useKeepFocusOnCaptionPress(enabled = true): void {
   useEffect(() => {
     if (!enabled) return undefined;
     const keepFocus = (e: MouseEvent) => {

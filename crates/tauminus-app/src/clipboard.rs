@@ -294,7 +294,6 @@ mod tests {
             }),
             transfers: false,
             agent: false,
-            tmux_client: false,
             software_flow: false,
         };
         let id = sessions.attach(

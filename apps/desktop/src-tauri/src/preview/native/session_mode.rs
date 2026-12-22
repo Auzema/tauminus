@@ -2,11 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The packaged desktop connects to a private loopback sshd. The fake CLI only
-//! records its PID and waits for input. tmux and the Linux process are real.
+//! records its PID and waits for input. The Linux process is real.
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use super::{App, Value, Wry, main_csp::wait_for_value, native_app, on_private_display};
 use serde_json::json;
@@ -53,7 +52,7 @@ while IFS= read -r line; do :; done
                 extra: vec![
                     "Subsystem sftp internal-sftp".into(),
                     format!(
-                        "SetEnv HOME={0} TMUX_TMPDIR={0} PATH={0}/bin:/usr/local/bin:/usr/bin:/bin",
+                        "SetEnv HOME={0} PATH={0}/bin:/usr/local/bin:/usr/bin:/bin",
                         path.display()
                     ),
                     "PermitRootLogin prohibit-password".into(),
@@ -92,7 +91,8 @@ while IFS= read -r line; do :; done
         });
     }
 
-    fn process(&self) -> (String, Vec<u8>, String) {
+    /// The arguments of the agent's process, and its PID with the time it started.
+    fn process(&self) -> (Vec<u8>, String) {
         let pid: u32 = fs::read_to_string(self.dir.join("agent.pid"))
             .expect("fixture agent recorded its PID")
             .trim()
@@ -104,24 +104,6 @@ while IFS= read -r line; do :; done
             !args.contains(&b"--permission-mode".as_slice()),
             "unexpected approval arguments: {args:?}"
         );
-        let tmux = Command::new("tmux")
-            .env_remove("TMUX")
-            .env("TMUX_TMPDIR", &self.dir)
-            .args([
-                "list-panes",
-                "-a",
-                "-F",
-                "#{session_id} #{pid} #{start_time} #{pane_pid}",
-            ])
-            .output()
-            .unwrap();
-        assert!(tmux.status.success(), "{tmux:?}");
-        let rows = String::from_utf8(tmux.stdout).unwrap();
-        let row = rows
-            .lines()
-            .find(|row| row.split_whitespace().last() == Some(pid.to_string().as_str()))
-            .expect("the fixture agent owns a tmux pane");
-        let fields: Vec<_> = row.split_whitespace().collect();
         let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
         let started = stat
             .rsplit_once(") ")
@@ -130,21 +112,7 @@ while IFS= read -r line; do :; done
             .split_whitespace()
             .nth(19)
             .unwrap();
-        (
-            format!("{} tmux:{}:{}", fields[0], fields[1], fields[2]),
-            argv,
-            format!("{pid}:{started}"),
-        )
-    }
-}
-
-impl Drop for Remote {
-    fn drop(&mut self) {
-        let _ = Command::new("tmux")
-            .env_remove("TMUX")
-            .env("TMUX_TMPDIR", &self.dir)
-            .arg("kill-server")
-            .output();
+        (argv, format!("{pid}:{started}"))
     }
 }
 
@@ -216,26 +184,20 @@ fn wait_for_new_tab(app: &mut App<Wry>, previous: &str) {
     let _ = wait_for_value(app, &expression);
 }
 
-fn info(app: &mut App<Wry>) -> String {
+/// Opens the Session info of the active tab and reads the agent's launch mode.
+fn launch_mode(app: &mut App<Wry>) -> String {
     let main = tauri::Manager::get_webview(app, "main").unwrap();
     main.eval("document.querySelector('[role=tab][aria-selected=true]').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true, cancelable:true,button:2}))").unwrap();
     item(app, "[role=menuitem]", "Session info");
     let value = wait_for_value(
         app,
-        r#"(() => {
-            const dialog = document.querySelector('[aria-label="Agent mode"]')?.closest('dialog,[role=dialog]');
-            if (!dialog) return null;
-            const field = name => Array.from(dialog.querySelectorAll('dt'))
-                .find(el => el.textContent === name)?.nextElementSibling?.textContent;
-            const session = field('Session ID'), instance = field('Runtime instance');
-            return session && instance ? session + ' ' + instance : null;
-        })()"#,
+        r#"document.querySelector('fieldset[aria-label="Agent mode"] span')?.textContent || null"#,
     );
     value.as_str().unwrap().into()
 }
 
 #[test]
-#[ignore = "needs packaged desktop assets, loopback OpenSSH, tmux, Xvfb and xdotool"]
+#[ignore = "needs packaged desktop assets, loopback OpenSSH, Xvfb and xdotool"]
 #[expect(
     clippy::disallowed_methods,
     reason = "the native fixture reads its own process and drives a private X11 display"
@@ -259,12 +221,6 @@ fn guarded_session_info_keeps_the_remote_process_supervised() {
             host_action(&mut app, "Connect");
             wait_for_new_tab(&mut app, &local_tab);
             let inventory = command(&mut app, "preflight_run", &json!({"hostId":id}));
-            // The default runtime is stored on the host: it changes only while connected.
-            command(
-                &mut app,
-                "settings_override",
-                &json!({"host":id,"id":"agents.defaultRuntime","value":{"text":"tmux"}}),
-            );
             let cli = inventory["probes"]
                 .as_array()
                 .and_then(|probes| probes.iter().find(|probe| probe["group"] == "claude"));
@@ -276,9 +232,8 @@ fn guarded_session_info_keeps_the_remote_process_supervised() {
             item(&mut app, "button", "New tab");
             item(&mut app, "[role=menuitem]", "Claude Code");
             wait_for_new_tab(&mut app, &ssh_tab);
-            let shown = info(&mut app);
+            assert_eq!(launch_mode(&mut app), "Normal");
             let before = remote.process();
-            assert_eq!(shown, before.0);
             item(&mut app, "dialog button,[role=dialog] button", "Close");
             host_action(&mut app, "Edit host");
             assert_eq!(
@@ -290,14 +245,7 @@ fn guarded_session_info_keeps_the_remote_process_supervised() {
             );
             item(&mut app, "dialog button,[role=dialog] button", "Save");
             item(&mut app, "dialog button,[role=dialog] button", "Close");
-            assert_eq!(info(&mut app), before.0);
-            assert_eq!(
-                wait_for_value(
-                    &mut app,
-                    r#"document.querySelector('fieldset[aria-label="Agent mode"]')?.textContent.includes('Normal') || null"#
-                ),
-                true
-            );
+            assert_eq!(launch_mode(&mut app), "Normal");
             assert_eq!(remote.process(), before);
         },
     );

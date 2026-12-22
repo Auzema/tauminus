@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Only this native path can mint a device-local grant.
-use super::{AgentConsentPrompt, AgentsState, StartRequest, found_agent};
+use super::{AgentsState, StartRequest, found_agent};
 use crate::ipc::{CommandError, ErrorCode};
 use crate::preflight::PreflightState;
 use serde::{Deserialize, Serialize};
@@ -95,9 +95,6 @@ pub(super) async fn interactive_mode(
     store: Option<&Arc<dyn StateStore>>,
     request: &StartRequest,
 ) -> AgentMode {
-    if request.orchestration.is_some() {
-        return AgentMode::Required;
-    }
     if request.host != HostRef::Local
         || request.executable.is_some()
         || request.args.iter().any(|arg| {
@@ -211,11 +208,7 @@ pub(crate) async fn agent_set_host_mode(
             if names.contains(&"Codex") {
                 message.push_str(" Codex bypasses approvals AND sandboxing. Use only inside an isolated environment.");
             }
-            if !agents
-                .consent
-                .approve(AgentConsentPrompt::Yolo(message))
-                .await
-            {
+            if !agents.consent.approve(message).await {
                 return Err(CommandError::new(
                     ErrorCode::Cancelled,
                     "YOLO was not confirmed.",

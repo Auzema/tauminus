@@ -470,7 +470,7 @@ async fn forward_input(
             TerminalInput::Pending(..) => unreachable!("delivery split above"),
             TerminalInput::Text(text) => lock(&telnet).send(&codec.encode(&text)),
             // The first copy is wiped; what the link sends is its own.
-            TerminalInput::Secret(secret) | TerminalInput::ControlLine(secret) => {
+            TerminalInput::Secret(secret) => {
                 lock(&telnet).send(&zeroize::Zeroizing::new(codec.encode(&secret)))
             }
             TerminalInput::Data(bytes) => lock(&telnet).send(&bytes),
@@ -626,12 +626,11 @@ mod tests {
     /// delivery reported and what the socket received.
     async fn write_one(
         socket: Socket,
-        nonblocking: bool,
         allow: impl Fn() -> bool + Send + 'static,
     ) -> (Option<TestOutcome>, Vec<u8>) {
         let written = Arc::new(Mutex::new(Vec::new()));
         let (wire, rx) = Wire::new();
-        let (delivery, outcome) = InputDelivery::for_test(nonblocking, allow);
+        let (delivery, outcome) = InputDelivery::for_test(allow);
         let writing = tokio::spawn(write_wire(
             FakeSocket(socket, Arc::clone(&written)),
             rx,
@@ -650,39 +649,37 @@ mod tests {
 
     #[tokio::test]
     async fn a_socket_error_before_the_first_byte_reports_the_target_failed() {
-        let (outcome, written) = write_one(Socket::Broken, false, || true).await;
+        let (outcome, written) = write_one(Socket::Broken, || true).await;
         assert_eq!(outcome, Some(TestOutcome::Failed));
         assert_eq!(written, b"");
     }
 
     #[tokio::test]
     async fn a_zero_byte_first_write_reports_the_target_failed() {
-        let (outcome, written) = write_one(Socket::Zero, false, || true).await;
+        let (outcome, written) = write_one(Socket::Zero, || true).await;
         assert_eq!(outcome, Some(TestOutcome::Failed));
         assert_eq!(written, b"");
     }
 
     #[tokio::test]
     async fn an_accepted_first_write_reports_sent() {
-        let (outcome, written) = write_one(Socket::Open, false, || true).await;
+        let (outcome, written) = write_one(Socket::Open, || true).await;
         assert_eq!(outcome, Some(TestOutcome::Sent));
         assert_eq!(written, b"ls\r");
     }
 
     #[tokio::test]
     async fn a_changed_prompt_refuses_before_any_byte() {
-        let (outcome, written) = write_one(Socket::Open, false, || false).await;
+        let (outcome, written) = write_one(Socket::Open, || false).await;
         assert_eq!(outcome, Some(TestOutcome::Refused));
         assert_eq!(written, b"");
     }
 
     #[tokio::test]
-    async fn a_write_or_an_interrupt_on_a_full_socket_is_busy_at_once() {
-        for nonblocking in [false, true] {
-            let (outcome, written) = write_one(Socket::Full, nonblocking, || true).await;
-            assert_eq!(outcome, Some(TestOutcome::Busy));
-            assert_eq!(written, b"");
-        }
+    async fn a_write_on_a_full_socket_is_busy_at_once() {
+        let (outcome, written) = write_one(Socket::Full, || true).await;
+        assert_eq!(outcome, Some(TestOutcome::Busy));
+        assert_eq!(written, b"");
     }
 
     #[tokio::test]
@@ -691,7 +688,7 @@ mod tests {
         wire.send((WireData::Bytes(b"reply".to_vec()), None))
             .await
             .unwrap();
-        let (delivery, outcome) = InputDelivery::for_test(false, || true);
+        let (delivery, outcome) = InputDelivery::for_test(|| true);
         wire.send_alone((WireData::Bytes(b"ls\r".to_vec()), Some(delivery)))
             .unwrap();
         assert_eq!(outcome.try_recv(), Ok(TestOutcome::Busy));
@@ -711,7 +708,7 @@ mod tests {
     #[tokio::test]
     async fn an_interrupt_on_an_idle_wire_is_queued() {
         let (wire, mut rx) = Wire::new();
-        let (delivery, _outcome) = InputDelivery::for_test(true, || true);
+        let (delivery, _outcome) = InputDelivery::for_test(|| true);
         wire.send_alone((WireData::Bytes(b"\x03".to_vec()), Some(delivery)))
             .unwrap();
         assert_eq!(

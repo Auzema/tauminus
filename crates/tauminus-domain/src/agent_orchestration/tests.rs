@@ -8,7 +8,7 @@ use crate::runtime::{RuntimeId, RuntimeInstance};
 fn session_on(host: HostRef, id: &str) -> SessionKey {
     SessionKey::new(
         host,
-        RuntimeInstance::tmux(100, 1_700_000_000),
+        RuntimeInstance::parse("tmux:100:1700000000").unwrap(),
         RuntimeId::parse(id).unwrap(),
     )
 }

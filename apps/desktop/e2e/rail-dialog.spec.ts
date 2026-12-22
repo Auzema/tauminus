@@ -104,7 +104,6 @@ for (const theme of ["light", "dark"] as const) {
         .getByLabel("Password", { exact: true });
       await password.fill("secret");
       await password.press("Enter");
-      await dialog.getByRole("radio", { name: /Continue without persistence/u }).click();
       await dialog.getByRole("button", { name: "Review", exact: true }).click();
       await dialog.getByRole("button", { name: "Open prompt" }).click();
       await expect(dialog).toHaveCount(0);

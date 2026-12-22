@@ -48,6 +48,11 @@ export class SettingsPage {
       .click();
   }
 
+  /** Opens a folded part of the group on screen. */
+  async unfold(name: string): Promise<void> {
+    await this.dialog.locator("summary").getByText(name, { exact: true }).click();
+  }
+
   /** The key button of an action in the Keyboard shortcuts group. */
   shortcutKey(action: string): Locator {
     return this.dialog.getByRole("button", {

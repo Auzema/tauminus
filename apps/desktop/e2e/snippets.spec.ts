@@ -100,7 +100,7 @@ test("a production snippet runs without a typed host name", async ({ page }) => 
   const app = frame(page);
   await app.addHost({ name: "prod-web", address: "prompt.test", user: "ops" });
   const edit = await app.editHost("prod-web");
-  await edit.getByLabel(/^Tags/u).fill("prod");
+  await edit.getByLabel("Host tags").fill("prod");
   await edit.getByRole("button", { name: "Save" }).click();
   await app.closeHostTools();
   await app.connectHost("prod-web");

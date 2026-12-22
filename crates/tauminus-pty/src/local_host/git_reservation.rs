@@ -126,7 +126,7 @@ impl Reservation {
         gone: tokio::sync::watch::Receiver<bool>,
     ) -> Result<(GitLocks, Result<ExecOutput, ExecError>), ExecError> {
         let guard = self.lock()?;
-        let result = local_run(slots, request, Some(gone), None, None).await;
+        let result = local_run(slots, request, Some(gone), None).await;
         Ok((guard, result))
     }
 
@@ -172,7 +172,7 @@ async fn symbolic_head(
     command.stdin = None;
     command.atomic_stdin = false;
     command.max_output = 4096;
-    local_run(slots, command, None, None, None)
+    local_run(slots, command, None, None)
         .await
         .is_ok_and(|out| {
             out.code == Some(0)
@@ -201,7 +201,7 @@ async fn worktree(
     command.argv.extend(args);
     command.stdin = None;
     command.atomic_stdin = false;
-    local_run(slots, command, None, None, None).await
+    local_run(slots, command, None, None).await
 }
 
 /// Register a branch with Git, pin the two-way registration, then hold the

@@ -160,8 +160,8 @@ fn dotted(text: &str) -> Option<&str> {
     ((2..=4).contains(&parts)).then(|| &text[end..])
 }
 
-/// A version in the form tools print: a dotted number, an optional lowercase letter (tmux
-/// `3.3a`) and up to three short build parts (`4.0.2-1-g1a2b3c`). A token that merely starts
+/// A version in the form tools print: a dotted number, an optional lowercase letter
+/// (`3.3a`) and up to three short build parts (`4.0.2-1-g1a2b3c`). A token that merely starts
 /// with a digit is not one.
 fn strict_version(token: &str) -> bool {
     if token.len() > 64 {
@@ -356,8 +356,7 @@ fn match_banner<'a>(pattern: &str, line: &'a str) -> Option<&'a str> {
 /// | cmd | `Microsoft Windows [Version {v}]` | `Microsoft Windows [Version 10.0.19045.4651]` |
 /// | claude | `{v} (Claude Code)` | `1.0.30 (Claude Code)` |
 /// | codex | `codex-cli {v}` | `codex-cli 0.20.0` |
-/// | tmux | `tmux {v}` | `tmux 3.4` |
-/// | gemini, herdr-core | `gemini {v}`, `herdr-core {v}`, or `{v}` alone on a one-line output | `gemini 0.1.5` |
+/// | gemini | `gemini {v}`, or `{v}` alone on a one-line output | `gemini 0.1.5` |
 /// | opencode | `opencode v{v}`, `opencode {v}`, or `{v}` alone on a one-line output | `opencode v2.4.1`, `0.15.3` |
 /// | nu, elvish, powershell | `{v}` alone on a one-line output | `0.99.1` |
 fn banner_patterns(tool: &str) -> &'static [&'static str] {
@@ -380,8 +379,6 @@ fn banner_patterns(tool: &str) -> &'static [&'static str] {
         "cmd" => &["Microsoft Windows [Version {v}]"],
         "claude" => &["{v} (Claude Code)"],
         "codex" => &["codex-cli {v}"],
-        "tmux" => &["tmux {v}"],
-        "herdr-core" => &["herdr-core {v}"],
         "gemini" => &["gemini {v}"],
         "opencode" => &["opencode {v}", "opencode v{v}"],
         _ => &[],
@@ -399,7 +396,7 @@ const MKSH: [&str; 2] = ["@(#)MIRBSD KSH {rv} {date}", "@(#)LEGACY KSH {rv} {dat
 fn prints_bare_version(tool: &str) -> bool {
     matches!(
         tool.strip_suffix(".exe").unwrap_or(tool),
-        "nu" | "elvish" | "powershell" | "opencode" | "gemini" | "herdr-core"
+        "nu" | "elvish" | "powershell" | "opencode" | "gemini"
     )
 }
 

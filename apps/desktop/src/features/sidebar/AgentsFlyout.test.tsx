@@ -5,9 +5,8 @@
 // badge counts Needs input, the button opens a flyout of the same groups and
 // rows as the sidebar, a row opens once and closes the flyout on success, a
 // row's menu does not close it, Pin opens the tree with the region expanded,
-// and the host and Agents flyouts are never open together. The shell, tree,
-// runtime tabs and inventory are the real ones; the host, its sessions, the
-// scans and the agent list are fakes.
+// and the host and Agents flyouts are never open together. The shell and the
+// tree are the real ones; the host and the agents are fakes.
 
 import "@/app/styles.css";
 
@@ -17,27 +16,23 @@ import { render } from "vitest-browser-react";
 
 import { Workbench } from "@/app/workbench.ts";
 import { Root } from "@/app/Root.tsx";
-import { FakeAgents } from "@/ipc/fake-agents.ts";
+import { fakeAgents } from "@/ipc/fake-agents.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeProjects } from "@/ipc/fake-projects.ts";
-import { fakeRuntimeClient, fakeRuntimeControls } from "@/ipc/fake-runtime.ts";
 import { fakeSettings } from "@/ipc/fake-settings.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
 import { fakeWorkspace } from "@/ipc/fake-workspace.ts";
-import { FakeSessionInventory } from "@/ipc/fake-inventory.ts";
-import type { SessionInventoryClient } from "@/ipc/inventory.ts";
 import { connectedLink } from "@/features/hosts/test-support.ts";
 import type { HostLinkClient, LinkView } from "@/ipc/host-links.ts";
-import { type PaneId, paneIds } from "@/features/workspace/layout.ts";
 import { HOME_TERMINAL } from "@/features/workspace/workspace.ts";
 
 import { Rail } from "./Rail.tsx";
 
 const shells: Workbench[] = [];
-beforeEach(() => fakeRuntimeControls.reset());
+beforeEach(() => fakeAgents.reset());
 afterEach(async () => {
-  // An attach the fake host is still answering would log into the next test.
+  // An open the fake host is still answering would log into the next test.
   await new Promise((resolve) => setTimeout(resolve, 60));
   for (const made of shells.splice(0)) made.dispose();
 });
@@ -68,8 +63,6 @@ class DrivenLinks implements HostLinkClient {
 
 interface SetupOptions {
   readonly links?: HostLinkClient;
-  readonly agents?: FakeAgents;
-  readonly inventory?: SessionInventoryClient;
   /** Give the saved host a project, so it has a rail button (default true). */
   readonly hostProject?: boolean;
 }
@@ -84,15 +77,12 @@ async function setup(options: SetupOptions = {}) {
   if (withProject) folders.push({ host: saved.id, path: "/srv/api" });
   const projects = fakeProjects({ home: "/home/me", folders, hosts: () => [saved.id] });
   if (withProject) await projects.add({ host: saved.id, path: "/srv/api", name: "api" });
-  const agents = options.agents ?? new FakeAgents();
-  const inventory = options.inventory ?? new FakeSessionInventory();
+  const agents = fakeAgents;
   const app = new Workbench({
     sessions: fakeSessions,
-    runtime: fakeRuntimeClient,
     projects,
     hosts,
     agentSessions: agents,
-    inventory,
     vault: fakeVault(),
     userAgent: "test",
     storage: localStorage,
@@ -106,7 +96,7 @@ async function setup(options: SetupOptions = {}) {
   await Promise.all([app.projects.load(), app.tree.load()]);
   const host = app.hosts.getSnapshot().view.hosts[0];
   if (!host) throw new Error("the fake saved a host");
-  return { app, agents, inventory, host };
+  return { app, agents, host };
 }
 
 async function show(app: Workbench) {
@@ -146,52 +136,40 @@ const startRequest = {
   executable: null,
 };
 
-/** A connected saved host with one listed session the row names "work". */
+/** The agent "work" running in a tab on a connected saved host, with the sidebar as the rail. */
 async function hostRow() {
   const links = new DrivenLinks();
   const { app, agents, host } = await setup({ links, hostProject: false });
   links.emit(connectedLink());
-  const key = await agents.start({ ...startRequest, hostId: host.id });
-  const id = key.runtimeId;
-  const instance = fakeRuntimeControls.instance(host.id);
-  fakeRuntimeControls.setSessions(host.id, [
-    { id, name: "work", witness: 1_700_000_800, windows: [{ index: 0, name: "shell", panes: 1 }] },
-  ]);
-  return { links, app, agents, host, key, id, instance };
-}
-
-/** A session inventory whose scans wait on a promise the test releases. */
-function deferredInventory() {
-  const inner = new FakeSessionInventory();
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const client: SessionInventoryClient = {
-    get: (hostId) => inner.get(hostId),
-    scan: async (hostId) => {
-      await gate;
-      return inner.scan(hostId);
-    },
-    setMapping: (hostId, key, projectId) => inner.setMapping(hostId, key, projectId),
-  };
-  return { client, scans: inner.scans, release };
+  expect(app.tabs.openPlainAgent({ ...startRequest, hostId: host.id }, "work", "dev").ok).toBe(
+    true,
+  );
+  app.windowLayout.setSidebar({ form: "rail", width: 256 });
+  await render(
+    <div style={{ width: 1200, height: 700 }}>
+      <Root shell={app} />
+    </div>,
+  );
+  await waitFor(() => expect(app.activeController()?.getStatus().kind).toBe("running"));
+  const { spec } = app.activeController()!;
+  if (spec.kind !== "plain-agent" || !spec.key) throw new Error("missing plain agent key");
+  const { id: tabId, focused: pane } = app.workspace.activeTab!;
+  return { app, agents, key: spec.key, tabId, pane };
 }
 
 describe("Rail Agents button and badge", () => {
   it("badges the Needs input count as events arrive and hides it at 0", async () => {
     const { app, agents } = await setup({ hostProject: false });
-    agents.trackHooks(null);
     await show(app);
     expect(badge()).toBeNull();
     expect(agentsButton().element().getAttribute("aria-label")).toBe("Agents");
 
-    const a = await agents.start(startRequest);
+    const a = agents.openPlain(startRequest);
     agents.report(a, { activity: "needsInput", inputKind: "permission" });
     await waitFor(() => expect(badge()?.textContent).toBe("1"));
     expect(agentsButton().element().getAttribute("aria-label")).toBe("Agents, 1 needs input");
 
-    const b = await agents.start(startRequest);
+    const b = agents.openPlain(startRequest);
     agents.report(b, { activity: "needsInput", inputKind: "question" });
     await waitFor(() => expect(badge()?.textContent).toBe("2"));
     expect(agentsButton().element().getAttribute("aria-label")).toBe("Agents, 2 need input");
@@ -204,8 +182,7 @@ describe("Rail Agents button and badge", () => {
 
   it("opens the flyout with the same groups and rows, and Escape gives the button focus back", async () => {
     const { app, agents } = await setup({ hostProject: false });
-    agents.trackHooks(null);
-    const a = await agents.start(startRequest);
+    const a = agents.openPlain(startRequest);
     agents.report(a, { activity: "working" });
     await show(app);
     const button = agentsButton();
@@ -229,8 +206,7 @@ describe("Rail Agents button and badge", () => {
 
   it("never shows the host flyout and the Agents flyout together", async () => {
     const { app, agents } = await setup();
-    agents.trackHooks(null);
-    await agents.start(startRequest);
+    agents.openPlain(startRequest);
     await show(app);
     const dev = hostButton("dev");
     await userEvent.click(dev);
@@ -248,10 +224,9 @@ describe("Rail Agents button and badge", () => {
 
 describe("opening a row from the Agents flyout", () => {
   it("keeps a session accessible when Settings turns off pinning to the sidebar", async () => {
-    const { app, agents, key } = await hostRow();
+    const { app, agents, key, tabId } = await hostRow();
     agents.report(key, { activity: "working" });
-    await show(app);
-    const attach = vi.spyOn(app.tabs, "attachRuntimeSession");
+    app.workspace.newTab(HOME_TERMINAL);
     await userEvent.click(agentsButton().element());
     const fly = flyout();
     await expect.element(fly).toBeVisible();
@@ -264,146 +239,45 @@ describe("opening a row from the Agents flyout", () => {
     await userEvent.keyboard("{Home}");
     await expect.element(fly.getByRole("button", { name: /^work/ })).toHaveFocus();
     await userEvent.keyboard("{Enter}");
-    await waitFor(() => expect(attach).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(app.workspace.activeTab?.id).toBe(tabId));
     await vi.waitFor(() => expect(flyoutEl()).toBeNull());
   });
 
   it("focuses the agent's own pane in its open tab, not the sibling that had the focus", async () => {
-    const links = new DrivenLinks();
-    const { app, agents, host } = await setup({ links, hostProject: false });
-    links.emit(connectedLink());
-    const key = {
-      hostId: host.id,
-      instance: fakeRuntimeControls.instance(host.id),
-      runtimeId: "$5",
-    };
-    // The agent runs in window 1; window 0 is a shell the person added.
-    fakeRuntimeControls.setSessions(host.id, [
-      {
-        id: "$5",
-        name: "work",
-        witness: 1_700_000_900,
-        windows: [
-          { index: 0, name: "shell", panes: 1 },
-          { index: 1, name: "claude", panes: 1, pane: 70 },
-        ],
-      },
-    ]);
-    agents.restore(key, "claude-code", 70);
-    agents.report(key, { activity: "working" });
-    // The whole window with the sidebar as a rail: the panes draw, so the
-    // session attaches and shows both windows.
-    app.windowLayout.setSidebar({ form: "rail", width: 256 });
-    await render(
-      <div style={{ width: 1200, height: 700 }}>
-        <Root shell={app} />
-      </div>,
-    );
-    await app.inventory?.scan(host.id);
-    app.tabs.attachRuntimeSession(host.id, key, 1_700_000_900);
-    const panes = () => {
-      const tab = app.workspace.activeTab;
-      return tab ? paneIds(tab.root) : [];
-    };
-    await waitFor(() =>
-      expect(panes().map((p) => app.workspace.terminal(p)?.getStatus().kind)).toEqual([
-        "running",
-        "running",
-      ]),
-    );
-    const windowOf = (pane: PaneId) => {
-      const spec = app.workspace.terminal(pane)?.spec;
-      return spec?.kind === "runtime" ? spec.window : undefined;
-    };
-    const agentPane = panes().find((p) => windowOf(p) === 1)!;
-    const shellPane = panes().find((p) => p !== agentPane)!;
-    const sessionTab = app.workspace.activeTab!.id;
-    app.workspace.focusPane(shellPane);
+    const { app, key, tabId, pane } = await hostRow();
+    fakeAgents.report(key, { activity: "working" });
+    expect(app.workspace.split("row", { kind: "local", project: "home" }).ok).toBe(true);
+    expect(app.workspace.activeTab?.focused).not.toBe(pane);
     app.workspace.newTab(HOME_TERMINAL);
     await settle();
     await userEvent.click(agentsButton().element());
     const fly = flyout();
     await expect.element(fly).toBeVisible();
     await fly.getByRole("button", { name: /^work/ }).click();
-    await waitFor(() => expect(app.workspace.activeTab?.focused).toBe(agentPane));
-    expect(app.workspace.activeTab?.id).toBe(sessionTab);
+    await waitFor(() => expect(app.workspace.activeTab?.focused).toBe(pane));
+    expect(app.workspace.activeTab?.id).toBe(tabId);
     await vi.waitFor(() => expect(flyoutEl()).toBeNull());
   });
 
-  it("keeps the flyout open and explains why on a host that is not connected", async () => {
-    const links = new DrivenLinks();
-    const { app, agents, host } = await setup({ links, hostProject: false });
-    const key = await agents.start({ ...startRequest, hostId: host.id });
-    const id = key.runtimeId;
-    fakeRuntimeControls.setSessions(host.id, [
-      {
-        id,
-        name: "work",
-        witness: 1_700_000_500,
-        windows: [{ index: 0, name: "shell", panes: 1 }],
-      },
-    ]);
-    await app.inventory?.scan(host.id);
-    agents.attach(key);
-    agents.loseLink(host.id);
+  it("keeps the flyout open and says so when the agent's terminal is closed", async () => {
+    const { app, agents, host } = await setup({ hostProject: false });
+    agents.openPlain({ ...startRequest, hostId: host.id });
     await show(app);
     await userEvent.click(agentsButton().element());
     const fly = flyout();
     await expect.element(fly).toBeVisible();
     const toasts: string[] = [];
     const off = app.onToast((m) => toasts.push(m));
-    await fly.getByRole("button", { name: /^work/ }).click();
+    await fly.getByRole("button", { name: /^pty/ }).click();
     await settle();
     off();
-    expect(toasts.some((t) => t.includes("is not connected"))).toBe(true);
+    expect(toasts).toEqual(["This agent's terminal is closed."]);
     await expect.element(flyout()).toBeVisible();
-  });
-
-  it("still attaches once when the flyout closes while the scan is held", async () => {
-    const links = new DrivenLinks();
-    const held = deferredInventory();
-    const { app, agents, host } = await setup({
-      links,
-      inventory: held.client,
-      hostProject: false,
-    });
-    links.emit(connectedLink());
-    const key = await agents.start({ ...startRequest, hostId: host.id });
-    const id = key.runtimeId;
-    const instance = fakeRuntimeControls.instance(host.id);
-    fakeRuntimeControls.setSessions(host.id, [
-      {
-        id,
-        name: "work",
-        witness: 1_700_000_500,
-        windows: [{ index: 0, name: "shell", panes: 1 }],
-      },
-    ]);
-    agents.report(
-      { hostId: host.id, instance, runtimeId: id },
-      { activity: "working", stale: false },
-    );
-    await show(app);
-    const attach = vi.spyOn(app.tabs, "attachRuntimeSession");
-    await userEvent.click(agentsButton().element());
-    const fly = flyout();
-    await expect.element(fly).toBeVisible();
-    // The inventory has not been scanned yet, so the row is named by its key.
-    await fly.getByRole("button", { name: /^\$1/ }).click();
-    await settle();
-    expect(attach).not.toHaveBeenCalled();
-    // Close the flyout while the scan is still held.
-    document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
-    await vi.waitFor(() => expect(flyoutEl()).toBeNull());
-    held.release();
-    await waitFor(() => expect(attach).toHaveBeenCalledTimes(1));
-    expect(held.scans).toHaveLength(1);
   });
 
   it("shows a row's menu button on hover or focus, as the reference does", async () => {
     const { app, agents } = await setup({ hostProject: false });
-    agents.trackHooks(null);
-    const key = await agents.start(startRequest);
+    const key = agents.openPlain(startRequest);
     agents.report(key, { activity: "working" });
     await show(app);
     await userEvent.click(agentsButton().element());
@@ -426,8 +300,7 @@ describe("opening a row from the Agents flyout", () => {
 
   it("runs a row's menu without closing the flyout", async () => {
     const { app, agents } = await setup({ hostProject: false });
-    agents.trackHooks(null);
-    const key = await agents.start(startRequest);
+    const key = agents.openPlain(startRequest);
     agents.report(key, { activity: "idle", result: "completed", unseen: false });
     await show(app);
     await userEvent.click(agentsButton().element());
@@ -444,8 +317,7 @@ describe("opening a row from the Agents flyout", () => {
 
   it("pins the tree open with the Agents region expanded", async () => {
     const { app, agents } = await setup({ hostProject: false });
-    agents.trackHooks(null);
-    await agents.start(startRequest);
+    agents.openPlain(startRequest);
     app.agentSessions!.setCollapsed(true);
     await show(app);
     await userEvent.click(agentsButton().element());

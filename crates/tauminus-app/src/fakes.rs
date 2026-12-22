@@ -1266,13 +1266,6 @@ impl SshConnection for FakeConnection {
         })
     }
 
-    fn open_control<'a>(
-        &'a self,
-        _command: &'a str,
-    ) -> BoxFuture<'a, Result<TerminalStream, ConnectError>> {
-        Box::pin(async { Err(ConnectError::Cancelled) })
-    }
-
     fn open_sftp(&self) -> BoxFuture<'_, Result<Arc<dyn crate::ports::SftpPort>, ConnectError>> {
         self.sftp_opens.fetch_add(1, Ordering::SeqCst);
         let sftp = Arc::clone(&self.sftp) as Arc<dyn crate::ports::SftpPort>;

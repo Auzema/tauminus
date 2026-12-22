@@ -3,41 +3,12 @@
 
 import { useEffect, useMemo, useState } from "react";
 
-import { installedNow, readPreflight } from "@/features/hosts/add-host-environment.ts";
 import type { InventoryView, PreflightClient } from "@/ipc/index.ts";
 
-export function tmuxUnavailable(inventory: InventoryView | undefined): string | undefined {
-  if (!inventory) return "Check this host in Host tools to see whether tmux is available.";
-  const facts = readPreflight(inventory);
-  if (facts.os && /windows/iu.test(facts.os))
-    return "tmux agent sessions require a POSIX SSH host.";
-  const failed = inventory.probes.find(
-    (probe) => probe.group === "runtimes" && probe.status === "failed",
-  );
-  if (failed) return failed.reason || "The host runtime check failed.";
-  const tmux = installedNow(facts, "tmux");
-  if (tmux) {
-    if (
-      !tmux.version?.trim() ||
-      inventory.tmuxControl.reason === "tmux version check is unavailable"
-    ) {
-      return "Check the tmux version in Host tools.";
-    }
-    return undefined;
-  }
-  return (
-    facts.tmuxUpdateReason ??
-    facts.tmuxCheckReason ??
-    (facts.runtimesUnchecked
-      ? "Check this host in Host tools to see whether tmux is available."
-      : "The host check found no tmux installation.")
-  );
-}
-
-/** All three Settings pages can rescan a host. A runtime write waits for its
- * latest scan, then reads the inventory the native service actually stored. */
+/** All three Settings pages can rescan a host. A read waits for its latest
+ * scan, then takes the inventory the native service actually stored. */
 function settingsPreflight(client: PreflightClient): PreflightClient & {
-  readRuntimeInventory: (host: string | null) => Promise<InventoryView>;
+  readInventory: (host: string | null) => Promise<InventoryView>;
 } {
   const rescans = new Map<string | null, Promise<InventoryView>>();
   return {
@@ -48,17 +19,17 @@ function settingsPreflight(client: PreflightClient): PreflightClient & {
       rescans.set(host, result);
       return result;
     },
-    async readRuntimeInventory(host) {
+    async readInventory(host) {
       const scan = rescans.get(host);
       await scan;
       const stored = await client.get(host);
-      if (rescans.get(host) !== scan) throw new Error("The host check changed. Apply again.");
+      if (rescans.get(host) !== scan) throw new Error("The host check changed. Rescan.");
       return stored;
     },
   };
 }
 
-/** The inventory panel and runtime picker share the selected host's latest completed check. */
+/** The agent CLIs the selected host's latest completed check found. */
 export function useAgentInventory(
   client: PreflightClient | undefined,
   host: string | null,
@@ -83,7 +54,7 @@ export function useAgentInventory(
     let active = true;
     const response =
       request === source
-        ? source.client.readRuntimeInventory(source.host)
+        ? source.client.readInventory(source.host)
         : source.client.run(source.host);
     void response.then(
       (inventory) => {

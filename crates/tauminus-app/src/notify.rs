@@ -62,7 +62,6 @@ mod tests {
             "notify.os",
             "notify.connection",
             "notify.transfer",
-            "notify.install",
             "notify.input",
             "notify.interrupted",
             "notify.failed",
@@ -87,7 +86,6 @@ mod tests {
             "notify.interrupted",
             "notify.transfer",
             "notify.connection",
-            "notify.install",
         ] {
             assert!(!permitted(&book, setting, Some(&muted)));
             assert!(permitted(&book, setting, Some(&other)));
@@ -112,6 +110,6 @@ mod tests {
         book.write(&Scope::App, "notify.os", Value::Bool(false))
             .await
             .unwrap();
-        assert!(!permitted(&book, "notify.install", Some(&other)));
+        assert!(!permitted(&book, "notify.connection", Some(&other)));
     }
 }

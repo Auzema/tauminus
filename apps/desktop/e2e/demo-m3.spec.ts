@@ -14,11 +14,7 @@ test("M3 demo adds a host and keeps its selected terminal through a 30-second ou
     (fixture) => {
       window.tauminusLink = fixture;
     },
-    {
-      retryAfterMs: 30_000,
-      runtime: { kind: "running", version: "3.4" },
-      runtimes: ["tmux"],
-    },
+    { retryAfterMs: 30_000 },
   );
   await page.clock.install();
   await page.goto("/");
@@ -50,19 +46,19 @@ test("M3 demo adds a host and keeps its selected terminal through a 30-second ou
   await expect(step).toHaveText("3Preflight");
   const facts = wizard.getByRole("list", { name: "Preflight results" });
   await expect(facts).toContainText("Shells: bash, zsh (login: bash)");
-  await expect(facts).toContainText("tmux 3.4");
+  await expect(facts).not.toContainText(/tmux|herdr/iu);
   await wizard.getByRole("button", { name: "Continue" }).click();
   await expect(step).toHaveText("4Choose environment");
   await wizard.getByRole("button", { name: "Default shell" }).click();
   await page.getByRole("option", { name: /zsh.*\/usr\/bin\/zsh/u }).click();
-  await expect(wizard.getByRole("radio", { name: /Reuse installed/u })).toBeChecked();
+  await expect(wizard.getByRole("radio")).toHaveCount(0);
   await wizard.getByRole("button", { name: "Save and review" }).click();
   await expect(step).toHaveText("5Ready");
   await expect(wizard.getByText("/usr/bin/zsh", { exact: true })).toBeVisible();
   await wizard.getByRole("button", { name: "Open dev-box" }).click();
   await expect(wizard).toHaveCount(0);
   await expect(ui.project("Home on dev-box")).toBeVisible();
-  await expect(ui.focusedScreen).toContainText("window 0:");
+  await expect(ui.focusedScreen).toContainText("$");
   await ui.terminalInput.focus();
   await ui.run("echo before-cut");
   await expect(ui.focusedScreen).toContainText("before-cut$");
@@ -78,13 +74,9 @@ test("M3 demo adds a host and keeps its selected terminal through a 30-second ou
 
   // Stop the browser clock at the cut so the displayed times can be checked exactly.
   await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 1000));
-  const cutMs = await page.evaluate((hostId) => {
-    const runtime = window.tauminusFakeRuntime;
-    if (!runtime) throw new Error("The fake runtime is unavailable");
-    runtime.holdMarks();
-    runtime.loseLink(hostId, "\r\noutput produced offline\r\n");
-    return Date.now();
-  }, hostKey.slice(2));
+  await page.keyboard.type("drop");
+  await page.keyboard.press("Enter");
+  const cutMs = await page.evaluate(() => Date.now());
   const times = {
     cut: observedAt(cutMs, cutMs),
     retry: observedAt(cutMs + 30_000, cutMs),
@@ -113,7 +105,6 @@ test("M3 demo adds a host and keeps its selected terminal through a 30-second ou
   const value = (label: string) => status.getByText(label, { exact: true }).locator("+ dd");
   await openStatus();
   await expect(value("Status")).toContainText("Reconnecting, attempt 1, next try");
-  await expect(value("Runtime")).toHaveText("Unverifiable, last seen running tmux");
   // Host tools includes the date when the last observation was on the previous day.
   await expect(value("Freshness")).toHaveText(/^Cached at (?:\d{4}-\d{2}-\d{2} )?\d{2}:\d{2}$/u);
   await page.keyboard.press("Escape");
@@ -124,31 +115,32 @@ test("M3 demo adds a host and keeps its selected terminal through a 30-second ou
   await page.clock.fastForward(29_999);
   await expect(rowStatus).toBeVisible();
   await expect(ui.focusedScreen).not.toContainText("during-outage");
-  await expect(ui.focusedScreen).not.toContainText("output produced offline");
 
   await page.clock.runFor(100);
   await expect(host.locator("[data-status=connected]")).toBeVisible();
   await expect(cached).toBeVisible();
   await ui.terminalInput.focus();
-  await page.keyboard.type("echo before-redraw");
+  await page.keyboard.type("echo after-return");
   await page.keyboard.press("Enter");
   await page.clock.runFor(100);
-  await expect(ui.focusedScreen).not.toContainText("before-redraw");
-  await page.evaluate(() => window.tauminusFakeRuntime?.releaseMarks());
-  await page.clock.resume();
-  await expect(cached).toHaveCount(0);
+  // The session ended with its connection: the pane stays selected and locked.
+  await expect(ui.focusedScreen).not.toContainText("after-return");
   await expect(ui.focusedScreen).toContainText("before-cut$");
-  await expect(ui.focusedScreen).toContainText("output produced offline");
   await expect(originalTab).toHaveAttribute("aria-selected", "true");
   expect(await ui.focusedPaneId()).toBe(paneId);
+  await page.clock.resume();
+  await cached.getByRole("button", { name: "New terminal" }).click();
+  await expect(selected).not.toHaveAttribute("data-tab-id", tabId);
+  await expect(ui.focusedScreen).toContainText("$");
   await ui.terminalInput.focus();
-  await ui.run("echo after-redraw");
-  await expect(ui.focusedScreen).toContainText("after-redraw$");
-  await expect(ui.focusedScreen).not.toContainText(/during-outage|before-redraw/u);
+  await ui.run("echo after-outage");
+  await expect(ui.focusedScreen).toContainText("after-outage$");
+  await expect(ui.focusedScreen).not.toContainText(/before-cut|during-outage|after-return/u);
+  await originalTab.click();
+  await expect(ui.focusedScreen).toContainText("before-cut$");
 
   await openStatus();
   await expect(value("Status")).toHaveText("Connected");
-  await expect(value("Runtime")).toHaveText("Running tmux");
   await expect(value("Freshness")).toHaveText(
     /^Live, read at (?:\d{4}-\d{2}-\d{2} )?\d{2}:\d{2}$/u,
   );

@@ -18,14 +18,11 @@ import { paneIds } from "@/features/workspace/layout.ts";
 import { FakeAgents } from "@/ipc/fake-agents.ts";
 import { fakeDiffNotes } from "@/ipc/fake-diff-notes.ts";
 import { FakeGitClient } from "@/ipc/fake-git.ts";
-import { fakeRuntimeClient, fakeRuntimeControls } from "@/ipc/fake-runtime.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
-import { fakeHostLinks, setFakeLink } from "@/ipc/fake-host-links.ts";
-import { FakeSessionInventory } from "@/ipc/fake-inventory.ts";
 import { fakeProjects, type FakeProjects } from "@/ipc/fake-projects.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
-import type { GitDiffHunkView, GitDiffView } from "@/ipc/git.ts";
+import type { GitDiffHunkView } from "@/ipc/git.ts";
 import {
   MAX_DIFF_NOTE_BYTES,
   type AgentKeyView,
@@ -37,7 +34,6 @@ import { GitDiffTab } from "./GitDiffTab.tsx";
 import { CompareTaskWorktrees } from "@/features/hosts/CompareTaskWorktrees.tsx";
 import { TaskWorktreeDetails } from "@/features/hosts/TaskWorktreesDialog.tsx";
 import type { TaskCheckoutSelection } from "@/ipc/projects.ts";
-import { TaskFileReview } from "@/features/hosts/TaskFileReview.tsx";
 
 const shells: Workbench[] = [];
 
@@ -85,10 +81,8 @@ function beforeWrite(harness: AgentHarness, session: number, during: () => Promi
 
 function createHarness(options?: {
   files?: FilesClient;
-  clipboard?: TextClipboard;
-  bracketedTmuxPane?: number;
-  inventory?: FakeSessionInventory;
   awaitUserAdmission?: () => Promise<void>;
+  clipboard?: TextClipboard;
 }): AgentHarness {
   const agents = new FakeAgents();
   const diffNotes = fakeDiffNotes();
@@ -168,8 +162,6 @@ function createHarness(options?: {
         return Object.assign(inner, { agentKey: key });
       }
       const inner = await fakeSessions.open(spec, size, events);
-      if (inner.tmuxPane !== undefined && inner.tmuxPane === options?.bracketedTmuxPane)
-        events.onOutput(new TextEncoder().encode("\u001b[?2004h"));
       sessionsById.set(inner.id, inner);
       writesBySession.set(inner.id, []);
       const baseWrite = inner.write.bind(inner);
@@ -183,13 +175,11 @@ function createHarness(options?: {
 
   const shell = new Workbench({
     sessions,
-    runtime: fakeRuntimeClient,
-    ...(options?.inventory ? { inventory: options.inventory, hostLinks: fakeHostLinks } : {}),
     agents: () => Promise.resolve(agents),
     agentSessions: agents,
     gateInput: () => agents.gateInput(),
     gateUserSend: async (session, offerConfirmation) => {
-      if (options?.awaitUserAdmission) await options.awaitUserAdmission();
+      await options?.awaitUserAdmission?.();
       return agents.gateUserSend(session, offerConfirmation);
     },
     diffNotes,
@@ -256,12 +246,9 @@ function createHarness(options?: {
   };
 }
 
-async function movedAgent(files?: FilesClient) {
-  const movedPane = 71;
-  const harness = createHarness({
-    ...(files && { files }),
-    bracketedTmuxPane: movedPane,
-  });
+/** An agent of the project "source" on a saved host, in one tab beside a shell. */
+async function agentBesideShell(files?: FilesClient) {
+  const harness = createHarness({ ...(files && { files }) });
   const { shell, hosts, projects, agents, writesBySession, git } = harness;
   const saved = await hosts.saveHost({ label: "dev", address: "reconnect.test" });
   const host = saved.hosts.find((item) => item.label === "dev")!;
@@ -269,54 +256,27 @@ async function movedAgent(files?: FilesClient) {
   const add = async (name: string) => {
     const folder = { host: host.id, path: "/srv/" + name };
     projects.setFolder(folder);
-    return (await projects.add({ ...folder, name, origin: "manual" })).added;
+    return (await projects.add({ ...folder, name })).added;
   };
   const source = await add("source");
   const destination = await add("destination");
   await shell.projects.load();
-  const instance = fakeRuntimeControls.instance(host.id);
-  const agent = { hostId: host.id, instance, runtimeId: "$5" };
-  const key = { instance, runtimeId: "$6" };
-  agents.restore(agent, "codex", movedPane);
-  agents.report(agent, { projectId: source.id, activity: "idle", source: "hook" });
-  // After a tmux pane move, its row keeps the source session key and pane id.
-  fakeRuntimeControls.setSessions(host.id, [
-    {
-      id: agent.runtimeId,
-      name: "source",
-      witness: 11,
-      windows: [{ index: 0, name: "shell", panes: 1, pane: 80 }],
-    },
-    {
-      id: key.runtimeId,
-      name: "destination",
-      witness: 12,
-      windows: [
-        { index: 0, name: "agent", panes: 1, pane: movedPane },
-        { index: 1, name: "shell", panes: 1, pane: 81 },
-      ],
-    },
-  ]);
-  shell.workspace.newTab(
-    { host: host.id, project: destination.id, kind: "terminal" },
-    {
-      kind: "runtime",
-      hostId: host.id,
-      label: host.label,
-      key,
-      witness: 12,
-      project: destination.id,
-    },
-    { folder: destination.path },
-  );
+  const opened = harness.openAgent({
+    hostId: host.id,
+    hostLabel: host.label,
+    projectId: source.id,
+    label: "Claude Code",
+  });
   const view = await render(<Root shell={shell} />);
-  const tab = shell.workspace.activeTab!;
-  const terminal = shell.workspace.terminal(tab.focused)!;
-  await expect.poll(() => terminal.tmuxPane).toBe(movedPane);
+  const terminal = shell.workspace.terminal(opened.paneId)!;
   await expect.poll(() => terminal.agentPasteProblem(false)).toBeUndefined();
-  agents.bindSession(terminal.sessionId!, agent);
-  const siblingId = paneIds(shell.workspace.activeTab!.root).find((id) => id !== tab.focused)!;
+  const agent = opened.getKey();
+  expect(shell.workspace.split("row", { kind: "local", project: "home" }).ok).toBe(true);
+  const siblingId = shell.workspace.activeTab!.focused;
   const sibling = shell.workspace.terminal(siblingId)!;
+  await expect.poll(() => sibling.sessionId).toBeDefined();
+  shell.workspace.focusPane(opened.paneId);
+  const tab = shell.workspace.activeTab!;
   return {
     view,
     shell,
@@ -468,7 +428,6 @@ describe("GitDiffTab diff line notes", () => {
       host: null,
       path: "/home/me/app",
       name: "Notes",
-      origin: "manual",
     });
     await shell.projects.load();
     const task = { branch: "task/review", path: "/home/me/app-task-review", identity: "fixture" };
@@ -538,7 +497,6 @@ describe("GitDiffTab diff line notes", () => {
       host: null,
       path: "/home/me/app",
       name: "Notes",
-      origin: "manual",
     });
     await shell.projects.load();
     const task = { branch: "task/review", path: "/home/me/app-task-review", identity: "fixture" };
@@ -610,7 +568,6 @@ describe("GitDiffTab diff line notes", () => {
       host: remote.id,
       path: "/srv/app",
       name: "Remote",
-      origin: "manual",
     });
     await shell.projects.load();
     const task = { branch: "task/review", path: "/srv/app-task-review", identity: "7:fixture" };
@@ -694,7 +651,6 @@ describe("GitDiffTab diff line notes", () => {
       host: remote.id,
       path: "/srv/app",
       name: "Remote",
-      origin: "manual",
     });
     await shell.projects.load();
     const tasks = ["first", "second"].map((name) => ({
@@ -757,7 +713,6 @@ describe("GitDiffTab diff line notes", () => {
       host: remote.id,
       path: "/srv/app",
       name: "Remote",
-      origin: "manual",
     });
     await shell.projects.load();
     const task = { branch: "task/review", path: "/srv/app-task-review", identity: "7:fixture" };
@@ -850,7 +805,6 @@ describe("GitDiffTab diff line notes", () => {
         host,
         path: "/home/me/app",
         name: "Review",
-        origin: "manual",
       });
       await shell.projects.load();
       const tasks = ["first", "second"].map((name) => ({
@@ -1134,7 +1088,6 @@ describe("GitDiffTab diff line notes", () => {
       host: null,
       path: "/home/me/app",
       name: "Drafts",
-      origin: "manual",
     });
     await shell.projects.load();
     const task = { branch: "task/" + name, path: added.path + "-task-" + name, identity: name };
@@ -1186,7 +1139,6 @@ describe("GitDiffTab diff line notes", () => {
         host: null,
         path: "/home/me/app",
         name: "app",
-        origin: "manual",
       });
       await shell.projects.load();
       const agent = harness.openAgent({
@@ -1276,7 +1228,6 @@ describe("GitDiffTab diff line notes", () => {
       host: null,
       path: "/home/me/app",
       name: "app",
-      origin: "manual",
     });
     await shell.projects.load();
     const agent = harness.openAgent({
@@ -1343,7 +1294,6 @@ describe("GitDiffTab diff line notes", () => {
         host: null,
         path: "/home/me/app",
         name: "app",
-        origin: "manual",
       });
       await shell.projects.load();
       const place = { hostId: null, hostLabel: "This computer", projectId: added.id };
@@ -1398,27 +1348,27 @@ describe("GitDiffTab diff line notes", () => {
     }
   });
 
-  it("uploads from the phone to the agent's project after its tmux pane moves into another project's tab", async () => {
+  it("uploads from the phone to the agent's project and pane beside a shell", async () => {
     const original = { width: window.innerWidth, height: window.innerHeight };
     await page.viewport(390, 844);
     try {
-      const remote = "/tmp/agent-upload/moved pane.png";
+      const remote = "/tmp/agent-upload/phone image.png";
       const row = completedUpload(remote);
       const files = fakeFiles();
       const pick = vi.fn<NonNullable<FilesClient["uploadForAgent"]>>(async () => [row.id, remote]);
       files.uploadForAgent = pick;
       files.transfers = async () => [row];
-      const { view, shell, tab, terminal, source, host, writesBySession } = await movedAgent(files);
+      const { view, shell, tab, terminal, source, host, writesBySession } =
+        await agentBesideShell(files);
       const choosePane = async (number: number) => {
         await view.getByRole("button", { name: "Show 1 tab" }).click();
         await view
-          .getByRole("dialog", { name: "Tabs in destination" })
+          .getByRole("dialog", { name: "Tabs in source" })
           .getByRole("button", { name: new RegExp("^Pane " + number + ",") })
           .click();
       };
       await choosePane(2);
       const sibling = shell.workspace.terminal(shell.workspace.activeTab!.focused)!;
-      await expect.poll(() => sibling.tmuxPane).toBe(81);
       await choosePane(1);
       expect(shell.workspace.activeTab?.focused).toBe(tab.focused);
       await view.getByRole("button", { name: "Expand input" }).click();
@@ -1441,375 +1391,7 @@ describe("GitDiffTab diff line notes", () => {
     }
   });
 
-  it.each([
-    "reattach in tab",
-    "reopen from Agents",
-    "reopen a replacement",
-    "reconnect SSH",
-    "reconnect with busy SSH slots",
-    "reconnect to a changed checkout",
-  ] as const)("checks the task-note receiver after tmux detach and %s", async (action) => {
-    let release!: () => void;
-    const admission = vi
-      .fn<() => Promise<void>>()
-      .mockImplementationOnce(
-        () =>
-          new Promise<void>((resolve) => {
-            release = resolve;
-          }),
-      )
-      .mockResolvedValue(undefined);
-    const pane = 71;
-    const harness = createHarness({
-      bracketedTmuxPane: pane,
-      inventory: new FakeSessionInventory(),
-      awaitUserAdmission: admission,
-    });
-    const { shell, hosts, projects, agents, writesBySession } = harness;
-    const host = (await hosts.saveHost({ label: "Task host", address: "task.test" })).hosts[0]!;
-    setFakeLink(host.id, { kind: "connected" });
-    await shell.hosts.load();
-    const folder = { host: host.id, path: "/srv/task-project" };
-    projects.setFolder(folder);
-    const { added } = await projects.add({ ...folder, name: "Task project", origin: "manual" });
-    await shell.projects.load();
-    const selection = {
-      projectId: added.id,
-      projectPath: added.path,
-      branch: "task/review",
-      path: added.path + "-task-review",
-      identity: "3:checkout",
-    };
-    let listed = selection;
-    const lookup = vi.spyOn(projects, "taskWorktrees").mockImplementation(async () => [listed]);
-    const sibling = harness.openAgent({
-      hostId: host.id,
-      hostLabel: host.label,
-      projectId: added.id,
-      label: "Sibling",
-      folder: selection.path + "-sibling",
-      taskCheckout: {
-        ...selection,
-        branch: "task/sibling",
-        path: selection.path + "-sibling",
-        identity: "3:sibling",
-      },
-    });
-    const agent = {
-      hostId: host.id,
-      instance: fakeRuntimeControls.instance(host.id),
-      runtimeId: "$5",
-    };
-    agents.restore(agent, "codex", pane);
-    agents.report(agent, { projectId: added.id, activity: "idle", source: "hook" });
-    const witness = 11;
-    const runningSession = {
-      id: agent.runtimeId,
-      name: "review",
-      witness,
-      windows: [
-        { index: 0, name: "agent", panes: 1, pane },
-        { index: 1, name: "shell", panes: 1, pane: 81 },
-      ],
-    };
-    fakeRuntimeControls.setSessions(host.id, [runningSession]);
-    const view = await render(<Root shell={shell} />);
-    expect(
-      shell.tabs.attachRuntimeSession(host.id, agent, witness, {
-        host: host.id,
-        project: added.id,
-        kind: "agent",
-      }).ok,
-    ).toBe(true);
-    shell.runtimeTabs.rememberTaskCheckout(host.id, agent, witness, selection);
-    const targets = () => shell.diffNotes.targets(added.id, undefined, listed);
-    await expect.poll(() => targets().length).toBe(1);
-    const initial = targets()[0]!;
-    const initialController = shell.workspace.terminal(initial.paneId)!;
-    await expect.poll(() => initialController.agentPasteProblem(false)).toBeUndefined();
-    agents.bindSession(initial.sessionId!, agent);
-    const source = {
-      checkout: selection,
-      sourceProblem: () => undefined,
-      verifySource: vi.fn<() => Promise<undefined>>(async () => undefined),
-    };
-    const pending = shell.agentContext.sendAgentContext(
-      added.id,
-      initial,
-      "Old note",
-      undefined,
-      source,
-    );
-    await vi.waitFor(() => expect(admission).toHaveBeenCalledTimes(1));
-    async function reviewNoteAfterBusyLookup() {
-      expect(targets()).toEqual([]);
-      release();
-      expect((await pending).ok).toBe(false);
-      const file: GitDiffView = {
-        path: "src/api.ts",
-        origPath: null,
-        content: {
-          kind: "patch",
-          stats: { additions: 1, deletions: 0, binary: false },
-          hunks: SAMPLE_HUNKS["src/api.ts"]!,
-        },
-      };
-      vi.spyOn(shell.projects, "taskCommittedFile").mockResolvedValue({
-        mergeBase: "base",
-        head: "head",
-        preview: { kind: "diff", file },
-      });
-      const review = await render(
-        <TaskFileReview
-          shell={shell}
-          hostId={host.id}
-          selection={listed}
-          path={file.path}
-          scope="head"
-          head="head"
-          comparison={{ base: "main", mergeBase: "base", file }}
-        />,
-      );
-      await review.getByRole("button", { name: "Add note on line 4", exact: true }).click();
-      await review.getByRole("textbox", { name: "Line note" }).fill("Check this retry");
-      let finish!: () => void;
-      lookup.mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            finish = () => resolve([listed]);
-          }),
-      );
-      await review.getByRole("button", { name: "Review line note" }).click();
-      await vi.waitFor(() => expect(finish).toBeTypeOf("function"));
-      expect(targets()).toEqual([]);
-      for (const writes of writesBySession.values()) expect(writes).toEqual([]);
-      finish();
-      const dialog = page.getByRole("dialog", { name: "Send task line note" });
-      await expect.element(dialog.getByRole("button", { name: "Send to agent" })).toBeEnabled();
-      const [target] = targets();
-      expect(targets()).toHaveLength(1);
-      expect(target!.sessionId).not.toBe(initial.sessionId);
-      expect(shell.workspace.terminal(target!.paneId)?.tmuxPane).toBe(pane);
-      agents.bindSession(target!.sessionId!, agent);
-      await dialog.getByRole("button", { name: "Send to agent" }).click();
-      await expect
-        .poll(() => writesBySession.get(target!.sessionId!))
-        .toEqual([
-          "\u001b[200~task/review (base...head)\nsrc/api.ts:L4\n> const retries = 3;\nCheck this retry\u001b[201~",
-        ]);
-      const otherWrites = [...writesBySession].filter(([id]) => id !== target!.sessionId);
-      expect(otherWrites.flatMap(([, writes]) => writes)).toEqual([]);
-      await review.unmount();
-    }
-    async function detachAndReattachInTab() {
-      shell.commands.run("tmux.detach");
-      await expect.poll(() => shell.tabs.focusedDetached()).toBe(true);
-      await expect.poll(() => shell.runtimeTabs.focused()?.kind).not.toBe("control");
-      expect(targets()).toEqual([]);
-      shell.commands.run("tmux.attachAgain");
-    }
-    async function closeTheControlTab() {
-      const tab = shell.workspace.activeTab!;
-      shell.tabs.requestCloseTab(tab.id);
-      await page.getByRole("dialog").getByRole("button", { name: "Detach", exact: true }).click();
-      expect(shell.workspace.getSnapshot().tabs.some((open) => open.id === tab.id)).toBe(false);
-      expect(targets()).toEqual([]);
-    }
-    async function reopenFromAgentsPanel() {
-      await page
-        .getByRole("region", { name: "Agents" })
-        .getByRole("button", { name: /^review/ })
-        .click();
-      await expect.poll(() => shell.runtimeTabs.focused()?.kind).toBe("control");
-    }
-    async function refuseTheReplacement() {
-      expect(targets()).toEqual([]);
-      release();
-      expect((await pending).ok).toBe(false);
-      expect([...writesBySession.values()].flat()).toEqual([]);
-      await view.unmount();
-    }
-    if (action === "reattach in tab") {
-      await detachAndReattachInTab();
-    } else {
-      await closeTheControlTab();
-      if (action.startsWith("reconnect")) {
-        setFakeLink(host.id, { kind: "connecting", syncing: false });
-        fakeRuntimeControls.loseLink(host.id);
-        listed = {
-          ...selection,
-          identity: action === "reconnect to a changed checkout" ? "4:replacement" : "4:checkout",
-        };
-        setFakeLink(host.id, { kind: "connected" });
-      }
-      if (action === "reopen a replacement")
-        fakeRuntimeControls.setSessions(host.id, [{ ...runningSession, witness: witness + 1 }]);
-      await shell.inventory!.scan(host.id);
-      if (action === "reconnect with busy SSH slots")
-        lookup.mockRejectedValueOnce(new Error("All SSH execution slots are in use"));
-      await reopenFromAgentsPanel();
-      if (action === "reconnect with busy SSH slots") {
-        await reviewNoteAfterBusyLookup();
-        await view.unmount();
-        return;
-      }
-      if (action === "reopen a replacement" || action === "reconnect to a changed checkout") {
-        await refuseTheReplacement();
-        return;
-      }
-    }
-    await expect.poll(() => targets().length).toBe(1);
-    const current = targets()[0]!;
-    expect(current.sessionId).not.toBe(initial.sessionId);
-    expect(current.paneId).not.toBe(initial.paneId);
-    const receiver = shell.workspace.terminal(current.paneId)!;
-    await expect.poll(() => receiver.agentPasteProblem(false)).toBeUndefined();
-    expect(receiver.tmuxPane).toBe(pane);
-    agents.bindSession(current.sessionId!, agent);
-    release();
-    expect((await pending).ok).toBe(false);
-    expect(
-      (
-        await shell.agentContext.sendAgentContext(added.id, current, "New note", undefined, {
-          ...source,
-          checkout: listed,
-        })
-      ).ok,
-    ).toBe(true);
-    expect(writesBySession.get(current.sessionId!)).toEqual(["\u001b[200~New note\u001b[201~"]);
-    expect(writesBySession.get(shell.workspace.terminal(sibling.paneId)!.sessionId!)).toEqual([]);
-    expect(
-      [...writesBySession]
-        .filter(([id]) => id !== current.sessionId)
-        .flatMap(([, writes]) => writes),
-    ).toEqual([]);
-    await view.unmount();
-  });
-
-  it.each([
-    { change: "its pane moves to another session", sessionId: "$6" },
-    { change: "its session is reassigned without changing ID", sessionId: "$5" },
-  ])(
-    "uploads from the phone to the original agent project after $change",
-    async ({ sessionId }) => {
-      const original = { width: window.innerWidth, height: window.innerHeight };
-      await page.viewport(390, 844);
-      try {
-        const remote = "/tmp/agent-upload/moved pane.png";
-        const row = completedUpload(remote);
-        const files = fakeFiles();
-        const pick = vi.fn<NonNullable<FilesClient["uploadForAgent"]>>();
-        files.uploadForAgent = pick;
-        files.transfers = async () => [row];
-        const movedPane = 71;
-        const { shell, hosts, projects, agents, writesBySession } = createHarness({
-          files,
-          bracketedTmuxPane: movedPane,
-        });
-        const saved = await hosts.saveHost({ label: "dev", address: "reconnect.test" });
-        const host = saved.hosts.find((item) => item.label === "dev")!;
-        await shell.hosts.load();
-        const add = async (name: string) => {
-          const folder = { host: host.id, path: "/srv/" + name };
-          projects.setFolder(folder);
-          return (await projects.add({ ...folder, name, origin: "manual" })).added;
-        };
-        const source = await add("source");
-        const destination = await add("destination");
-        pick.mockImplementation(async (projectId, hostId) =>
-          projectId === source.id && hostId === host.id ? [row.id, remote] : null,
-        );
-        await shell.projects.load();
-        const instance = fakeRuntimeControls.instance(host.id);
-        const agent = { hostId: host.id, instance, runtimeId: "$5" };
-        const key = { instance, runtimeId: sessionId };
-        agents.restore(agent, "codex", movedPane);
-        agents.report(agent, { projectId: source.id, activity: "idle", source: "hook" });
-        const windows = [
-          { index: 0, name: "agent", panes: 1, pane: movedPane },
-          { index: 1, name: "shell", panes: 1, pane: 81 },
-        ];
-        const originalSession = { id: agent.runtimeId, name: "original", witness: 11, windows };
-        fakeRuntimeControls.setSessions(host.id, [originalSession]);
-        const view = await render(<Root shell={shell} />);
-        shell.tabs.attachRuntimeSession(host.id, agent, originalSession.witness, {
-          host: host.id,
-          project: source.id,
-          kind: "terminal",
-        });
-        const originalTab = shell.workspace.activeTab!;
-        const originalPane = shell.workspace.terminal(originalTab.focused)!;
-        await expect.poll(() => originalPane.tmuxPane).toBe(movedPane);
-        const originalReceiver = originalPane.sessionId!;
-        shell.workspace.closeTab(originalTab.id);
-        await originalPane.closed;
-
-        const moved = key.runtimeId !== agent.runtimeId;
-        if (moved) {
-          fakeRuntimeControls.setSessions(host.id, [
-            { ...originalSession, windows: [{ index: 0, name: "shell", panes: 1, pane: 80 }] },
-            { id: key.runtimeId, name: "destination", witness: 12, windows },
-          ]);
-          shell.workspace.newTab(
-            { host: host.id, project: destination.id, kind: "terminal" },
-            {
-              kind: "runtime",
-              hostId: host.id,
-              label: host.label,
-              key,
-              witness: 12,
-              project: destination.id,
-            },
-            { folder: destination.path },
-          );
-        } else {
-          shell.tabs.attachRuntimeSession(host.id, key, originalSession.witness, {
-            host: host.id,
-            project: destination.id,
-            kind: "terminal",
-          });
-        }
-        const tab = shell.workspace.activeTab!;
-        const terminal = shell.workspace.terminal(tab.focused)!;
-        await expect.poll(() => terminal.tmuxPane).toBe(movedPane);
-        await expect.poll(() => terminal.agentPasteProblem(false)).toBeUndefined();
-        const choosePane = async (number: number) => {
-          await view.getByRole("button", { name: "Show 1 tab" }).click();
-          await view
-            .getByRole("dialog", { name: "Tabs in destination" })
-            .getByRole("button", { name: new RegExp("^Pane " + number + ",") })
-            .click();
-        };
-        await choosePane(2);
-        const sibling = shell.workspace.terminal(shell.workspace.activeTab!.focused)!;
-        await expect.poll(() => sibling.tmuxPane).toBe(81);
-        await choosePane(1);
-        expect(shell.workspace.activeTab?.focused).toBe(tab.focused);
-        agents.bindSession(terminal.sessionId!, agent);
-        await view.getByRole("button", { name: "Expand input" }).click();
-        await expect.element(view.getByRole("textbox", { name: "source on dev" })).toBeVisible();
-        await view.getByRole("button", { name: "Upload file or image" }).click();
-        const dialog = view.getByRole("dialog", { name: "Upload file for agent" });
-        await expect.element(dialog.getByText(source.name, { exact: true })).toBeVisible();
-        await dialog.getByRole("button", { name: "Choose file" }).click();
-        await expect.element(dialog.getByText(remote)).toBeVisible();
-        expect(pick.mock.calls).toEqual([[source.id, host.id]]);
-        const receiver = terminal.sessionId!;
-        expect(receiver).not.toBe(originalReceiver);
-        expect(writesBySession.get(receiver)).toEqual([]);
-        await dialog.getByRole("button", { name: "Paste path" }).click();
-        await expect
-          .poll(() => writesBySession.get(receiver))
-          .toEqual(["\u001b[200~" + remote + "\u001b[201~"]);
-        expect(writesBySession.get(sibling.sessionId!)).toEqual([]);
-        expect(writesBySession.get(originalReceiver)).toEqual([]);
-      } finally {
-        await page.viewport(original.width, original.height);
-      }
-    },
-  );
-
-  it("uploads from the desktop tab menu to the moved agent's project and focused pane", async () => {
+  it("uploads from the desktop tab menu to the agent's project and pane beside a shell", async () => {
     const remote = "/tmp/agent-upload/desktop image.png";
     const row = completedUpload(remote);
     const files = fakeFiles();
@@ -1817,11 +1399,8 @@ describe("GitDiffTab diff line notes", () => {
     files.uploadForAgent = pick;
     files.transfers = async () => [row];
     const { view, shell, tab, terminal, sibling, siblingId, source, host, writesBySession } =
-      await movedAgent(files);
-    await expect.poll(() => sibling.tmuxPane).toBe(81);
-    const menu = view.getByRole("tablist").getByRole("button", {
-      name: "More actions for " + shell.tabNames.nameOf(tab.id),
-    });
+      await agentBesideShell(files);
+    const menu = view.getByRole("tablist").getByRole("button", { name: /^More actions for / });
     const upload = view.getByRole("menuitem", { name: "Upload File for Agent" });
     shell.workspace.focusPane(siblingId);
     await menu.click();
@@ -1851,7 +1430,7 @@ describe("GitDiffTab diff line notes", () => {
     const pick = vi.fn<NonNullable<FilesClient["uploadForAgent"]>>(async () => null);
     files.uploadForAgent = pick;
     const { view, shell, tab, terminal, agent, agents, destination, writesBySession } =
-      await movedAgent(files);
+      await agentBesideShell(files);
     const receiver = terminal.sessionId!;
     await view
       .getByRole("tablist")
@@ -1864,15 +1443,6 @@ describe("GitDiffTab diff line notes", () => {
     const dialog = view.getByRole("dialog", { name: "Upload file for agent" });
     await expect.element(dialog).toBeVisible();
     agents.report(agent, { projectId: destination.id });
-    await expect
-      .poll(() =>
-        shell.diffNotes
-          .targets(destination.id)
-          .some(
-            (candidate) => candidate.paneId === tab.focused && candidate.sessionId === receiver,
-          ),
-      )
-      .toBe(true);
     await dialog.getByRole("button", { name: "Choose file" }).click();
     await expect
       .element(dialog.getByRole("alert"))
@@ -1881,10 +1451,9 @@ describe("GitDiffTab diff line notes", () => {
     expect(writesBySession.get(receiver)).toEqual([]);
   });
 
-  it("sends the source project's desktop diff note to its moved agent pane", async () => {
+  it("sends a project's desktop diff note only to its agent beside a shell", async () => {
     const { view, shell, terminal, sibling, source, host, writesBySession, git, diffNotes } =
-      await movedAgent();
-    await expect.poll(() => sibling.tmuxPane).toBe(81);
+      await agentBesideShell();
     mockPatch(git, SAMPLE_HUNKS);
     const inspector = new InspectorStore({ ...tauriInspector, context: async () => "test" }, git);
     await view.rerender(<Root shell={shell} inspector={inspector} />);
@@ -1929,7 +1498,6 @@ describe("GitDiffTab diff line notes", () => {
       host: null,
       path: "/home/me/app",
       name: "app",
-      origin: "manual",
     });
     await shell.projects.load();
     const agent = harness.openAgent({
@@ -2006,7 +1574,6 @@ describe("GitDiffTab diff line notes", () => {
       host: null,
       path: "/home/me/app",
       name: "app",
-      origin: "manual",
     });
     await harness.shell.projects.load();
     const projectId = added.added.id;
@@ -2081,7 +1648,6 @@ describe("GitDiffTab diff line notes", () => {
       host: null,
       path: "/home/me/app",
       name: "app",
-      origin: "manual",
     });
     await harness.shell.projects.load();
     const projectId = added.added.id;
@@ -2222,7 +1788,6 @@ describe("GitDiffTab diff line notes", () => {
       host: null,
       path: "/home/me/app",
       name: "app",
-      origin: "manual",
     });
     await harness.shell.projects.load();
     const projectId = added.added.id;
@@ -2305,7 +1870,6 @@ describe("GitDiffTab diff line notes", () => {
         host: null,
         path: "/home/me/app",
         name: "app",
-        origin: "manual",
       })
     ).added;
     const projectB = (
@@ -2313,7 +1877,6 @@ describe("GitDiffTab diff line notes", () => {
         host: null,
         path: "/home/me/other",
         name: "other",
-        origin: "manual",
       })
     ).added;
     await harness.shell.projects.load();
@@ -2406,7 +1969,6 @@ describe("GitDiffTab diff line notes", () => {
         host: savedHost.id,
         path: "/srv/app",
         name: "remote-app",
-        origin: "manual",
       })
     ).added;
     await harness.shell.projects.load();
@@ -2606,7 +2168,6 @@ describe("GitDiffTab diff line notes", () => {
       host: null,
       path: "/home/me/app",
       name: "app",
-      origin: "manual",
     });
     await harness.shell.projects.load();
     const projectId = added.added.id;
@@ -2693,7 +2254,6 @@ describe("GitDiffTab diff line notes", () => {
         host: savedHost.id,
         path: "/srv/app",
         name: "remote-app",
-        origin: "manual",
       })
     ).added;
     await harness.shell.projects.load();
@@ -2792,7 +2352,6 @@ describe("GitDiffTab diff line notes", () => {
         host: null,
         path: "/home/me/app",
         name: "app",
-        origin: "manual",
       })
     ).added;
     await harness.shell.projects.load();
@@ -2972,7 +2531,6 @@ describe("GitDiffTab diff line notes", () => {
       host: null,
       path: "/home/me/app",
       name: "app",
-      origin: "manual",
     });
     await harness.shell.projects.load();
     const projectId = added.added.id;
@@ -3043,7 +2601,6 @@ describe("GitDiffTab diff line notes", () => {
         host: savedHost.id,
         path: "/srv/app",
         name: "remote-app",
-        origin: "manual",
       })
     ).added;
     await harness.shell.projects.load();
@@ -3132,7 +2689,6 @@ describe("GitDiffTab diff line notes", () => {
       host: null,
       path: "/home/me/app",
       name: "app",
-      origin: "manual",
     });
     await harness.shell.projects.load();
     const projectId = added.added.id;
@@ -3258,7 +2814,6 @@ describe("GitDiffTab diff line notes", () => {
       host: null,
       path: "/home/me/app",
       name: "app",
-      origin: "manual",
     });
     await harness.shell.projects.load();
     const projectId = added.added.id;

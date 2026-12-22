@@ -25,12 +25,7 @@ export function useTabActivity(shell: Workbench, tab: Tab) {
     },
     [workspace, tab.root],
   );
-  const fromWindow = useSyncExternalStore(
-    shell.subscribe,
-    () => shell.getState().unshownWindowActivity.get(tab.id) ?? "idle",
-  );
-  const fromPanes = useSyncExternalStore(subscribePanes, () =>
+  return useSyncExternalStore(subscribePanes, () =>
     mostUrgent(paneIds(tab.root).map((id) => workspace.terminal(id)?.getActivity() ?? "idle")),
   );
-  return mostUrgent([fromWindow, fromPanes]);
 }

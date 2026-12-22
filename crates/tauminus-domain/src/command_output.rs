@@ -511,7 +511,7 @@ pub struct KeepOutput {
 /// Why a pane keeps no full output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum NotKept {
-    /// A serial line, Mosh, a tmux client, or an agent's pane.
+    /// A serial line, Mosh, or an agent's pane.
     #[error("this kind of pane keeps no full output")]
     Pane,
     #[error("keeping full output is off")]
@@ -524,19 +524,18 @@ pub enum NotKept {
 }
 
 /// Whether a pane of this kind may keep its commands' full output at all:
-/// a local shell, SSH or Telnet pane, not an agent's or a tmux client's.
+/// a local shell, SSH or Telnet pane, not an agent's.
 /// O(1).
 pub fn pane_keeps_output(meta: &SessionMeta) -> bool {
     matches!(
         meta.kind,
         SessionKind::Local | SessionKind::Ssh | SessionKind::Telnet
     ) && !meta.agent
-        && !meta.tmux_client
 }
 
 /// Whether a pane described by `meta` keeps its commands' full output.
-/// Only local shells, SSH and Telnet panes do, never an agent's pane or a
-/// tmux client's; a saved host only when it records history, and one
+/// Only local shells, SSH and Telnet panes do, never an agent's pane;
+/// a saved host only when it records history, and one
 /// tagged prod only when its own history choice is on. O(1).
 pub fn keeps_full_output(meta: &SessionMeta, keep: KeepOutput) -> Result<(), NotKept> {
     if !pane_keeps_output(meta) {

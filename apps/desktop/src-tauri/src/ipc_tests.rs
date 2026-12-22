@@ -16,6 +16,7 @@ use tauri::{App, Manager as _, WebviewWindow, WebviewWindowBuilder};
 
 use crate::{Paths, install, invoke_handler};
 
+mod agent_terminal;
 mod agent_tokens;
 mod broadcast;
 #[cfg(target_os = "linux")]
@@ -23,9 +24,7 @@ mod clipboard;
 mod command_outputs;
 mod diff_note_delivery;
 #[cfg(target_os = "linux")]
-#[cfg(target_os = "linux")]
 mod git_sync;
-mod herdr_attach;
 mod identity_delete;
 mod identity_install;
 mod inspector_reads;
@@ -37,7 +36,7 @@ mod recording_playback;
 mod s3_sync;
 mod saved_host_status;
 #[cfg(target_os = "linux")]
-mod session_discovery;
+mod saved_session;
 // The owned loopback sshd and key generator the M3/M4 transport tests use,
 // loaded once for every command test that needs a real server.
 #[cfg(target_os = "linux")]
@@ -1009,8 +1008,8 @@ fn pending_saved_host_commands_share_admission_and_settle_without_a_prompt() {
         permits
     });
     let opens = app.state::<PendingOpens>();
-    let begin = |kind| {
-        let id = call(&app, "host_open_begin", json!({"hostId": id, "kind": kind})).unwrap();
+    let begin = || {
+        let id = call(&app, "host_open_begin", json!({"hostId": id})).unwrap();
         serde_json::from_value::<u32>(id).unwrap()
     };
     let shell_args = |attempt| {
@@ -1026,7 +1025,7 @@ fn pending_saved_host_commands_share_admission_and_settle_without_a_prompt() {
         }
         opens.is_claimed(ticket)
     };
-    let before_invoke = begin("shell");
+    let before_invoke = begin();
     assert_eq!(
         call(&app, "host_open_cancel", json!({"attempt": before_invoke})),
         Ok(json!(true))
@@ -1034,7 +1033,7 @@ fn pending_saved_host_commands_share_admission_and_settle_without_a_prompt() {
     let cancelled = call(&app, "host_connect", shell_args(before_invoke)).unwrap_err();
     assert_eq!(cancelled["code"], "cancelled");
 
-    let seventh = begin("shell");
+    let seventh = begin();
     let result = std::thread::scope(|scope| {
         let waiter = scope.spawn(|| call_from(&webview, "host_connect", shell_args(seventh)));
         let claimed = wait_for_claim(seventh);
@@ -1049,25 +1048,16 @@ fn pending_saved_host_commands_share_admission_and_settle_without_a_prompt() {
     .unwrap_err();
     assert_eq!(result["code"], "cancelled");
 
-    let next = begin("runtime");
+    let next = begin();
     let result = std::thread::scope(|scope| {
-        let waiter = scope.spawn(|| {
-            call_from(
-                &webview,
-                "runtime_attach",
-                json!({
-                    "id": id, "attempt": next, "size": {"cols": 80, "rows": 24},
-                    "key": {"instance": "tmux:4242:1700000000", "runtimeId": "$0"},
-                    "witness": 1_700_000_001,
-                    "onTopology": "__CHANNEL__:4", "onOutput": "__CHANNEL__:6",
-                    "onExit": "__CHANNEL__:7", "onPrompt": "__CHANNEL__:5"
-                }),
-            )
-        });
+        let waiter = scope.spawn(|| call_from(&webview, "host_connect", shell_args(next)));
         let claimed = wait_for_claim(next);
         let removed = call(&app, "host_delete", json!({"id": id}));
         drop(full.pop());
-        assert!(claimed, "tmux must be waiting in the same backend queue");
+        assert!(
+            claimed,
+            "the next shell must be waiting in the same backend queue"
+        );
         assert!(removed.is_ok());
         waiter.join().unwrap()
     })
@@ -2708,7 +2698,10 @@ fn triggers_fire_on_lines_and_notify_only_from_the_backend_s_own_text() {
         )
     };
     assert_eq!(notify(0), Ok(json!(false)));
+    // Nor while system notifications are off, as they are until the user turns them on.
     notices.set_focused(false);
+    assert_eq!(notify(0), Ok(json!(false)));
+    crate::notices::agents::tests::enable_os_notices(&app);
     assert_eq!(notify(0), Ok(json!(true)));
     assert_eq!(notify(0), Ok(json!(false)));
     assert_eq!(
@@ -2720,22 +2713,6 @@ fn triggers_fire_on_lines_and_notify_only_from_the_backend_s_own_text() {
     );
     // A rule that does not notify cannot be made to.
     assert!(notify(2).is_err());
-}
-
-#[test]
-fn runtime_windows_name_a_control_client_and_a_pane() {
-    let (app, _dir) = app("runtime");
-    let missing = call(&app, "runtime_window_new", json!({"control": 999})).unwrap_err();
-    assert_eq!(missing["code"], "not_found");
-    let missing = call(&app, "runtime_detach", json!({"control": 999})).unwrap_err();
-    assert_eq!(missing["code"], "not_found");
-    let missing = call(
-        &app,
-        "runtime_windows",
-        json!({"control": 999, "query": "", "offset": 0, "limit": 10}),
-    )
-    .unwrap_err();
-    assert_eq!(missing["code"], "not_found");
 }
 
 #[test]
@@ -3392,10 +3369,6 @@ fn shared_settings_syncs_through_the_vault_and_holds_clipboard_access_for_review
 }
 
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one walk through every settings command"
-)]
 fn settings_commands_run_against_the_managed_state() {
     let Some((app, _dir)) =
         app_with_saved_credentials("settings", settings_commands_run_against_the_managed_state)
@@ -3479,32 +3452,6 @@ fn settings_commands_run_against_the_managed_state() {
     .unwrap_err();
     assert_eq!(refused["code"], "invalid_argument");
 
-    // The default runtime is stored on the host, and this one is not
-    // connected: the change is refused and nothing is saved on this device.
-    let offline = call(
-        &app,
-        "settings_override",
-        json!({"host": host, "id": "agents.defaultRuntime", "value": {"text": "tmux"}}),
-    )
-    .unwrap_err();
-    assert_eq!(offline["code"], "host_offline");
-    let cleared = call(
-        &app,
-        "settings_clear_override",
-        json!({"host": host, "id": "agents.defaultRuntime"}),
-    )
-    .unwrap_err();
-    assert_eq!(cleared["code"], "host_offline");
-    let list = call(&app, "settings_list", json!({"host": host})).unwrap();
-    let runtime = setting(&list, "agents.defaultRuntime");
-    assert_eq!(runtime["source"], "default");
-    assert_eq!(runtime["storedOnHost"], true);
-    assert!(
-        setting(&list, "agents.claudeArgs")
-            .get("storedOnHost")
-            .is_none()
-    );
-
     let report = call(
         &app,
         "settings_import_legacy",
@@ -3545,24 +3492,6 @@ fn recent_projects_round_trip_through_state_db() {
     );
     let refused = call(&app, "recent_project_note", json!({"project": "../etc"})).unwrap_err();
     assert_eq!(refused["code"], "invalid_argument");
-    for project in ["api", "api", "home"] {
-        call(&app, "recent_project_forget", json!({"project": project})).unwrap();
-    }
-    assert_eq!(
-        call(&app, "recent_projects", json!({})).unwrap(),
-        json!(["web"])
-    );
-    let refused = call(
-        &app,
-        "recent_project_forget",
-        json!({"project": "x".repeat(65)}),
-    )
-    .unwrap_err();
-    assert_eq!(refused["code"], "invalid_argument");
-    assert_eq!(
-        call(&app, "recent_projects", json!({})).unwrap(),
-        json!(["web"])
-    );
 }
 
 /// First launch in an empty config directory, through the real composition
@@ -3704,13 +3633,6 @@ fn ssh_project_folder_is_resolved_from_the_selected_saved_host() {
     assert!(web.target.session.folder.is_none());
     let mut saved = in_project(&web, "api").unwrap();
     crate::ssh::restore_folder(&mut saved, None).unwrap();
-    saved.target.session.command = Some("start-agent".into());
-    assert_eq!(
-        crate::ssh::restore_folder(&mut saved, None)
-            .unwrap_err()
-            .code,
-        crate::ipc::ErrorCode::FolderUnavailable
-    );
     let windows = login("windows");
     let mut windows_project = in_project(&windows, "reports").unwrap();
     crate::ssh::restore_folder(&mut windows_project, None).unwrap();
@@ -5713,33 +5635,6 @@ fn configure_test_git(root: &std::path::Path) {
         &["config", "commit.gpgSign", "false"],
     ] {
         run_test_git(root, args);
-    }
-}
-
-pub(crate) fn orchestration_test_project(
-    app: &App<tauri::test::MockRuntime>,
-    scratch: &Scratch,
-) -> Value {
-    let root = scratch.0.join("project");
-    init_test_git(&root);
-    run_test_git(
-        &root,
-        &[
-            "config",
-            "--local",
-            "--add",
-            "tauminus.worktreeSetup",
-            orchestration_test_setup(),
-        ],
-    );
-    call(app, "project_add", json!({"input":{"path":root}})).unwrap()["added"].clone()
-}
-
-pub(crate) const fn orchestration_test_setup() -> &'static str {
-    if cfg!(windows) {
-        r#"["C:/Windows/System32/where.exe","git"]"#
-    } else {
-        r#"["/bin/echo","ready"]"#
     }
 }
 

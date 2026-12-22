@@ -12,10 +12,8 @@
 //! device state: it never syncs.
 //!
 //! The ADR names an `install_runs` row with the runtime `guard-helper`. That
-//! table belongs to the tmux install machine, which reads every open row at
-//! start and treats one it cannot read as a reason to lock all installs; a helper
-//! row in it would lock the other installs after a stop mid-upload. The settings
-//! store has no such reader, so the record lives here, with the same fields.
+//! table holds the runtime installs of earlier versions, and nothing reads it
+//! any more, so the record lives here, with the same fields.
 
 use std::sync::Arc;
 

@@ -210,12 +210,6 @@ pub(crate) async fn agent_open_plain<R: tauri::Runtime>(
     let shells = app.state::<LocalShells>();
     let selection = request.task_checkout.clone();
     let mut request: StartRequest = request.try_into()?;
-    if request.orchestration.is_some() {
-        return Err(CommandError::new(
-            ErrorCode::NotAllowed,
-            "Orchestration requires a tmux session that can confirm the parent process and checkout.",
-        ));
-    }
     let host = request.host.clone();
     let mut link = super::launch_link(&hosts, &links, &host).await?;
     let size = TerminalSize::try_from(size)?;
@@ -236,7 +230,7 @@ pub(crate) async fn agent_open_plain<R: tauri::Runtime>(
         Arc::clone(preflight_book),
         agents.state_store.clone(),
     )))
-    .with_helper(Arc::clone(&agents.sources.helper))
+    .with_helper(Arc::clone(&agents.helper))
     .plan(
         &host,
         match &host {
@@ -249,7 +243,6 @@ pub(crate) async fn agent_open_plain<R: tauri::Runtime>(
             args: request.args.clone(),
             agent: token.clone(),
             session: None,
-            hook: None,
             family,
             executable: request.executable.clone(),
             conversation: conversation.new_id(),
@@ -312,14 +305,11 @@ pub(crate) async fn agent_open_plain<R: tauri::Runtime>(
         let _ = sessions.close(session);
         return Err(error.into());
     }
-    if let Err(error) = agents.sessions.stream_started_replaying(
-        agent_slot,
-        session,
-        &handle,
-        &*agents.screens,
-        size,
-        None,
-    ) {
+    if let Err(error) =
+        agents
+            .sessions
+            .stream_started(agent_slot, session, &handle, &*agents.screens, size)
+    {
         // The PTY opened and has delivered its exit (or lost link) before
         // enrolment finished. The caller needs its identity to apply that
         // event, even when the agent row has already left the list.
@@ -348,7 +338,6 @@ mod tests {
             args: vec!["resume".into(), "--last".into()],
             agent: tauminus_domain::agent_launch::LaunchToken::from_bytes([1; 16]),
             session: None,
-            hook: None,
             family: OsFamily::Windows,
             executable: None,
             conversation: None,
@@ -374,7 +363,6 @@ mod tests {
             args: vec!["resume".into(), "--last".into()],
             agent: tauminus_domain::agent_launch::LaunchToken::from_bytes([1; 16]),
             session: None,
-            hook: None,
             family: OsFamily::Posix,
             executable: None,
             conversation: None,
@@ -418,7 +406,6 @@ mod tests {
                 args,
                 agent: tauminus_domain::agent_launch::LaunchToken::from_bytes([1; 16]),
                 session: None,
-                hook: None,
                 family: OsFamily::Posix,
                 executable: None,
                 conversation: conversation.new_id(),

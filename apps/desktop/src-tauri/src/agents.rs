@@ -3,51 +3,41 @@
 
 //! The agent CLIs and their sessions over IPC: the capability matrix the
 //! launcher and Settings show (spec 9.1-R5), and the Agents list of every
-//! host with start, cancel, resume and seen (9.1, 9.2, ADR 0037, ADR 0038).
+//! host with open, cancel and seen (9.1, 9.2, ADR 0037, ADR 0038).
 
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use tauminus_agents::journal::{JournalReader, ReadEnd, Watched, journal_channel};
 use tauminus_agents::{Capabilities, Support, matrix};
 use tauminus_app::agents::{
-    AgentChange, AgentError, AgentRow, AgentSessions, ListEvent, OrchestrationStart, StartRequest,
+    AgentChange, AgentError, AgentRow, AgentSessions, ListEvent, StartRequest,
 };
 use tauminus_app::ports::{
-    AgentEventSource, AgentInventory, AgentRuntime, AgentRuntimeError, AgentStart, AgentStarted,
-    BoxFuture, EventSourceError, FoundAgent, HelperLocator, InventoryError, ProcessCheck,
-    Reconciled, ScreenModel,
+    AgentInventory, AgentRuntimeError, BoxFuture, FoundAgent, HelperLocator, InventoryError,
+    ScreenModel,
 };
 use tauminus_app::preflight::Preflight;
 use tauminus_domain::agent_launch::{AgentCli, AgentMode, LaunchToken};
-use tauminus_domain::agent_orchestration::OrchestrationError;
-use tauminus_domain::agent_orchestration::request::RunOutcome;
 use tauminus_domain::agent_status::{Activity, HostTime, InputKind, Source, TurnResult};
 use tauminus_domain::preflight::{CheckStatus, HostInventory};
 use tauminus_domain::{
-    HostId, HostRef, LaunchPane, OsFamily, ProjectId, RuntimeId, RuntimeInstance, SessionId,
-    SessionKey, TerminalSize,
+    HostId, HostRef, OsFamily, ProjectId, RuntimeId, RuntimeInstance, SessionKey,
 };
-use tauri::Manager as _;
 use tauri::State;
 use tauri::ipc::Channel;
 
 use crate::ipc::{CommandError, ErrorCode, SessionHandle};
 
 mod consent;
+use consent::DenyAgentConsent;
 pub(crate) use consent::{AgentConsent, DialogAgentConsent};
-use consent::{AgentConsentPrompt, DenyAgentConsent};
 mod explanation;
-#[cfg(test)]
-mod model_tests;
 pub(crate) mod plain;
-#[cfg(all(target_os = "linux", feature = "bench-session-load"))]
-pub(crate) mod session_load;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-pub(crate) use tests::runtime::app_with_test_agents;
+pub(crate) use tests::runtime::{Opened, Quiet, app_with_test_agents, open_agent};
 
 /// Whether a capability can be used, and why not.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
@@ -179,191 +169,16 @@ pub(crate) struct AgentsState {
     /// The screen model of agent panes: what a pane shows becomes status.
     screens: Arc<dyn ScreenModel>,
     streams: Mutex<Vec<tauri::async_runtime::JoinHandle<()>>>,
-    /// The hosts whose link the records follow, one task each, for the link as it
-    /// is now.
-    watching: LinkTasks,
-    /// The other two sources of status: what reads a host's panes, and what
-    /// reads its hook journal.
-    sources: Arc<Sources>,
-    /// Per host, the process check and the journal reader that run for it.
-    feeds: Arc<Mutex<std::collections::HashMap<HostId, Feeds>>>,
-    /// The hosts whose link is watched to start their feeds when it comes up, one
-    /// task each, for the link as it is now.
-    relinking: LinkTasks,
-}
-
-/// The tasks that follow the link of a host, one per host, each for one link
-/// incarnation: the number `HostLinks` gave the host's `Link` entry when it made
-/// it. A host that is removed and added again with the same id has a new entry
-/// with a greater number, while a task of the old one can still be running (it
-/// ends when it sees its channel close). The number is the identity because it is
-/// exact and ordered: the same number is the same link (a reconnect keeps it), a
-/// greater one replaces the registration, and a caller that holds a smaller one
-/// than the registered one is behind (it read the link before the host was
-/// removed and restored) and changes nothing.
-///
-/// The registered task is wrapped by a task whose drop guard ends the entry when
-/// the task ends or is cancelled, and only if the entry is still the one it made:
-/// an old task that ends after its replacement was registered leaves the
-/// replacement alone. The replaced task is not aborted: its channel is closed or
-/// closing, it ends itself, and what it does on the way out is identity-checked in
-/// the use case.
-///
-/// The task is made under the lock, so the order of registrations here is the
-/// order the use case sees them in. The wrapper is made after the lock is let
-/// go: a runtime that is shut down cancels a task as it is made, which runs the
-/// guard, and the guard takes the lock.
-#[derive(Default)]
-pub(crate) struct LinkTasks {
-    entries: Arc<Mutex<std::collections::HashMap<HostId, LinkTask>>>,
-    made: std::sync::atomic::AtomicU64,
-}
-
-struct LinkTask {
-    incarnation: u64,
-    number: u64,
-    inner: tokio::task::AbortHandle,
-}
-
-/// Ends the entry `number` of `host`, if it is still the host's, and the task it
-/// wraps.
-struct LinkTaskEnd {
-    entries: Arc<Mutex<std::collections::HashMap<HostId, LinkTask>>>,
-    host: HostId,
-    number: u64,
-    inner: tokio::task::AbortHandle,
-}
-
-impl Drop for LinkTaskEnd {
-    fn drop(&mut self) {
-        self.inner.abort();
-        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        if entries
-            .get(&self.host)
-            .is_some_and(|entry| entry.number == self.number)
-        {
-            entries.remove(&self.host);
-        }
-    }
-}
-
-impl LinkTasks {
-    /// Registers the task `spawn` makes for `host` on the link of `incarnation`,
-    /// unless a task of the same incarnation is registered and still running, or
-    /// one of a later incarnation is registered. Whether one was started.
-    fn ensure(
-        &self,
-        host: &HostId,
-        incarnation: u64,
-        spawn: impl FnOnce() -> tokio::task::JoinHandle<()>,
-    ) -> bool {
-        let (number, inner) = {
-            let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-            if entries.get(host).is_some_and(|entry| {
-                entry.incarnation > incarnation
-                    || (entry.incarnation == incarnation && !entry.inner.is_finished())
-            }) {
-                return false;
-            }
-            let number = self.made.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-            let inner = spawn();
-            entries.insert(
-                host.clone(),
-                LinkTask {
-                    incarnation,
-                    number,
-                    inner: inner.abort_handle(),
-                },
-            );
-            (number, inner)
-        };
-        let end = LinkTaskEnd {
-            entries: Arc::clone(&self.entries),
-            host: host.clone(),
-            number,
-            inner: inner.abort_handle(),
-        };
-        tokio::spawn(async move {
-            let _end = end;
-            let _ = inner.await;
-        });
-        true
-    }
-
-    #[cfg(test)]
-    pub(crate) fn contains(&self, host: &HostId) -> bool {
-        self.entries
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains_key(host)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn len(&self) -> usize {
-        self.entries
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .len()
-    }
+    /// Where the guard helper is on a host, for a launch that needs it.
+    helper: Arc<dyn HelperLocator>,
 }
 
 /// List subscriptions at once: one per window is the norm.
 const MAX_LIST_STREAMS: usize = 16;
 
-/// How long the process check of a host waits between two reads of its panes:
-/// one exec call per host per interval, however many agents there are.
-pub(crate) const PROCESS_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
-
-/// What a journal reader waits before it opens its stream again, and the longer
-/// wait after the host refused it.
-pub(crate) const JOURNAL_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
-
-#[cfg(test)]
-pub(crate) use tauminus_app::agents::{TAG_QUERY_WAIT, hold_for_enrolment, within_tag_wait};
-
-/// A tmux client on a PTY shows whichever window of its session is selected, and
-/// the user can change that at any time, so nothing can show its screen to be the
-/// agent's pane. Such a stream never joins a record, replaces and closes no
-/// stream, and feeds no screen model: only a stream bound to the agent's own pane
-/// does ([`AgentSessions::enroll_launch`]). It keeps its agent protections (no
-/// fill, no forwarding), and its output is released from the pump's hold for a
-/// screen model.
-pub(crate) fn release_pty(manager: &tauminus_app::SessionManager, session: SessionId) {
-    if manager.meta(session).is_ok_and(|meta| meta.agent) {
-        let _ = manager.set_tap(session, tauminus_app::TapKind::Agent, None);
-    }
-}
-
-/// A host that refused the stream (no verified helper) is asked this many times
-/// more rarely than one whose link dropped.
-const JOURNAL_REFUSED_FACTOR: u32 = 12;
-/// The longest wait between two streams, and how long a stream must have run to
-/// count as a working one, both as multiples of the retry (5 s): 5 min and 30 s.
-const JOURNAL_BACKOFF_CAP: u32 = 60;
-const JOURNAL_STABLE_FACTOR: u32 = 6;
-
-/// What feeds the rows besides an attached pane's screen.
-pub(crate) struct Sources {
-    /// Reads the host's panes for the agents' processes. `None` where the saved
-    /// hosts could not be read: the rows then say the process is not checked.
-    pub(crate) process: Option<Arc<dyn ProcessCheck>>,
-    pub(crate) process_every: std::time::Duration,
-    /// Where the guard helper is on a host. A journal is read only where it is
-    /// known.
-    pub(crate) helper: Arc<dyn HelperLocator>,
-    /// The journal stream of a host. `None` where nothing can open one.
-    pub(crate) journal: Option<Arc<dyn AgentEventSource>>,
-    /// What a journal reader waits before it opens its stream again.
-    pub(crate) journal_retry: std::time::Duration,
-    /// The launch keys the journal readers read by.
-    pub(crate) watched: Watched,
-}
-
 /// The locator of a build without the saved hosts: no helper is known on any
-/// host, so no hook is planned and no journal is read, and the rows say so
-/// rather than "hook events are not read". Where the saved hosts exist, they
-/// are the locator: they look for a helper an install of ADR 0045 put on the
-/// host and verify it.
+/// host. Where the saved hosts exist, they are the locator: they look for a
+/// helper an install of ADR 0045 put on the host and verify it.
 pub(crate) struct NoHelperKnown;
 
 impl HelperLocator for NoHelperKnown {
@@ -480,29 +295,11 @@ impl AgentHelpers {
     }
 }
 
-/// The tasks one host has: its process check and its journal reader.
-#[derive(Default)]
-pub(crate) struct Feeds {
-    /// The link incarnation the tasks below were started for: its number and its
-    /// channel.
-    incarnation: u64,
-    link: Option<tokio::sync::watch::Receiver<tauminus_app::host_links::LinkStatus>>,
-    process: Option<tokio::task::JoinHandle<()>>,
-    journal: Option<tokio::task::JoinHandle<()>>,
-    /// Wakes the journal reader out of its wait between two streams: the link
-    /// came back, so the stream is opened now.
-    nudge: Arc<tokio::sync::Notify>,
-    /// Counts the probes of the host's helper that began: an answer is taken only
-    /// if no probe began after its own, since a probe that began later asked a
-    /// newer connection.
-    probes: u64,
-}
-
 impl AgentsState {
     pub(crate) fn new(
         sessions: Arc<AgentSessions>,
         screens: Arc<dyn ScreenModel>,
-        sources: Sources,
+        helper: Arc<dyn HelperLocator>,
     ) -> Self {
         Self {
             sessions,
@@ -510,10 +307,7 @@ impl AgentsState {
             state_store: None,
             screens,
             streams: Mutex::default(),
-            watching: LinkTasks::default(),
-            sources: Arc::new(sources),
-            feeds: Arc::default(),
-            relinking: LinkTasks::default(),
+            helper,
         }
     }
 
@@ -530,273 +324,6 @@ impl AgentsState {
         self
     }
 
-    /// The launch key the restart discovery may give the session `key`, or `None`
-    /// when it makes no row. The identity comes from the session's own marker:
-    /// `marker` is the key the session's `TAUMINUS_AGENT` holds (a start set it to
-    /// the key of the agent it made), and a pane is bound to the session only when
-    /// its tag has exactly that key and the pid of the pane's own process (the
-    /// panes in `launches` are the ones whose tag names their own process). A marker
-    /// that holds no key, a marker key that matches no pane or more than one, and a
-    /// key that another session's record already has make no row (the safest:
-    /// an unbound row would have no identity to find a stream, a journal line or a
-    /// process by, and must not take another record's). A pane tagged with another
-    /// key, such as another agent's window linked into this session, is never
-    /// bound to this session and does not stop that agent's own record from
-    /// owning its token.
-    fn discovery_identity(
-        &self,
-        key: &SessionKey,
-        marker: Option<&LaunchToken>,
-        launches: &[tauminus_app::PaneLaunch],
-    ) -> Option<(LaunchToken, LaunchPane)> {
-        let marker = marker?;
-        let mut matching = launches.iter().filter(|launch| &launch.agent == marker);
-        let only = matching.next()?;
-        if matching.next().is_some() {
-            return None;
-        }
-        self.sessions
-            .launches_owner(key, std::slice::from_ref(only))
-            .is_none_or(|owner| &owner == key)
-            .then(|| (marker.clone(), only.pane))
-    }
-
-    /// The restart discovery, for a PTY and for a control client. The row is made
-    /// with link tracking in the same step: the host's agent link watcher is
-    /// registered first (as `agent_start` does), the row gets the launch key of the
-    /// session's launch pane so the pane's own stream can find it
-    /// (`launch_record`) and no pane is known, and it starts from the current link
-    /// state: a link that is down makes it stale at once, and the watcher marks it
-    /// when the link goes and follows the existing rules when it returns. A PTY is
-    /// never the row's stream and is no evidence of its screen, so its end changes
-    /// nothing about the row. The session's panes are shown by streams of their own
-    /// after this, and the one whose tag names the key joins the row.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the host link and the facts from one verified session"
-    )]
-    pub(crate) async fn restore(
-        &self,
-        hosts: &crate::hosts::Hosts,
-        links: &crate::host_links::SavedLinks,
-        key: &SessionKey,
-        marker: Option<&LaunchToken>,
-        launches: &[tauminus_app::PaneLaunch],
-        cli: Option<AgentCli>,
-        witness: u64,
-    ) {
-        if !self.verify(key, marker, launches) {
-            return;
-        }
-        let status = self.track_host(hosts, links, &key.host).await;
-        let lost = status
-            .as_ref()
-            .is_some_and(|status| status.borrow().is_lost());
-        self.adopt(key, marker, launches, cli, lost, witness);
-        // The host's helper is looked for, which can take as long as the host
-        // takes to answer, after the row and its key exist: the terminal that is
-        // being attached does not wait for it.
-        if let Some(status) = status {
-            let (sessions, sources, feeds) = (
-                Arc::clone(&self.sessions),
-                Arc::clone(&self.sources),
-                Arc::clone(&self.feeds),
-            );
-            let host = key.host.clone();
-            tokio::spawn(async move {
-                drive_feeds(&sessions, &sources, &feeds, &host, status).await;
-            });
-        }
-    }
-
-    /// The first step of a restore: the launch key the session's own marker and a
-    /// pane's tag agree on is verified, and only such a key is watched. After a
-    /// restart the journal reader's set is empty, and a hook line of a key that is not
-    /// in it is dropped. The key goes in before the host's feeds start, so no line of
-    /// this agent is read first.
-    ///
-    /// A reader that already runs for another agent passed this one's events before
-    /// it was watched, and its cursor is on: the reader kept them (bounded, per host),
-    /// and they are given back here, to go to the row in order, so an agent that is
-    /// still waiting at a prompt is not Unknown until another event comes. The
-    /// numbers of a restored row start from its first report.
-    pub(crate) fn verify(
-        &self,
-        key: &SessionKey,
-        marker: Option<&LaunchToken>,
-        launches: &[tauminus_app::PaneLaunch],
-    ) -> bool {
-        let Some((token, _pane)) = self.discovery_identity(key, marker, launches) else {
-            return false;
-        };
-        // The key goes in and the retained history goes to the use case in one step
-        // (under the set's lock): the history is the front of the key's queue, and
-        // every live line of the key, which can only come after, is behind it. The
-        // row, when it is made, takes the whole queue in order, under one lock.
-        self.sources
-            .watched
-            .watch_and_hand(&key.host, &token, |early| {
-                self.sessions.replay(&key.host, &token, early);
-            });
-        true
-    }
-
-    /// The second step: the row, from the link state as it was read (`lost`), and
-    /// what the reader kept for the key.
-    pub(crate) fn adopt(
-        &self,
-        key: &SessionKey,
-        marker: Option<&LaunchToken>,
-        launches: &[tauminus_app::PaneLaunch],
-        cli: Option<AgentCli>,
-        lost: bool,
-        witness: u64,
-    ) {
-        // A row made while the link is down is stale at once. The host's own loss
-        // is the link watcher's to set (it is the one writer of it, so the order of
-        // a read here and a pass of the watcher cannot leave a loss behind a link that
-        // is up), and its first pass does it from the link as it is.
-        if self.discover(key, marker, launches, cli, witness) && lost {
-            self.sessions.mark_stale(key);
-        }
-    }
-
-    /// Makes the bare row of the restart discovery, if it applies: see
-    /// [`Self::restore`]. `true` when a row was made. A record that is there
-    /// already (Duplicate) keeps what it has.
-    pub(crate) fn discover(
-        &self,
-        key: &SessionKey,
-        marker: Option<&LaunchToken>,
-        launches: &[tauminus_app::PaneLaunch],
-        cli: Option<AgentCli>,
-        witness: u64,
-    ) -> bool {
-        let Some((token, pane)) = self.discovery_identity(key, marker, launches) else {
-            return false;
-        };
-        self.sessions
-            .restored(key.clone(), token, pane, cli, witness)
-            .is_ok()
-    }
-
-    /// Shows `pane` of `window` of the control client `control` and enrols its
-    /// stream where its launch tag says it belongs: see
-    /// [`AgentSessions::show_pane`], the one path a pane's stream takes.
-    pub(crate) async fn show_pane(
-        &self,
-        tmux: &tauminus_app::TmuxSessions,
-        control: tauminus_app::ControlId,
-        window: tauminus_domain::WindowId,
-        pane: tauminus_domain::PaneId,
-        size: TerminalSize,
-        sink: impl tauminus_app::ports::OutputSink,
-    ) -> Result<SessionId, tauminus_app::TmuxError> {
-        self.sessions
-            .show_pane(tmux, &*self.screens, control, window, pane, size, sink)
-            .await
-    }
-
-    /// [`AgentSessions::enroll_after`] with this state's screen model.
-    #[cfg(test)]
-    pub(crate) async fn enroll_after(
-        &self,
-        read: impl Future<Output = Option<tauminus_app::PaneLaunch>>,
-        session: SessionId,
-        stream: &tauminus_app::agents::StreamHandle,
-        size: TerminalSize,
-        held: &tauminus_app::agents::HeldTap,
-    ) {
-        self.sessions
-            .enroll_after(read, session, stream, &*self.screens, size, held)
-            .await;
-    }
-
-    /// [`AgentSessions::enroll_launch`] with this state's screen model.
-    #[cfg(test)]
-    pub(crate) fn enroll_launch(
-        &self,
-        launch: Option<tauminus_app::PaneLaunch>,
-        session: SessionId,
-        stream: &tauminus_app::agents::StreamHandle,
-        size: TerminalSize,
-        held: &tauminus_app::agents::HeldTap,
-    ) {
-        self.sessions
-            .enroll_launch(launch, session, stream, &*self.screens, size, held);
-    }
-
-    /// Makes the records of `host` follow its link. An agent starts over the
-    /// shared connection of the host, so the host monitor is started for it
-    /// (it does not prompt or reset a link in use), and a drop of that
-    /// connection is then seen: the records stay and go stale (9.2-R13). The
-    /// helper is looked for and the feeds are started before this returns.
-    pub(crate) async fn watch_host(
-        &self,
-        hosts: &crate::hosts::Hosts,
-        links: &crate::host_links::SavedLinks,
-        host: &HostRef,
-    ) {
-        if let Some(status) = self.track_host(hosts, links, host).await {
-            start_feeds(&self.sessions, &self.sources, &self.feeds, host, status).await;
-        }
-    }
-
-    /// The part of [`Self::watch_host`] that does not wait for the host: starts the
-    /// monitor, puts the host's records and feeds on its link, and gives the
-    /// link's status. `None` for a host that is not a saved one (this computer,
-    /// or one the book does not hold): nothing is watched or started for it.
-    async fn track_host(
-        &self,
-        hosts: &crate::hosts::Hosts,
-        links: &crate::host_links::SavedLinks,
-        host: &HostRef,
-    ) -> Option<tokio::sync::watch::Receiver<tauminus_app::host_links::LinkStatus>> {
-        let HostRef::Saved(id) = host else {
-            return None;
-        };
-        let monitor = crate::host_links::start_after_open(hosts, links, id).await?;
-        tauri::async_runtime::spawn(monitor);
-        let (status, incarnation) = links.status_with_incarnation(id)?;
-        self.follow_link(id, host, &status, incarnation);
-        Some(status)
-    }
-
-    /// Puts the watcher, the relink task and the feeds of `id` on the link `status`
-    /// is of. The registrations are by the link's channel: for the one they are
-    /// made for they stay (a reconnect is a change of the link's state), and for
-    /// another they are replaced, even while a task of the old one still runs.
-    fn follow_link(
-        &self,
-        id: &HostId,
-        host: &HostRef,
-        status: &tokio::sync::watch::Receiver<tauminus_app::host_links::LinkStatus>,
-        incarnation: u64,
-    ) {
-        // A link whose entry is gone (the host was removed) has nothing to follow:
-        // what a watcher of it would do on its way out is done by the one that
-        // followed it before, and a restore registers its own link.
-        if status.has_changed().is_err() {
-            return;
-        }
-        self.watching.ensure(id, incarnation, || {
-            self.sessions.watch_link(id.clone(), status.clone())
-        });
-        // Helper discovery and the journal reader depend on the link, which may not
-        // be usable yet (a cold restore: the shared connection is still being made),
-        // so they are driven again each time it comes up.
-        bind_feeds(&self.feeds, id, status, incarnation);
-        self.relinking.ensure(id, incarnation, || {
-            spawn_relink(
-                Arc::clone(&self.sessions),
-                Arc::clone(&self.sources),
-                Arc::clone(&self.feeds),
-                host.clone(),
-                status.clone(),
-            )
-        });
-    }
-
     /// Ends every list subscription, as when the view reloads.
     pub(crate) fn clear_streams(&self) {
         for task in self
@@ -806,351 +333,6 @@ impl AgentsState {
             .drain(..)
         {
             task.abort();
-        }
-    }
-}
-
-/// A journal source that hands the stream's consumer over in the step that
-/// opens the stream: the rows say hooks are read from then on, and what the
-/// stream passes has a consumer from its first byte.
-///
-/// The consumer must exist before the stream can end. A stream that opens, has
-/// its bytes ready and then ends is read to its end in the one poll that
-/// opened it, so a consumer started by a task that notices the open later is
-/// started after the lines were passed, and they are lost with the reader's
-/// position already past them. Here the receiver of the stream's channel goes
-/// to the use case ([`AgentSessions::follow_journal`]) inside `open`, before
-/// `open` returns the stream, so every item the reader sends has a consumer
-/// that drains the channel to its end.
-///
-/// A host that cannot open a stream is not marked stale again and again: no
-/// consumer is started for it.
-struct Announcing {
-    inner: Arc<dyn AgentEventSource>,
-    sessions: std::sync::Weak<AgentSessions>,
-    host: HostRef,
-    /// The receiver for the stream about to open, and the consumer of the one
-    /// that did.
-    slot: Mutex<Consumer>,
-}
-
-#[derive(Default)]
-struct Consumer {
-    items: Option<tokio::sync::mpsc::Receiver<tauminus_app::ports::JournalItem>>,
-    follower: Option<tokio::task::JoinHandle<()>>,
-}
-
-impl Drop for Consumer {
-    /// A reader that is aborted (its host removed) takes its follower with it
-    /// instead of leaving it to drain what was buffered. What the use case applies
-    /// does not depend on this: a follower that a newer one replaced is dropped
-    /// there by its identity.
-    fn drop(&mut self) {
-        if let Some(follower) = self.follower.take() {
-            follower.abort();
-        }
-    }
-}
-
-impl Announcing {
-    fn new(
-        inner: Arc<dyn AgentEventSource>,
-        sessions: std::sync::Weak<AgentSessions>,
-        host: HostRef,
-    ) -> Self {
-        Self {
-            inner,
-            sessions,
-            host,
-            slot: Mutex::default(),
-        }
-    }
-
-    fn slot(&self) -> std::sync::MutexGuard<'_, Consumer> {
-        self.slot.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// The receiver the next stream's consumer will drain.
-    fn arm(&self, items: tokio::sync::mpsc::Receiver<tauminus_app::ports::JournalItem>) {
-        *self.slot() = Consumer {
-            items: Some(items),
-            follower: None,
-        };
-    }
-
-    /// The consumer of the stream that opened, if one did. It ends when the
-    /// channel's sender is dropped, after it has handled every item sent.
-    fn take_follower(&self) -> Option<tokio::task::JoinHandle<()>> {
-        self.slot().follower.take()
-    }
-}
-
-impl AgentEventSource for Announcing {
-    fn open<'a>(
-        &'a self,
-        host: &'a HostRef,
-        from: Option<tauminus_domain::agent_journal::Position>,
-    ) -> BoxFuture<'a, Result<Box<dyn tauminus_app::ports::JournalStream>, EventSourceError>> {
-        Box::pin(async move {
-            let stream = self.inner.open(host, from).await?;
-            // No await from here to the return: the consumer is installed in
-            // the step that hands the stream out.
-            let Some(sessions) = self.sessions.upgrade() else {
-                return Err(EventSourceError::NotConnected);
-            };
-            let mut slot = self.slot();
-            if let Some(items) = slot.items.take() {
-                slot.follower = Some(sessions.follow_journal(self.host.clone(), items));
-            }
-            Ok(stream)
-        })
-    }
-}
-
-/// Reads the journal of `host` for as long as the use case lives, one stream
-/// after another. Each stream that opens has its own channel, whose consumer
-/// is the use case's follower, started as the stream opens (see [`Announcing`]):
-/// the rows say hooks are read while it is open, and are stale by a gap when it
-/// ends. The reader keeps its position, which moves only over lines it has
-/// passed to the channel, and the follower handles every item before it ends,
-/// so a stream continues after the last line applied. A host that refuses the
-/// stream is asked again after a longer wait.
-async fn read_journal(
-    sessions: std::sync::Weak<AgentSessions>,
-    host: HostRef,
-    source: Arc<dyn AgentEventSource>,
-    watched: Watched,
-    retry: std::time::Duration,
-    nudge: Arc<tokio::sync::Notify>,
-) {
-    let mut reader = JournalReader::new(host.clone(), watched, None);
-    let announcing = Announcing::new(source, sessions.clone(), host);
-    // The wait between streams doubles from `retry` up to 60 times it (5 s up to
-    // 5 min), so a helper that ends its stream at once is not opened again every
-    // few seconds; a stream that ran for 6 times `retry` (30 s) was a working
-    // one, and the wait starts again from `retry`.
-    let mut delay = retry;
-    let cap = retry * JOURNAL_BACKOFF_CAP;
-    loop {
-        if sessions.strong_count() == 0 {
-            return;
-        }
-        let began = tokio::time::Instant::now();
-        let (to, items) = journal_channel();
-        announcing.arm(items);
-        let ended = reader.read(&announcing, &to).await;
-        // The sender goes first: the follower ends when it has handled what
-        // was sent, and only then is the stream's end applied to the rows.
-        drop(to);
-        if let Some(follower) = announcing.take_follower() {
-            let _ = follower.await;
-        }
-        if began.elapsed() >= retry * JOURNAL_STABLE_FACTOR {
-            delay = retry;
-        }
-        let wait = match ended {
-            ReadEnd::Closed => return,
-            ReadEnd::Failed(EventSourceError::Refused(_)) => delay * JOURNAL_REFUSED_FACTOR,
-            ReadEnd::Ended | ReadEnd::Failed(_) => delay,
-        }
-        .min(cap);
-        // The link coming back ends the wait: the stream opens at once.
-        let nudged = tokio::select! {
-            () = tokio::time::sleep(wait) => false,
-            () = nudge.notified() => true,
-        };
-        if nudged {
-            delay = retry;
-        } else if !matches!(ended, ReadEnd::Failed(EventSourceError::NotConnected)) {
-            // A link that is down is no reason to wait longer next time: nothing
-            // was asked of the host, and the wait must not outlast the outage.
-            delay = (delay * 2).min(cap);
-        }
-    }
-}
-
-/// Binds the feeds of `id` to the link incarnation `status` is of. Feeds of an
-/// older incarnation (the host was removed and added again while they ran) are
-/// ended and forgotten: a task that runs is otherwise left alone, and the old
-/// one would be taken for the new link's until its own end took it away. A probe
-/// of the old incarnation that is still under way is dropped by its ticket. A
-/// caller of an older incarnation than the bound one changes nothing.
-fn bind_feeds(
-    feeds: &Mutex<std::collections::HashMap<HostId, Feeds>>,
-    id: &HostId,
-    status: &tokio::sync::watch::Receiver<tauminus_app::host_links::LinkStatus>,
-    incarnation: u64,
-) {
-    let mut feeds = feeds.lock().unwrap_or_else(PoisonError::into_inner);
-    let feed = feeds.entry(id.clone()).or_default();
-    if feed.incarnation > incarnation {
-        return;
-    }
-    match &feed.link {
-        Some(bound) if bound.same_channel(status) => {}
-        Some(_) => {
-            for task in [feed.process.take(), feed.journal.take()]
-                .into_iter()
-                .flatten()
-            {
-                task.abort();
-            }
-            feed.nudge = Arc::default();
-            feed.probes += 1;
-            feed.link = Some(status.clone());
-        }
-        None => feed.link = Some(status.clone()),
-    }
-    feed.incarnation = incarnation;
-}
-
-/// Starts the process check of `host` and, where a helper was verified on
-/// it, its journal reader, once each: a task that has ended is started
-/// again. A host with no verified helper says so on its rows, and no hook is
-/// read. Both tasks end with the host: when its link status channel closes
-/// (the host was removed), they are aborted, which drops an open journal
-/// stream and so stops the helper.
-pub(crate) async fn start_feeds(
-    sessions: &Arc<AgentSessions>,
-    sources: &Sources,
-    feeds: &Mutex<std::collections::HashMap<HostId, Feeds>>,
-    host: &HostRef,
-    mut status: tokio::sync::watch::Receiver<tauminus_app::host_links::LinkStatus>,
-) {
-    let HostRef::Saved(id) = host else {
-        return;
-    };
-    let ticket = {
-        let mut feeds = feeds.lock().unwrap_or_else(PoisonError::into_inner);
-        let feed = feeds.entry(id.clone()).or_default();
-        // The feeds are of one link incarnation. A call for another one than they
-        // are bound to is the old link's, which a removed and added host replaced:
-        // it starts nothing.
-        if !feed
-            .link
-            .get_or_insert_with(|| status.clone())
-            .same_channel(&status)
-        {
-            return;
-        }
-        feed.probes += 1;
-        feed.probes
-    };
-    let helper = sources.helper.path(host).await;
-    let reader = match (&helper, &sources.journal) {
-        (Some(_), Some(source)) => Some(Arc::clone(source)),
-        _ => None,
-    };
-    let mut feeds = feeds.lock().unwrap_or_else(PoisonError::into_inner);
-    let feed = feeds.entry(id.clone()).or_default();
-    // A probe that began later answers for a newer connection: this answer is
-    // older than the one that is in hand or on its way, and says nothing.
-    if feed.probes != ticket {
-        return;
-    }
-    sessions.set_helper_known(host, reader.is_some());
-    let mut started = false;
-    if let Some(check) = &sources.process
-        && feed
-            .process
-            .as_ref()
-            .is_none_or(tokio::task::JoinHandle::is_finished)
-    {
-        started = true;
-        feed.process =
-            Some(sessions.follow_processes(host.clone(), Arc::clone(check), sources.process_every));
-    }
-    if let Some(source) = reader {
-        let running = feed
-            .journal
-            .as_ref()
-            .is_some_and(|task| !task.is_finished());
-        if running {
-            // A reader that runs is left alone, and told the link is up.
-            feed.nudge.notify_one();
-        } else {
-            started = true;
-            feed.journal = Some(tokio::spawn(read_journal(
-                Arc::downgrade(sessions),
-                host.clone(),
-                source,
-                sources.watched.clone(),
-                sources.journal_retry,
-                Arc::clone(&feed.nudge),
-            )));
-        }
-    }
-    // The tasks go with the host.
-    if started {
-        let ends: Vec<_> = [&feed.process, &feed.journal]
-            .into_iter()
-            .flatten()
-            .map(tokio::task::JoinHandle::abort_handle)
-            .collect();
-        tokio::spawn(async move {
-            while status.changed().await.is_ok() {}
-            for end in ends {
-                end.abort();
-            }
-        });
-    }
-}
-
-/// Whether the link to a host can be used: up, with its state read or not.
-fn link_usable(status: &tauminus_app::host_links::LinkStatus) -> bool {
-    matches!(
-        status,
-        tauminus_app::host_links::LinkStatus::Connected(_)
-            | tauminus_app::host_links::LinkStatus::StateUnavailable(_)
-    )
-}
-
-/// Drives the feeds of `host` again each time its link becomes usable (the first
-/// time it comes up, and after each loss): the locator probes the host on the new
-/// connection, which it does at once since its verdict belongs to a connection, and
-/// the journal reader starts if a helper is verified. A feed that runs is left
-/// alone, so there is one reader per host. The task ends with the link's status
-/// channel.
-pub(crate) fn spawn_relink(
-    sessions: Arc<AgentSessions>,
-    sources: Arc<Sources>,
-    feeds: Arc<Mutex<std::collections::HashMap<HostId, Feeds>>>,
-    host: HostRef,
-    mut status: tokio::sync::watch::Receiver<tauminus_app::host_links::LinkStatus>,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut was_usable = link_usable(&status.borrow_and_update());
-        while status.changed().await.is_ok() {
-            let usable = link_usable(&status.borrow_and_update());
-            if usable && !was_usable {
-                drive_feeds(&sessions, &sources, &feeds, &host, status.clone()).await;
-                // What the link is now, after the probe: a loss during it is a
-                // rise to come, and a change this task has not looked at is
-                // still pending.
-                was_usable = link_usable(&status.borrow());
-            } else {
-                was_usable = usable;
-            }
-        }
-    })
-}
-
-/// [`start_feeds`], again for as long as the link changes under it: a probe takes
-/// up to 15 s, and a link that dropped and came back during it is a connection the
-/// probe did not see, which the watch reports as one change. The one place the
-/// feeds are driven from, so a restore and a rise are judged the same way.
-pub(crate) async fn drive_feeds(
-    sessions: &Arc<AgentSessions>,
-    sources: &Sources,
-    feeds: &Mutex<std::collections::HashMap<HostId, Feeds>>,
-    host: &HostRef,
-    mut status: tokio::sync::watch::Receiver<tauminus_app::host_links::LinkStatus>,
-) {
-    loop {
-        status.borrow_and_update();
-        start_feeds(sessions, sources, feeds, host, status.clone()).await;
-        if !status.has_changed().unwrap_or(false) {
-            return;
         }
     }
 }
@@ -1255,71 +437,14 @@ fn no_link() -> AgentRuntimeError {
     AgentRuntimeError::Unavailable("The host is not connected.".into())
 }
 
-/// The runtime of a build where the saved hosts or the host checks could not
-/// be read: it starts nothing and says why.
-pub(crate) struct Offline(pub(crate) String);
-
-impl AgentRuntime for Offline {
-    fn start<'a>(
-        &'a self,
-        _start: &'a AgentStart,
-    ) -> BoxFuture<'a, Result<AgentStarted, AgentRuntimeError>> {
-        Box::pin(async { Err(AgentRuntimeError::Unavailable(self.0.clone())) })
-    }
-
-    fn cancel<'a>(
-        &'a self,
-        _key: &'a SessionKey,
-        _cli: Option<AgentCli>,
-        _pane: Option<LaunchPane>,
-        _launch: Option<&'a LaunchToken>,
-    ) -> BoxFuture<'a, Result<(), AgentRuntimeError>> {
-        Box::pin(async { Err(AgentRuntimeError::Unavailable(self.0.clone())) })
-    }
-
-    fn locate_pane<'a>(
-        &'a self,
-        _key: &'a SessionKey,
-        _launch: Option<&'a LaunchToken>,
-    ) -> BoxFuture<'a, Result<Option<LaunchPane>, AgentRuntimeError>> {
-        Box::pin(async { Err(AgentRuntimeError::Unavailable(self.0.clone())) })
-    }
-
-    fn reconcile_one<'a>(
-        &'a self,
-        _host: &'a HostRef,
-        _binding: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<Option<Reconciled>, AgentRuntimeError>> {
-        Box::pin(async { Ok(None) })
-    }
-
-    fn host_removed(&self, _host: &HostRef) {}
-}
-
 impl From<AgentError> for CommandError {
     fn from(error: AgentError) -> Self {
         let code = match &error {
             AgentError::Cap => ErrorCode::LimitReached,
-            AgentError::NotFound | AgentError::Runtime(AgentRuntimeError::NotFound) => {
-                ErrorCode::NotFound
-            }
+            AgentError::NotFound => ErrorCode::NotFound,
             AgentError::Duplicate => ErrorCode::Internal,
-            AgentError::NoConversation
-            | AgentError::Orchestration(
-                OrchestrationError::NotAuthorized
-                | OrchestrationError::Revoked
-                | OrchestrationError::CrossHostDenied
-                | OrchestrationError::CrossProjectDenied
-                | OrchestrationError::ModeExceedsParent,
-            ) => ErrorCode::NotAllowed,
-            AgentError::Orchestration(
-                OrchestrationError::HostMismatch | OrchestrationError::MissingProject,
-            ) => ErrorCode::InvalidArgument,
             AgentError::Runtime(AgentRuntimeError::Unavailable(_)) => ErrorCode::Unsupported,
             AgentError::Runtime(AgentRuntimeError::Failed(_)) => ErrorCode::LaunchFailed,
-            AgentError::Runtime(
-                AgentRuntimeError::MayExist(_) | AgentRuntimeError::Full { .. },
-            ) => ErrorCode::Unconfirmed,
         };
         Self::new(code, error.to_string())
     }
@@ -1334,16 +459,6 @@ pub(crate) struct AgentKeyView {
     pub(crate) host_id: Option<String>,
     pub(crate) instance: String,
     pub(crate) runtime_id: String,
-}
-
-/// The session the caller can attach and its current access when orchestration was requested.
-#[derive(Serialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct AgentStartResultView {
-    #[serde(flatten)]
-    key: AgentKeyView,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    orchestration_active: Option<bool>,
 }
 
 impl From<&SessionKey> for AgentKeyView {
@@ -1503,11 +618,7 @@ pub(crate) struct AgentRowView {
     pub(crate) conversation: Option<String>,
     /// What reports status on the session's host.
     pub(crate) tracked: String,
-    /// The tmux pane the agent runs in (`%N` without the `%`), or `null` when
-    /// it is not known: the pane a row focuses among its tab's panes.
-    pub(crate) pane: Option<u32>,
-    /// Stable chronological sort key, compared lexically. A tmux session number
-    /// breaks ties only within its host and server.
+    /// Stable chronological sort key, compared lexically.
     pub(crate) start_order: String,
 }
 
@@ -1570,7 +681,6 @@ impl From<&AgentRow> for AgentRowView {
             cancel_report: row.cancel_report,
             conversation: row.conversation.as_ref().map(|c| c.as_str().to_owned()),
             tracked: row.tracking.describe(),
-            pane: row.pane.map(|pane| pane.0),
             start_order: row.order.clone(),
         }
     }
@@ -1631,52 +741,6 @@ impl AgentListEventView {
     }
 }
 
-/// Opt in to the project's backend-owned orchestration policy for this run.
-#[derive(Debug, Clone, Deserialize, Type)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct OrchestrationStartView {
-    // Earlier clients sent a count. It has no effect on the project's grant.
-    #[serde(rename = "maxWorkers", default)]
-    #[specta(skip)]
-    _legacy_count: Option<serde::de::IgnoredAny>,
-}
-
-/// Active orchestration grant for a parent agent session.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct OrchestrationGrantView {
-    pub(crate) parent_session: AgentKeyView,
-    pub(crate) project_id: String,
-    pub(crate) host_id: Option<String>,
-    pub(crate) parent_mode: LaunchModeView,
-    pub(crate) setup_commands: Vec<String>,
-}
-
-/// Request from an authorized parent session to start a worker agent.
-#[derive(Debug, Clone, Deserialize, Type)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-#[expect(
-    dead_code,
-    reason = "the rejected webview command retains its wire shape for existing clients"
-)]
-pub(crate) struct WorkerSpawnView {
-    pub(crate) parent_session: AgentKeyView,
-    pub(crate) host_id: Option<String>,
-    pub(crate) project_id: String,
-    pub(crate) cli: String,
-    #[serde(default)]
-    #[specta(optional)]
-    pub(crate) mode: Option<LaunchModeView>,
-    #[serde(default)]
-    pub(crate) args: Vec<String>,
-    #[serde(default)]
-    #[specta(optional)]
-    pub(crate) folder: Option<String>,
-    #[serde(default)]
-    #[specta(optional)]
-    pub(crate) executable: Option<String>,
-}
-
 /// What to start.
 #[derive(Debug, Clone, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1692,10 +756,6 @@ pub(crate) struct AgentStartView {
     pub(crate) folder: Option<String>,
     /// The executable of a custom command.
     pub(crate) executable: Option<String>,
-    /// Optional orchestration authorization for this run (spec 26-R5).
-    #[serde(default)]
-    #[specta(optional)]
-    pub(crate) orchestration: Option<OrchestrationStartView>,
 }
 
 impl TryFrom<AgentStartView> for StartRequest {
@@ -1703,7 +763,6 @@ impl TryFrom<AgentStartView> for StartRequest {
 
     fn try_from(view: AgentStartView) -> Result<Self, CommandError> {
         let invalid = |what: String| CommandError::new(ErrorCode::InvalidArgument, what);
-        let orchestration = view.orchestration.map(|_| OrchestrationStart::default());
         Ok(Self {
             host: host_ref(view.host_id.as_deref())?,
             cli: AgentCli::from_id(&view.cli)
@@ -1716,262 +775,13 @@ impl TryFrom<AgentStartView> for StartRequest {
                 .transpose()?,
             folder: view.folder,
             executable: view.executable,
-            orchestration,
         })
     }
 }
 
 pub(crate) mod policy;
 
-/// Starts an agent in a new runtime session and answers with its key. The
-/// session opens without agent forwarding and gets no password fill or
-/// vault secret (27-R8).
-#[tauri::command]
-#[specta::specta]
-pub(crate) async fn agent_start<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    agents: State<'_, AgentsState>,
-    projects: State<'_, crate::projects::ProjectsState>,
-    hosts: State<'_, crate::hosts::Hosts>,
-    state_db: State<'_, crate::settings::StateDb>,
-    links: State<'_, Arc<crate::host_links::SavedLinks>>,
-    request: AgentStartView,
-) -> Result<AgentStartResultView, CommandError> {
-    let selection = request.task_checkout.clone();
-    let mut request: StartRequest = request.try_into()?;
-    let host = request.host.clone();
-    let mut link = launch_link(&hosts, &links, &host).await?;
-    let store = state_db.store.as_ref().ok();
-    request.mode = policy::interactive_mode(store, &request).await;
-    let requested_access = request.orchestration.is_some();
-    if requested_access && selection.is_some() {
-        return Err(CommandError::new(
-            ErrorCode::NotAllowed,
-            "Worktree and worker access starts from the project's own checkout. Start the agent from the project instead of a task checkout.",
-        ));
-    }
-    let selected = if let Some(selection) = selection {
-        let (guard, pin) = selection.agent_target(&projects, &request).await?;
-        link.as_mut()
-            .ok_or_else(|| crate::projects::invalid("Task tmux launch needs a saved host."))?
-            .1 = Some(pin);
-        Some(guard)
-    } else {
-        None
-    };
-    let checked = if requested_access {
-        Some(consent::approve_parent(&app, &agents, projects.projects()?, &mut request).await?)
-    } else {
-        None
-    };
-
-    let sessions = Arc::clone(&agents.sessions);
-    // The start runs on its own task: a call that is dropped between the
-    // host making the session and the record being made would otherwise
-    // leave a session running that the list does not show.
-    let started = tauri::async_runtime::spawn(async move {
-        let _selected = selected;
-        if let Some(checked) = checked {
-            let ticket = tauminus_agents::runtime::run_channel_ticket()?;
-            let (parent, receiver) = sessions
-                .start_with_run_receiver(request, link, checked, ticket)
-                .await?;
-            if let Some(receiver) = receiver {
-                tauri::async_runtime::spawn(serve_run_requests(app, receiver));
-            }
-            Ok(parent)
-        } else {
-            sessions.start_in_checkout(request, link, None).await
-        }
-    })
-    .await
-    .map_err(|error| CommandError::new(ErrorCode::Internal, error.to_string()))?;
-    followed(&agents, &hosts, &links, &host, &started).await;
-    let key = started?;
-    Ok(AgentStartResultView {
-        key: (&key).into(),
-        orchestration_active: requested_access.then(|| agents.sessions.orchestration_active(&key)),
-    })
-}
-
-async fn serve_run_requests<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    mut receiver: tauminus_app::agents::run_requests::RunReceiver,
-) {
-    while let Some(delivery) = receiver.next().await {
-        let outcome = match dispatch_run_request(&app, &delivery.request).await {
-            Ok(_) => RunOutcome::Completed,
-            Err((outcome, _)) => outcome,
-        };
-        delivery.reply(outcome);
-    }
-}
-
-#[derive(Serialize)]
-#[serde(untagged)]
-enum NativeRunResult {
-    Worker(AgentKeyView),
-    Worktree(crate::projects::OrchestratedTaskWorktreeView),
-}
-
-fn run_preflight_error(error: impl Into<CommandError>) -> (RunOutcome, CommandError) {
-    (RunOutcome::Refused, error.into())
-}
-
-async fn dispatch_run_request<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
-    received: &tauminus_app::agents::run_requests::RunRequest,
-) -> Result<NativeRunResult, (RunOutcome, CommandError)> {
-    use tauminus_app::agents::run_requests::RunOperation;
-    let agents = app.state::<AgentsState>();
-    let projects = app.state::<crate::projects::ProjectsState>();
-    let projects = projects.projects().map_err(run_preflight_error)?;
-    let grant = received
-        .caller()
-        .grant(&agents.sessions)
-        .map_err(run_preflight_error)?;
-    match received.operation() {
-        RunOperation::StartWorker { .. } => {
-            let hosts = app.state::<crate::hosts::Hosts>();
-            let links = app.state::<Arc<crate::host_links::SavedLinks>>();
-            let link = launch_link(&hosts, &links, &grant.host_id)
-                .await
-                .map_err(run_preflight_error)?;
-            let checkout = projects
-                .received_worker_checkout(&agents.sessions, received)
-                .await
-                .map_err(|e| run_preflight_error(crate::projects::worktree_error(e)))?;
-            let started = received
-                .start_worker(&agents.sessions, link, checkout)
-                .await;
-            followed(&agents, &hosts, &links, &grant.host_id, &started).await;
-            let key = started.map_err(|e| (RunOutcome::from(&e), CommandError::from(e)))?;
-            Ok(NativeRunResult::Worker((&key).into()))
-        }
-        RunOperation::CreateWorktree { .. } => {
-            let result = projects
-                .create_received_worktree(&agents.sessions, received)
-                .await;
-            // A checkout can be registered even if its setup did not finish.
-            // Delivery to the desktop never changes the caller's outcome.
-            if matches!(
-                &result,
-                Ok(_)
-                    | Err(tauminus_app::TaskWorktreeError::CreatedSetup { .. }
-                        | tauminus_app::TaskWorktreeError::CheckoutIncomplete { .. })
-            ) {
-                app.state::<crate::lifecycle::LifecycleState>().send(
-                    crate::lifecycle::LifecycleEvent::TaskWorktreesChanged {
-                        project_id: grant.project_id.as_str().to_owned(),
-                    },
-                );
-            }
-            result
-                .map(|tree| NativeRunResult::Worktree(tree.into()))
-                .map_err(|e| (RunOutcome::from(&e), crate::projects::worktree_error(e)))
-        }
-    }
-}
-
-/// A fake of the authenticated native receiver for desktop composition tests.
-#[cfg(test)]
-pub(crate) fn test_run_operation(
-    app: &tauri::App<tauri::test::MockRuntime>,
-    parent: &serde_json::Value,
-    operation: tauminus_app::agents::run_requests::RunOperation,
-) -> Result<serde_json::Value, serde_json::Value> {
-    use tauminus_app::agents::run_requests::VerifiedRunCaller;
-    let key: SessionKey = serde_json::from_value::<AgentKeyView>(parent.clone())
-        .unwrap()
-        .try_into()
-        .unwrap();
-    let sessions = &app.state::<AgentsState>().sessions;
-    let launch = sessions.row(&key).unwrap().agent.unwrap();
-    let (_connection, registration) = tokio::sync::watch::channel(());
-    let caller = VerifiedRunCaller::from_test_receiver(sessions, key, launch, registration);
-    tauri::async_runtime::block_on(async {
-        let request = sessions.test_receive_run_operation(caller, operation)?;
-        dispatch_run_request(app.handle(), &request)
-            .await
-            .map_err(|(_, error)| error)
-    })
-    .map(|result| serde_json::to_value(result).unwrap())
-    .map_err(|error: CommandError| serde_json::to_value(error).unwrap())
-}
-
-/// Returns the active orchestration grant for `parent_session`, if any.
-#[tauri::command]
-#[specta::specta]
-#[expect(clippy::needless_pass_by_value, reason = "Tauri injects command state")]
-pub(crate) fn agent_orchestration_grant(
-    agents: State<'_, AgentsState>,
-    parent_session: AgentKeyView,
-) -> Result<Option<OrchestrationGrantView>, CommandError> {
-    let key: SessionKey = parent_session.try_into()?;
-    let Some(grant) = agents.sessions.orchestration_grant(&key) else {
-        return Ok(None);
-    };
-    Ok(Some(OrchestrationGrantView {
-        parent_session: (&grant.parent_session).into(),
-        project_id: grant.project_id.as_str().to_owned(),
-        host_id: match &grant.host_id {
-            HostRef::Local => None,
-            HostRef::Saved(id) => Some(id.as_str().to_owned()),
-        },
-        parent_mode: grant.parent_mode.into(),
-        setup_commands: grant.setup_commands,
-    }))
-}
-
-/// Whether this session can still start workers and create task worktrees.
-#[tauri::command]
-#[specta::specta]
-#[expect(clippy::needless_pass_by_value, reason = "Tauri injects command state")]
-pub(crate) fn agent_orchestration_active(
-    agents: State<'_, AgentsState>,
-    parent_session: AgentKeyView,
-) -> Result<bool, CommandError> {
-    Ok(agents
-        .sessions
-        .orchestration_active(&parent_session.try_into()?))
-}
-
-/// Explicitly revokes an active orchestration grant (spec 26-R5).
-#[tauri::command]
-#[specta::specta]
-#[expect(clippy::needless_pass_by_value, reason = "Tauri injects command state")]
-pub(crate) fn agent_orchestration_revoke(
-    agents: State<'_, AgentsState>,
-    parent_session: AgentKeyView,
-) -> Result<bool, CommandError> {
-    let key: SessionKey = parent_session.try_into()?;
-    Ok(agents.sessions.revoke_orchestration(&key))
-}
-
-/// Ends a run's orchestration grant. Only the runtime can confirm a worker's exit.
-#[tauri::command]
-#[specta::specta]
-#[expect(clippy::needless_pass_by_value, reason = "Tauri injects command state")]
-pub(crate) fn agent_orchestration_end_run(
-    agents: State<'_, AgentsState>,
-    key: AgentKeyView,
-) -> Result<(), CommandError> {
-    let key: SessionKey = key.try_into()?;
-    Ok(agents.sessions.end_run(&key)?)
-}
-
-/// Webview commands carry no authenticated calling run.
-#[tauri::command]
-#[specta::specta]
-pub(crate) fn agent_orchestration_spawn_worker(
-    request: WorkerSpawnView,
-) -> Result<AgentKeyView, CommandError> {
-    drop(request);
-    Err(AgentError::Orchestration(OrchestrationError::NotAuthorized).into())
-}
-
-/// Capture the link under the host book lock. Watching the host and starting
-/// its feeds still follows only a start that made a session or may have done so.
+/// Capture the link under the host book lock.
 async fn launch_link(
     hosts: &crate::hosts::Hosts,
     links: &crate::host_links::SavedLinks,
@@ -1988,27 +798,6 @@ async fn launch_link(
     .await
     .map_err(|_| AgentError::Runtime(no_link()))?;
     Ok(Some(link))
-}
-
-/// A start that made a session, or may have, puts the host's records on its
-/// link: a drop of the link is seen for them.
-async fn followed(
-    agents: &AgentsState,
-    hosts: &crate::hosts::Hosts,
-    links: &crate::host_links::SavedLinks,
-    host: &HostRef,
-    started: &Result<SessionKey, AgentError>,
-) {
-    // A full host may have had sessions of earlier starts listed as rows.
-    let may_exist = matches!(
-        started,
-        Err(AgentError::Runtime(
-            AgentRuntimeError::MayExist(_) | AgentRuntimeError::Full { .. }
-        ))
-    );
-    if started.is_ok() || may_exist {
-        agents.watch_host(hosts, links, host).await;
-    }
 }
 
 /// Streams the Agents list of every host: every row, then each change.
@@ -2052,14 +841,8 @@ pub(crate) async fn agent_cancel(
     key: AgentKeyView,
 ) -> Result<(), CommandError> {
     let key = key.try_into()?;
-    let launch = agents.sessions.cancel(&key).await?;
-    // A new launch can take this key while the original Stop awaits its reply.
-    notices.cancel_if(&key, || {
-        agents
-            .sessions
-            .row(&key)
-            .is_some_and(|row| row.agent == launch)
-    });
+    agents.sessions.cancel(&key).await?;
+    notices.cancel(&key);
     Ok(())
 }
 
@@ -2083,30 +866,6 @@ pub(crate) async fn agent_answer(
         .sessions
         .answer_question(key.try_into()?, session.into(), revision, hotkey)
         .await?)
-}
-
-/// Starts the session's conversation again in a new session; the old row
-/// stays.
-#[tauri::command]
-#[specta::specta]
-pub(crate) async fn agent_resume(
-    agents: State<'_, AgentsState>,
-    hosts: State<'_, crate::hosts::Hosts>,
-    links: State<'_, Arc<crate::host_links::SavedLinks>>,
-    key: AgentKeyView,
-) -> Result<AgentKeyView, CommandError> {
-    let old: SessionKey = key.try_into()?;
-    let host = old.host.clone();
-    let link = launch_link(&hosts, &links, &host).await?;
-
-    let sessions = Arc::clone(&agents.sessions);
-    // As a start: it runs to its record even if this call is dropped.
-    let started =
-        tauri::async_runtime::spawn(async move { sessions.resume_on_link(&old, link).await })
-            .await
-            .map_err(|error| CommandError::new(ErrorCode::Internal, error.to_string()))?;
-    followed(&agents, &hosts, &links, &host, &started).await;
-    Ok((&started?).into())
 }
 
 #[derive(Debug, Serialize, Deserialize, Type)]

@@ -8,16 +8,15 @@ use std::sync::{Arc, Mutex, PoisonError};
 use serde::Serialize;
 use specta::Type;
 use tauminus_app::host_links::{
-    CheckedSnapshot, Fresh, HerdrScan, HostLinks, HostSnapshot, IncompleteState, JournalCursor,
-    LinkFailure, LinkSource, LinkStatus, TmuxSessionScan, TmuxVersionRead,
+    CheckedSignIn, Fresh, HostLinks, LinkFailure, LinkSource, LinkStatus,
 };
-use tauminus_app::ports::{BoxFuture, ExecError, SshConnection};
+use tauminus_app::ports::BoxFuture;
 use tauminus_app::vault::{Vault, VaultError};
-use tauminus_app::{Connections, HostBook, Login, LoginError, SshHosts};
+use tauminus_app::{Connections, HostBook, Login, LoginError};
 use tauminus_domain::reconnect::Failure;
 use tauminus_domain::{
-    ConnectionErrorClass, Freshness, HostConnection, HostId, HostRuntime, HostStatus, Inventory,
-    Known, Protocol, RuntimeKind, TmuxVersion, UserName,
+    ConnectionErrorClass, Freshness, HostConnection, HostId, HostStatus, Inventory, Protocol,
+    UserName,
 };
 use tauri::{Manager, State, ipc::Channel};
 
@@ -129,7 +128,6 @@ struct SavedSource {
     vault: Arc<Vault>,
     gate: sync::Gate,
     user: Option<UserName>,
-    access: Option<Arc<SshHosts>>,
 }
 
 impl SavedSource {
@@ -190,15 +188,8 @@ impl LinkSource for SavedSource {
         self.hosts.link_settings(host).auto_reconnect
     }
 
-    fn refresh<'a>(
-        &'a self,
-        host: &'a HostId,
-        connection: &'a Arc<dyn SshConnection>,
-    ) -> BoxFuture<'a, Result<CheckedSnapshot, String>> {
+    fn refresh<'a>(&'a self, host: &'a HostId) -> BoxFuture<'a, Result<CheckedSignIn, String>> {
         Box::pin(async move {
-            let Some(access) = &self.access else {
-                return Err("Remote session scanning is unavailable".into());
-            };
             let identity = self
                 .hosts
                 .identity(host)
@@ -211,55 +202,18 @@ impl LinkSource for SavedSource {
                     value.is_multiple_of(2) && matches!(revision.has_changed(), Ok(false))
                 })
             };
-            self.gate
-                .check_with(&self.hosts, host, identity.as_ref())
-                .await
-                .map_err(|error| error.message)?;
-            if !current() {
-                return Err("Saved host authorization changed during refresh".into());
+            // Twice: a change that lands during the first check fails the second.
+            for _ in 0..2 {
+                self.gate
+                    .check_with(&self.hosts, host, identity.as_ref())
+                    .await
+                    .map_err(|error| error.message)?;
+                if !current() {
+                    return Err("Saved host authorization changed during refresh".into());
+                }
             }
-            // With what a create would check, so the runtime axis can say
-            // why tmux makes no new session there before the person tries:
-            // a version too old, or a check that fails.
-            let (tmux, tmux_version) = access
-                .scan_tmux_state(host, connection)
-                .await
-                .map_err(|error| format!("Could not read tmux session state: {error}"))?;
-            if !current() {
-                return Err("Saved host authorization changed during refresh".into());
-            }
-            let additional = access.scan_snapshot_sources(host, connection).await;
-            self.gate
-                .check_with(&self.hosts, host, identity.as_ref())
-                .await
-                .map_err(|error| error.message)?;
-            if !current() {
-                return Err("Saved host authorization changed during refresh".into());
-            }
-            let result = snapshot_result(tmux, tmux_version, additional);
-            Ok(CheckedSnapshot::new(result, revisions))
+            Ok(CheckedSignIn::new(revisions))
         })
-    }
-}
-
-/// A failed Herdr or journal read keeps the tmux part and says why the rest
-/// is missing. An absent Herdr or journal is a complete snapshot.
-fn snapshot_result(
-    tmux: TmuxSessionScan,
-    tmux_version: TmuxVersionRead,
-    additional: Result<(HerdrScan, Option<JournalCursor>), ExecError>,
-) -> Result<HostSnapshot, IncompleteState> {
-    match additional {
-        Ok((herdr, journal)) => Ok(HostSnapshot {
-            tmux,
-            tmux_version,
-            herdr,
-            journal,
-        }),
-        Err(error) => Err(IncompleteState {
-            reason: error.to_string(),
-            tmux: Some(Arc::new(tmux)),
-        }),
     }
 }
 
@@ -267,7 +221,6 @@ pub(crate) fn manage<R: tauri::Runtime>(
     app: &tauri::App<R>,
     connections: Arc<Connections>,
     vault: Arc<Vault>,
-    access: Option<Arc<SshHosts>>,
 ) {
     app.manage(Arc::clone(&connections));
     let hosts = app.state::<Hosts>();
@@ -276,7 +229,6 @@ pub(crate) fn manage<R: tauri::Runtime>(
             let source = SavedSource {
                 hosts: Arc::clone(hosts),
                 vault,
-                access,
                 gate: app.state::<sync::Gate>().inner().clone(),
                 user: ssh::local_user()
                     .ok()
@@ -357,7 +309,7 @@ async fn control_link<F: Future<Output = bool>>(
     }
 }
 
-/// A saved host's status on its three axes (spec 2.4), as the view reads it.
+/// A saved host's status on its two axes (spec 2.4), as the view reads it.
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(
     tag = "kind",
@@ -367,13 +319,9 @@ async fn control_link<F: Future<Output = bool>>(
 pub(crate) enum LinkView {
     Status {
         connection: ConnectionView,
-        runtime: HostRuntimeView,
         freshness: FreshnessView,
-        /// Persistent runtimes (`"tmux"`, `"herdr"`) the live host snapshot
-        /// confirmed running; empty unless freshness is live.
-        runtimes: Vec<String>,
-        survives_logout: KnownView,
-        survives_reboot: KnownView,
+        /// Connected, and why the saved sign-in could not be confirmed.
+        unconfirmed: Option<String>,
     },
     /// The saved host was deleted; the stream ends.
     Removed,
@@ -410,35 +358,7 @@ pub(crate) enum ConnectionView {
     Disabled,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Type)]
-#[serde(
-    tag = "kind",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
-pub(crate) enum HostRuntimeView {
-    Unchecked,
-    Running {
-        version: Option<String>,
-    },
-    NotRunning,
-    /// tmux is not on the host and Herdr does not run: why, for the row.
-    NotInstalled {
-        reason: String,
-    },
-    NeedsUpdate {
-        /// The runtime to update, as `runtimes` names it: `tmux` or `herdr`.
-        name: String,
-        version: Option<String>,
-        /// Which runtime, and the range Tauminus supports, when known.
-        reason: Option<String>,
-    },
-    CheckFailed {
-        reason: String,
-    },
-}
-
-/// The eight connection error classes of spec 4.3.
+/// The seven connection error classes of spec 4.3.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum ErrorClassView {
@@ -448,7 +368,6 @@ pub(crate) enum ErrorClassView {
     HostKey,
     ProxyOrJump,
     MissingPermission,
-    RuntimeNeedsUpdate,
     UnsupportedPlatform,
 }
 
@@ -461,26 +380,7 @@ impl From<ConnectionErrorClass> for ErrorClassView {
             ConnectionErrorClass::HostKey => Self::HostKey,
             ConnectionErrorClass::ProxyOrJump => Self::ProxyOrJump,
             ConnectionErrorClass::MissingPermission => Self::MissingPermission,
-            ConnectionErrorClass::RuntimeNeedsUpdate => Self::RuntimeNeedsUpdate,
             ConnectionErrorClass::UnsupportedPlatform => Self::UnsupportedPlatform,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub(crate) enum KnownView {
-    Yes,
-    No,
-    Unknown,
-}
-
-impl From<Known> for KnownView {
-    fn from(known: Known) -> Self {
-        match known {
-            Known::Yes => Self::Yes,
-            Known::No => Self::No,
-            Known::Unknown => Self::Unknown,
         }
     }
 }
@@ -493,8 +393,8 @@ fn milliseconds(value: u64) -> f64 {
     value as f64
 }
 
-/// Folds link statuses into a [`HostStatus`]: connection and runtime come
-/// from each status, freshness from the order they arrive in.
+/// Folds link statuses into a [`HostStatus`]: the connection comes from each
+/// status, freshness from the order they arrive in.
 pub(crate) struct StatusTracker {
     status: HostStatus,
 }
@@ -506,30 +406,14 @@ impl StatusTracker {
         }
     }
 
-    /// The view of `link`, with `fresh` the shared record of the host's last
-    /// full state, so a late subscriber reads the same freshness and runtime.
+    /// The view of `link`, with `fresh` the shared record of when the host was
+    /// last confirmed, so a late subscriber reads the same freshness.
     pub(crate) fn update(&mut self, link: &LinkStatus, fresh: &Fresh) -> LinkView {
         let (connection, view) = connection_of(link);
         self.status.connection = connection;
-        match link {
-            LinkStatus::Connected(snapshot) => self.status.set_runtime(runtime_of(snapshot)),
-            // Connected, but the host's state could not be read: the
-            // connection stays and the runtime axis shows why (spec 2.4-R3).
-            LinkStatus::StateUnavailable(state) => {
-                self.status.set_runtime(HostRuntime::CheckFailed {
-                    reason: state.reason.clone(),
-                });
-            }
-            // Down: the runtime is the last one the host reported.
-            _ => {
-                if let Some(snapshot) = &fresh.snapshot {
-                    self.status.set_runtime(runtime_of(snapshot));
-                }
-            }
-        }
         // Live only while the link holds a fresh full state; otherwise the
         // time that state was last fresh, the same for every subscriber.
-        self.status.freshness = if matches!(link, LinkStatus::Connected(_)) {
+        self.status.freshness = if matches!(link, LinkStatus::Connected) {
             Freshness::Live
         } else {
             fresh
@@ -538,14 +422,6 @@ impl StatusTracker {
         };
         LinkView::Status {
             connection: view,
-            runtime: runtime_view(
-                &self.status.runtime,
-                match link {
-                    LinkStatus::Connected(snapshot) => Some(snapshot),
-                    LinkStatus::StateUnavailable(_) => None,
-                    _ => fresh.snapshot.as_ref(),
-                },
-            ),
             freshness: match self.status.freshness {
                 // The link records the read before it publishes it; the clock
                 // stands in only if it has not.
@@ -557,12 +433,10 @@ impl StatusTracker {
                 },
                 Freshness::NeverRead => FreshnessView::NeverRead,
             },
-            runtimes: match link {
-                LinkStatus::Connected(snapshot) => persistent_runtimes(snapshot),
-                _ => Vec::new(),
+            unconfirmed: match link {
+                LinkStatus::StateUnavailable(reason) => Some(reason.clone()),
+                _ => None,
             },
-            survives_logout: self.status.survival.logout.into(),
-            survives_reboot: self.status.survival.reboot.into(),
         }
     }
 }
@@ -578,7 +452,7 @@ fn connection_of(link: &LinkStatus) -> (HostConnection, ConnectionView) {
             HostConnection::Connecting,
             ConnectionView::Connecting { syncing: true },
         ),
-        LinkStatus::Connected(_) | LinkStatus::StateUnavailable(_) => {
+        LinkStatus::Connected | LinkStatus::StateUnavailable(_) => {
             (HostConnection::Connected, ConnectionView::Connected)
         }
         LinkStatus::Reconnecting {
@@ -630,73 +504,6 @@ fn connection_of(link: &LinkStatus) -> (HostConnection, ConnectionView) {
     }
 }
 
-/// The runtime axis as the view reads it; `source` is the snapshot it came
-/// from, which names the runtime that needs an update.
-fn runtime_view(runtime: &HostRuntime, source: Option<&Arc<HostSnapshot>>) -> HostRuntimeView {
-    match runtime {
-        HostRuntime::Unchecked => HostRuntimeView::Unchecked,
-        HostRuntime::Running { version } => HostRuntimeView::Running {
-            version: version.clone(),
-        },
-        HostRuntime::NotRunning => HostRuntimeView::NotRunning,
-        HostRuntime::NotInstalled => HostRuntimeView::NotInstalled {
-            reason: "tmux is not installed, or not on the login shell's PATH".to_owned(),
-        },
-        HostRuntime::NeedsUpdate { runtime, version } => HostRuntimeView::NeedsUpdate {
-            name: runtime_name(*runtime).to_owned(),
-            version: version.clone(),
-            reason: match runtime {
-                RuntimeKind::Herdr => source.and_then(|snapshot| match &snapshot.herdr {
-                    HerdrScan::NeedsUpdate { version } => Some(format!(
-                        "Herdr {version} needs an update. {}",
-                        crate::inventory::HERDR_RANGE
-                    )),
-                    _ => None,
-                }),
-                RuntimeKind::Tmux | RuntimeKind::Plain => version.as_ref().map(|version| {
-                    let running = source.is_some_and(|snapshot| {
-                        matches!(snapshot.tmux, TmuxSessionScan::Sessions(_))
-                    });
-                    format!(
-                        "tmux {version} needs an update: new tmux sessions need tmux {}.{} or later.{}",
-                        TmuxVersion::MIN.major,
-                        TmuxVersion::MIN.minor,
-                        if running {
-                            " Its running sessions still open."
-                        } else {
-                            ""
-                        }
-                    )
-                }),
-            },
-        },
-        HostRuntime::CheckFailed { reason } => HostRuntimeView::CheckFailed {
-            reason: reason.clone(),
-        },
-    }
-}
-
-/// A runtime as the view names it, as in `runtimes`.
-fn runtime_name(runtime: RuntimeKind) -> &'static str {
-    match runtime {
-        RuntimeKind::Plain => "plain",
-        RuntimeKind::Tmux => "tmux",
-        RuntimeKind::Herdr => "herdr",
-    }
-}
-
-/// The persistent runtimes a host snapshot shows running.
-fn persistent_runtimes(snapshot: &HostSnapshot) -> Vec<String> {
-    let mut runtimes = Vec::new();
-    if matches!(snapshot.herdr, HerdrScan::Running { .. }) {
-        runtimes.push("herdr".into());
-    }
-    if matches!(snapshot.tmux, TmuxSessionScan::Sessions(_)) {
-        runtimes.push("tmux".into());
-    }
-    runtimes
-}
-
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -722,52 +529,6 @@ pub(crate) enum FreshnessView {
         at_ms: f64,
     },
     NeverRead,
-}
-
-/// The runtime axis from a full host snapshot. A runtime that refuses what
-/// the person may ask of it (a Herdr core outside the supported range, a
-/// tmux too old to create a session or whose version check fails) is the
-/// axis's issue even while the other runtime runs (spec 2.4-R3).
-fn runtime_of(snapshot: &HostSnapshot) -> HostRuntime {
-    // A core outside the supported range is told apart from an empty one.
-    if let HerdrScan::NeedsUpdate { version } = &snapshot.herdr {
-        return HostRuntime::NeedsUpdate {
-            runtime: RuntimeKind::Herdr,
-            version: Some(version.clone()),
-        };
-    }
-    let tmux_version = match &snapshot.tmux_version {
-        TmuxVersionRead::Read(version) => Some(version),
-        TmuxVersionRead::NotAsked => None,
-        // Listing worked, and a create would fail on this check.
-        TmuxVersionRead::Failed(error) => {
-            return HostRuntime::CheckFailed {
-                reason: format!("tmux sessions are listed, but new ones cannot start: {error}"),
-            };
-        }
-    };
-    let tmux_too_old = tmux_version
-        .and_then(|version| TmuxVersion::parse(version))
-        .is_some_and(|version| version < TmuxVersion::MIN);
-    if tmux_too_old && !matches!(snapshot.tmux, TmuxSessionScan::NotInstalled) {
-        return HostRuntime::NeedsUpdate {
-            runtime: RuntimeKind::Tmux,
-            version: tmux_version.cloned(),
-        };
-    }
-    if let HerdrScan::Running { version, .. } = &snapshot.herdr {
-        return HostRuntime::Running {
-            version: Some(version.clone()),
-        };
-    }
-    match snapshot.tmux {
-        TmuxSessionScan::Sessions(_) => HostRuntime::Running {
-            version: tmux_version.cloned(),
-        },
-        TmuxSessionScan::NotRunning => HostRuntime::NotRunning,
-        // A stopped server is no issue; a missing tmux is one.
-        TmuxSessionScan::NotInstalled => HostRuntime::NotInstalled,
-    }
 }
 
 #[tauri::command]

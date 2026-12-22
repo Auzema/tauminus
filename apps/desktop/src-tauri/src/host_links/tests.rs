@@ -5,7 +5,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::json;
 use tauminus_app::ports::{
-    Answer, ConnectError, Credentials, Prompt, Prompter, ScriptOutcome, SshConnector,
+    Answer, ConnectError, ControlChannel, Credentials, ForwardHandle, Prompt, Prompter,
+    ScriptOutcome, SftpPort, SshConnection, SshConnector, TerminalStream, TunnelError,
 };
 use tauminus_domain::Label;
 use tauminus_domain::SshTarget;
@@ -112,7 +113,7 @@ fn sync_removal_retires_the_old_worker_and_stream_before_recreation() {
 }
 
 #[test]
-fn a_disabled_host_refuses_new_shell_and_runtime_opens_before_sign_in() {
+fn a_disabled_host_refuses_new_shell_opens_before_sign_in() {
     let (app, _scratch) = app("disabled-opens");
     let inventory = call(
         &app,
@@ -124,180 +125,17 @@ fn a_disabled_host_refuses_new_shell_and_runtime_opens_before_sign_in() {
     .unwrap();
     let id = inventory["hosts"][0]["id"].as_str().unwrap();
     call(&app, "link_disable", json!({"id": id, "disabled": true})).unwrap();
-    for (kind, command) in [("shell", "host_connect"), ("runtime", "runtime_attach")] {
-        let attempt = call(&app, "host_open_begin", json!({"hostId": id, "kind": kind})).unwrap();
-        let error = call(
-            &app,
-            command,
-            json!({
-                "id": id, "attempt": attempt, "size": {"cols": 80, "rows": 24},
-                "key": {"instance": "tmux:4242:1700000000", "runtimeId": "$0"},
-                "witness": 1_700_000_001,
-                "onTopology": "__CHANNEL__:1", "onPrompt": "__CHANNEL__:2",
-                "onOutput": "__CHANNEL__:3", "onExit": "__CHANNEL__:4"
-            }),
-        )
-        .unwrap_err();
-        assert_eq!(error["code"], "not_allowed", "{command}: {error}");
-    }
-}
-
-#[test]
-fn a_runtime_attach_with_a_key_that_is_not_one_is_refused_before_it_connects() {
-    let (app, _scratch) = app("runtime-bad-key");
-    let inventory = call(
+    let attempt = call(&app, "host_open_begin", json!({"hostId": id})).unwrap();
+    let error = call(
         &app,
-        "host_save",
-        json!({"host": {"label": "db", "address": "127.0.0.1", "settings": {"port": 1}}}),
-    )
-    .unwrap();
-    let id = inventory["hosts"][0]["id"].as_str().unwrap();
-    let attempt = call(
-        &app,
-        "host_open_begin",
-        json!({"hostId": id, "kind": "runtime"}),
-    )
-    .unwrap();
-    for (instance, runtime_id, witness) in [
-        // A Herdr terminal is a valid key since Herdr attaches (#350): this one is not
-        // a terminal address.
-        ("herdr:core1", "work", json!(1)),
-        ("tmux:1", "$0", json!(1)),
-        ("tmux:4242:1700000000", "work", json!(1)),
-        ("tmux:4242:1700000000", "$0", json!(-1)),
-        ("tmux:4242:1700000000", "$0", json!(1.5)),
-        (
-            "tmux:4242:1700000000",
-            "$0",
-            json!(9_007_199_254_740_992_u64),
-        ),
-    ] {
-        let error = call(
-            &app,
-            "runtime_attach",
-            json!({
-                "id": id, "attempt": attempt, "size": {"cols": 80, "rows": 24},
-                "key": {"instance": instance, "runtimeId": runtime_id},
-                "witness": witness,
-                "onTopology": "__CHANNEL__:1", "onPrompt": "__CHANNEL__:2",
-                "onOutput": "__CHANNEL__:3", "onExit": "__CHANNEL__:4"
-            }),
-        )
-        .unwrap_err();
-        assert_eq!(
-            error["code"], "invalid_argument",
-            "{instance} {runtime_id} {witness}: {error}"
-        );
-    }
-}
-
-struct TrustFixture(String);
-
-impl Prompter for TrustFixture {
-    fn ask(&self, prompt: Prompt) -> BoxFuture<'_, Answer> {
-        Box::pin(async move {
-            match prompt {
-                Prompt::UnknownHostKey { fingerprint, .. } if fingerprint == self.0 => {
-                    Answer::TrustHostKey { remember: false }
-                }
-                _ => Answer::Cancel,
-            }
-        })
-    }
-}
-
-#[test]
-#[ignore = "needs the isolated OpenSSH host snapshot fixture"]
-fn a_saved_link_reports_the_openssh_fixture_snapshot() {
-    use tauminus_app::host_links::{HerdrScan, JournalCursor, TmuxSessionScan};
-
-    let get = |key| std::env::var(key).expect("isolated OpenSSH fixture parameter");
-    let port = get("TAUMINUS_SNAPSHOT_PORT").parse::<u16>().unwrap();
-    let key = get("TAUMINUS_SNAPSHOT_KEY");
-    let fingerprint = get("TAUMINUS_SNAPSHOT_FINGERPRINT");
-    let expected = get("TAUMINUS_SNAPSHOT_EXPECTED");
-    let (app, _scratch) = app("real-link-snapshot");
-    let inventory = call(
-        &app,
-        "host_save",
+        "host_connect",
         json!({
-            "host": {
-                "label": "snapshot fixture",
-                "address": "127.0.0.1",
-                "settings": {
-                    "user": "root", "port": port,
-                    "identityFiles": [key], "identitiesOnly": true
-                }
-            }
+            "id": id, "attempt": attempt, "size": {"cols": 80, "rows": 24},
+            "onPrompt": "__CHANNEL__:2", "onOutput": "__CHANNEL__:3", "onExit": "__CHANNEL__:4"
         }),
     )
-    .unwrap();
-    let host = HostId::parse(inventory["hosts"][0]["id"].as_str().unwrap()).unwrap();
-    let links = app.state::<Arc<SavedLinks>>();
-    let links = links.links().unwrap();
-    let mut status = links.status(&host);
-    let result = tauri::async_runtime::block_on(async {
-        assert!(
-            links
-                .reconnect(&host, Arc::new(TrustFixture(fingerprint)))
-                .await
-        );
-        tokio::time::timeout(
-            std::time::Duration::from_secs(30),
-            status.wait_for(|status| {
-                matches!(
-                    status,
-                    LinkStatus::Connected(_)
-                        | LinkStatus::StateUnavailable(_)
-                        | LinkStatus::NeedsAttention { .. }
-                        | LinkStatus::Unreachable { .. }
-                )
-            }),
-        )
-        .await
-        .unwrap()
-        .unwrap()
-        .clone()
-    });
-    match (&*expected, result) {
-        ("absent", LinkStatus::Connected(snapshot)) => {
-            assert_eq!(snapshot.tmux, TmuxSessionScan::NotRunning);
-            assert_eq!(snapshot.herdr, HerdrScan::Absent);
-            assert_eq!(snapshot.journal, None);
-        }
-        ("present", LinkStatus::Connected(snapshot)) => {
-            assert!(
-                matches!(&snapshot.tmux, TmuxSessionScan::Sessions(sessions) if sessions.len() == 1)
-            );
-            assert!(
-                matches!(&snapshot.herdr, HerdrScan::Running { version, sessions }
-                if version == "0.1.22" && sessions.len() == 1
-                    && sessions[0].name.as_deref() == Some("snapshot-fixture"))
-            );
-            let offset = get("TAUMINUS_SNAPSHOT_OFFSET").parse().unwrap();
-            assert_eq!(
-                snapshot.journal,
-                Some(JournalCursor {
-                    generation: 3,
-                    created_ms: 1000,
-                    offset
-                })
-            );
-        }
-        ("journal-failed", LinkStatus::StateUnavailable(state)) => {
-            assert!(state.tmux.is_some());
-            assert!(state.reason.contains("journal"), "{state:?}");
-        }
-        ("herdr-failed", LinkStatus::StateUnavailable(state)) => {
-            assert!(state.tmux.is_some());
-            assert!(state.reason.contains("Herdr"), "{state:?}");
-        }
-        ("tmux-failed", LinkStatus::StateUnavailable(state)) => {
-            assert!(state.tmux.is_none());
-            assert!(state.reason.contains("tmux"), "{state:?}");
-        }
-        (expected, status) => panic!("expected {expected} snapshot, got {status:?}"),
-    }
+    .unwrap_err();
+    assert_eq!(error["code"], "not_allowed", "{error}");
 }
 
 #[test]
@@ -415,7 +253,6 @@ fn saved_source_watches_transport_settings_even_during_admission() {
         vault: Arc::clone(app.state::<Arc<Vault>>().inner()),
         gate: app.state::<sync::Gate>().inner().clone(),
         user: Some(UserName::parse("ops").unwrap()),
-        access: None,
     };
     tauri::async_runtime::block_on(async {
         let changes = source.revisions(&host);
@@ -440,76 +277,195 @@ fn saved_source_watches_transport_settings_even_during_admission() {
     });
 }
 
+/// A connection that counts whatever is opened on it and opens nothing.
+#[derive(Default)]
+struct Silent {
+    opened: AtomicUsize,
+}
+
+impl Silent {
+    fn refuse<T: Send + 'static>(&self) -> BoxFuture<'static, Result<T, ConnectError>> {
+        self.opened.fetch_add(1, Ordering::Relaxed);
+        Box::pin(async { Err(ConnectError::Cancelled) })
+    }
+}
+
+impl tauminus_app::ports::SshLink for Silent {
+    fn idle_for(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
+    fn ping(&self) -> BoxFuture<'_, bool> {
+        Box::pin(async { true })
+    }
+    fn disconnect(&self) {}
+}
+
+impl SshConnection for Silent {
+    fn link(&self) -> Option<&dyn tauminus_app::ports::SshLink> {
+        Some(self)
+    }
+
+    fn open_shell<'a>(
+        &'a self,
+        _: tauminus_domain::TerminalSize,
+        _: &'a tauminus_domain::SessionOptions,
+    ) -> BoxFuture<'a, Result<TerminalStream, ConnectError>> {
+        self.refuse()
+    }
+
+    fn start_forward<'a>(
+        &'a self,
+        _: &'a tauminus_domain::Forward,
+    ) -> BoxFuture<'a, Result<ForwardHandle, TunnelError>> {
+        self.opened.fetch_add(1, Ordering::Relaxed);
+        Box::pin(std::future::pending())
+    }
+
+    fn open_session(&self) -> BoxFuture<'_, Result<Box<dyn ControlChannel>, ConnectError>> {
+        self.refuse()
+    }
+
+    fn open_sftp(&self) -> BoxFuture<'_, Result<Arc<dyn SftpPort>, ConnectError>> {
+        self.refuse()
+    }
+
+    fn is_open(&self) -> bool {
+        true
+    }
+
+    fn closed(&self) -> BoxFuture<'_, ()> {
+        Box::pin(std::future::pending())
+    }
+}
+
+struct SilentDial(Arc<Silent>);
+
+impl SshConnector for SilentDial {
+    fn connection<'a>(
+        &'a self,
+        _target: &'a SshTarget,
+        _prompter: Arc<dyn Prompter>,
+        _credentials: Arc<Credentials>,
+        _forward_agent: bool,
+    ) -> BoxFuture<'a, Result<Arc<dyn SshConnection>, ConnectError>> {
+        let connection: Arc<dyn SshConnection> = self.0.clone();
+        Box::pin(async move { Ok(connection) })
+    }
+
+    fn run_script<'a>(
+        &'a self,
+        _target: &'a SshTarget,
+        _prompter: Arc<dyn Prompter>,
+        _credentials: Arc<Credentials>,
+        _script: &'a str,
+    ) -> BoxFuture<'a, Result<ScriptOutcome, ConnectError>> {
+        self.0.refuse()
+    }
+}
+
+/// The app's own source, whose sign-in changes while a refresh runs.
+struct ChangesDuringRefresh {
+    source: SavedSource,
+    change: Option<tokio::sync::watch::Sender<u64>>,
+}
+
+impl LinkSource for ChangesDuringRefresh {
+    fn revisions(&self, host: &HostId) -> tokio::sync::watch::Receiver<u64> {
+        self.source.revisions(host)
+    }
+
+    fn login<'a>(&'a self, host: &'a HostId) -> BoxFuture<'a, Result<Login, LinkFailure>> {
+        self.source.login(host)
+    }
+
+    fn refresh<'a>(&'a self, host: &'a HostId) -> BoxFuture<'a, Result<CheckedSignIn, String>> {
+        Box::pin(async move {
+            let checked = self.source.refresh(host).await?;
+            let Some(change) = &self.change else {
+                return Ok(checked);
+            };
+            let checked = CheckedSignIn::new([change.subscribe()]);
+            change.send_modify(|revision| *revision += 2);
+            Ok(checked)
+        })
+    }
+}
+
 #[test]
-fn a_failed_herdr_or_journal_read_is_incomplete_but_an_absence_is_complete() {
-    let absent = snapshot_result(
-        TmuxSessionScan::NotRunning,
-        TmuxVersionRead::NotAsked,
-        Ok((HerdrScan::Absent, None)),
-    )
-    .unwrap();
-    assert_eq!(absent.herdr, HerdrScan::Absent);
-    assert_eq!(absent.journal, None);
-    assert_eq!(absent.tmux, TmuxSessionScan::NotRunning);
-
-    let state = snapshot_result(
-        TmuxSessionScan::NotRunning,
-        TmuxVersionRead::NotAsked,
-        Err(ExecError::Spawn(
-            "Could not read Herdr session state".into(),
-        )),
-    )
-    .unwrap_err();
-    assert!(state.reason.contains("Could not read Herdr session state"));
-    assert_eq!(state.tmux.as_deref(), Some(&TmuxSessionScan::NotRunning));
+fn a_saved_host_connects_without_running_anything_on_it() {
+    for changes in [false, true] {
+        let (app, _scratch) = app("link-silent");
+        let inventory = call(
+            &app,
+            "host_save",
+            json!({"host": {"label": "database", "address": "db.invalid"}}),
+        )
+        .unwrap();
+        let host = HostId::parse(inventory["hosts"][0]["id"].as_str().unwrap()).unwrap();
+        let hosts = app.state::<Hosts>();
+        let Hosts::Ready(book) = &*hosts else {
+            panic!("expected the saved host book");
+        };
+        let source = ChangesDuringRefresh {
+            source: SavedSource {
+                hosts: Arc::clone(book),
+                vault: Arc::clone(app.state::<Arc<Vault>>().inner()),
+                gate: app.state::<sync::Gate>().inner().clone(),
+                user: Some(UserName::parse("ops").unwrap()),
+            },
+            change: changes.then(|| tokio::sync::watch::Sender::new(0)),
+        };
+        let connection = Arc::new(Silent::default());
+        let reached = tauri::async_runtime::block_on(async {
+            let links = HostLinks::new(
+                Arc::new(Connections::new(Arc::new(SilentDial(Arc::clone(
+                    &connection,
+                ))))),
+                Arc::new(source),
+            );
+            let mut status = links.status(&host);
+            assert!(links.reconnect(&host, Arc::new(Decline)).await);
+            tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                status.wait_for(|status| {
+                    !matches!(
+                        status,
+                        LinkStatus::Idle | LinkStatus::Connecting | LinkStatus::Syncing
+                    )
+                }),
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .clone()
+        });
+        if changes {
+            assert!(
+                matches!(&reached, LinkStatus::StateUnavailable(reason) if reason.contains("authorization changed")),
+                "{reached:?}"
+            );
+        } else {
+            assert_eq!(reached, LinkStatus::Connected);
+        }
+        // No channel, no SFTP, no script: connecting asks the host nothing.
+        assert_eq!(connection.opened.load(Ordering::Relaxed), 0);
+    }
 }
 
-fn snapshot(tmux: TmuxSessionScan) -> LinkStatus {
-    LinkStatus::Connected(Arc::new(HostSnapshot {
-        tmux,
-        tmux_version: TmuxVersionRead::NotAsked,
-        herdr: HerdrScan::Absent,
-        journal: None,
-    }))
-}
-
-fn axes(view: &LinkView) -> (&ConnectionView, &HostRuntimeView, FreshnessView) {
+fn axes(view: &LinkView) -> (&ConnectionView, FreshnessView, Option<&str>) {
     match view {
         LinkView::Status {
             connection,
-            runtime,
             freshness,
-            ..
-        } => (connection, runtime, *freshness),
+            unconfirmed,
+        } => (connection, *freshness, unconfirmed.as_deref()),
         LinkView::Removed => panic!("a status, not removal"),
     }
 }
 
 /// The shared record as the link keeps it.
-fn fresh(at_ms: Option<u64>, link: Option<&LinkStatus>) -> Fresh {
-    Fresh {
-        at_ms,
-        snapshot: match link {
-            Some(LinkStatus::Connected(snapshot)) => Some(Arc::clone(snapshot)),
-            _ => None,
-        },
-    }
-}
-
-#[test]
-fn a_host_without_tmux_reads_as_not_installed_and_a_stopped_server_as_not_running() {
-    let mut tracker = StatusTracker::new();
-    let missing = snapshot(TmuxSessionScan::NotInstalled);
-    let view = tracker.update(&missing, &fresh(Some(20), Some(&missing)));
-    assert_eq!(axes(&view).0, &ConnectionView::Connected);
-    let HostRuntimeView::NotInstalled { reason } = axes(&view).1 else {
-        panic!("{:?}", axes(&view).1);
-    };
-    assert!(reason.contains("tmux is not installed"), "{reason}");
-
-    let stopped = snapshot(TmuxSessionScan::NotRunning);
-    let view = tracker.update(&stopped, &fresh(Some(30), Some(&stopped)));
-    assert_eq!(axes(&view).1, &HostRuntimeView::NotRunning);
+fn fresh(at_ms: u64) -> Fresh {
+    Fresh { at_ms: Some(at_ms) }
 }
 
 #[test]
@@ -517,25 +473,23 @@ fn status_axes_change_independently_and_freshness_follows_the_link() {
     let mut tracker = StatusTracker::new();
     let first = tracker.update(&LinkStatus::Connecting, &Fresh::default());
     assert_eq!(
-        axes(&first).0,
-        &ConnectionView::Connecting { syncing: false }
+        axes(&first),
+        (
+            &ConnectionView::Connecting { syncing: false },
+            FreshnessView::NeverRead,
+            None
+        )
     );
-    assert_eq!(axes(&first).1, &HostRuntimeView::Unchecked);
-    assert_eq!(axes(&first).2, FreshnessView::NeverRead);
-
-    let connected = snapshot(TmuxSessionScan::NotRunning);
-    let live = tracker.update(&connected, &fresh(Some(20), Some(&connected)));
+    let live = tracker.update(&LinkStatus::Connected, &fresh(20));
     assert_eq!(
         axes(&live),
         (
             &ConnectionView::Connected,
-            &HostRuntimeView::NotRunning,
-            FreshnessView::Live { at_ms: 20.0 }
+            FreshnessView::Live { at_ms: 20.0 },
+            None
         )
     );
-
-    // A lost link: connection changes, the runtime keeps its last value and
-    // freshness reads Cached at the time the state was last fresh.
+    // A lost link reads Cached at the time the host was last confirmed.
     let lost = tracker.update(
         &LinkStatus::Reconnecting {
             attempt: 1,
@@ -543,58 +497,35 @@ fn status_axes_change_independently_and_freshness_follows_the_link() {
             reason: "The SSH link stopped answering".into(),
             class: ConnectionErrorClass::Timeout,
         },
-        &fresh(Some(30), Some(&connected)),
+        &fresh(30),
     );
-    let (connection, runtime, cached) = axes(&lost);
     assert!(matches!(
-        connection,
+        axes(&lost).0,
         ConnectionView::Reconnecting {
             attempt: 1,
             class: ErrorClassView::Timeout,
             ..
         }
     ));
-    assert_eq!(runtime, &HostRuntimeView::NotRunning);
-    assert_eq!(cached, FreshnessView::Cached { at_ms: 30.0 });
-
-    // Connected again but not yet refreshed keeps the cached time.
-    let syncing = tracker.update(&LinkStatus::Syncing, &fresh(Some(30), Some(&connected)));
-    assert_eq!(axes(&syncing).2, FreshnessView::Cached { at_ms: 30.0 });
-    let again = snapshot(TmuxSessionScan::Sessions(Vec::new()));
-    let fresh_again = tracker.update(&again, &fresh(Some(50), Some(&again)));
-    assert_eq!(
-        axes(&fresh_again),
-        (
-            &ConnectionView::Connected,
-            &HostRuntimeView::Running { version: None },
-            FreshnessView::Live { at_ms: 50.0 }
-        )
-    );
-    // Only the live snapshot names the runtimes it confirmed running.
-    assert!(matches!(
-        &fresh_again,
-        LinkView::Status { runtimes, .. } if runtimes == &["tmux".to_owned()]
-    ));
-    assert!(matches!(
-        &syncing,
-        LinkView::Status { runtimes, .. } if runtimes.is_empty()
-    ));
+    assert_eq!(axes(&lost).1, FreshnessView::Cached { at_ms: 30.0 });
+    // Connected again but not yet confirmed keeps the cached time.
+    let syncing = tracker.update(&LinkStatus::Syncing, &fresh(30));
+    assert_eq!(axes(&syncing).1, FreshnessView::Cached { at_ms: 30.0 });
+    let again = tracker.update(&LinkStatus::Connected, &fresh(50));
+    assert_eq!(axes(&again).1, FreshnessView::Live { at_ms: 50.0 });
 }
 
 #[test]
-fn a_late_subscriber_reads_the_links_cached_time_and_runtime() {
+fn a_late_subscriber_reads_the_links_cached_time() {
     // The view reloaded while the host was down: its new tracker has seen
-    // nothing, yet reads the time and runtime the link kept, not its own
-    // subscription time.
-    let connected = snapshot(TmuxSessionScan::Sessions(Vec::new()));
-    let mut tracker = StatusTracker::new();
-    let view = tracker.update(
+    // nothing, yet reads the time the link kept, not its own subscription time.
+    let view = StatusTracker::new().update(
         &LinkStatus::Unreachable {
             since_ms: 900,
             reason: "refused".into(),
             class: ConnectionErrorClass::NetworkOrDns,
         },
-        &fresh(Some(800), Some(&connected)),
+        &fresh(800),
     );
     assert_eq!(
         axes(&view),
@@ -604,52 +535,31 @@ fn a_late_subscriber_reads_the_links_cached_time_and_runtime() {
                 reason: "refused".into(),
                 class: ErrorClassView::NetworkOrDns,
             },
-            &HostRuntimeView::Running { version: None },
-            FreshnessView::Cached { at_ms: 800.0 }
+            FreshnessView::Cached { at_ms: 800.0 },
+            None
         )
     );
-    // Down before any state was read: nothing reads live or cached.
-    let mut first = StatusTracker::new();
-    let never = first.update(
-        &LinkStatus::Reconnecting {
-            attempt: 2,
-            retry_at_ms: 5,
-            reason: "x".into(),
-            class: ConnectionErrorClass::Timeout,
-        },
-        &Fresh::default(),
-    );
-    assert_eq!(axes(&never).2, FreshnessView::NeverRead);
 }
 
 #[test]
-fn connected_host_whose_state_is_unreadable_keeps_connected_and_is_not_live() {
-    let connected = snapshot(TmuxSessionScan::NotRunning);
-    let unavailable = LinkStatus::StateUnavailable("tmux did not answer".to_owned().into());
-    let mut tracker = StatusTracker::new();
-    tracker.update(&connected, &fresh(Some(10), Some(&connected)));
-    let view = tracker.update(&unavailable, &fresh(Some(20), Some(&connected)));
+fn a_connected_host_whose_sign_in_is_unconfirmed_says_why_and_is_not_live() {
+    let unavailable = LinkStatus::StateUnavailable("the sign-in changed".to_owned());
+    let view = StatusTracker::new().update(&unavailable, &fresh(20));
     assert_eq!(
         axes(&view),
         (
             &ConnectionView::Connected,
-            &HostRuntimeView::CheckFailed {
-                reason: "tmux did not answer".into()
-            },
-            FreshnessView::Cached { at_ms: 20.0 }
+            FreshnessView::Cached { at_ms: 20.0 },
+            Some("the sign-in changed")
         )
     );
-    // Subscribing while the state read fails: Connected, never Live.
-    let mut late = StatusTracker::new();
-    let view = late.update(&unavailable, &Fresh::default());
-    assert_eq!(axes(&view).0, &ConnectionView::Connected);
-    assert_eq!(axes(&view).2, FreshnessView::NeverRead);
+    let view = StatusTracker::new().update(&unavailable, &Fresh::default());
+    assert_eq!(axes(&view).1, FreshnessView::NeverRead);
 }
 
 #[test]
 fn needs_attention_carries_its_class_to_the_view() {
-    let mut tracker = StatusTracker::new();
-    let view = tracker.update(
+    let view = StatusTracker::new().update(
         &LinkStatus::NeedsAttention {
             reason: "host key changed".into(),
             retry_at_ms: None,
@@ -661,176 +571,5 @@ fn needs_attention_carries_its_class_to_the_view() {
     assert_eq!(json["kind"], "status");
     assert_eq!(json["connection"]["kind"], "needsAttention");
     assert_eq!(json["connection"]["class"], "hostKey");
-    assert_eq!(json["runtime"]["kind"], "unchecked");
-    assert_eq!(json["survivesLogout"], "unknown");
     assert_eq!(json["freshness"]["kind"], "neverRead");
-}
-
-#[test]
-fn a_connected_host_whose_herdr_core_needs_an_update_says_so_on_the_runtime_axis() {
-    let connected = |herdr| {
-        LinkStatus::Connected(Arc::new(HostSnapshot {
-            tmux: TmuxSessionScan::NotRunning,
-            tmux_version: TmuxVersionRead::NotAsked,
-            herdr,
-            journal: None,
-        }))
-    };
-    let old = connected(HerdrScan::NeedsUpdate {
-        version: "0.1.20".into(),
-    });
-    let mut tracker = StatusTracker::new();
-    let view = tracker.update(&old, &fresh(Some(10), Some(&old)));
-    // The connection stays Connected; the runtime says what to update, and
-    // a core that needs an update is not a running runtime.
-    assert_eq!(axes(&view).0, &ConnectionView::Connected);
-    assert_eq!(
-        axes(&view).1,
-        &HostRuntimeView::NeedsUpdate {
-            name: "herdr".into(),
-            version: Some("0.1.20".into()),
-            reason: Some(format!(
-                "Herdr 0.1.20 needs an update. {}",
-                crate::inventory::HERDR_RANGE
-            )),
-        }
-    );
-    assert!(matches!(&view, LinkView::Status { runtimes, .. } if runtimes.is_empty()));
-    // Down, the runtime and its reason are the last ones read.
-    let lost = tracker.update(
-        &LinkStatus::Unreachable {
-            since_ms: 20,
-            reason: "no route".into(),
-            class: ConnectionErrorClass::NetworkOrDns,
-        },
-        &fresh(Some(10), Some(&old)),
-    );
-    assert!(matches!(
-        axes(&lost).1,
-        HostRuntimeView::NeedsUpdate {
-            reason: Some(_),
-            ..
-        }
-    ));
-    let running = connected(HerdrScan::Running {
-        version: "0.1.22".into(),
-        sessions: vec![],
-    });
-    let view = tracker.update(&running, &fresh(Some(30), Some(&running)));
-    assert_eq!(
-        axes(&view).1,
-        &HostRuntimeView::Running {
-            version: Some("0.1.22".into())
-        }
-    );
-}
-
-#[test]
-fn a_connected_host_whose_tmux_is_too_old_to_create_says_so_on_the_runtime_axis() {
-    let connected = |tmux, version: &str, herdr| {
-        LinkStatus::Connected(Arc::new(HostSnapshot {
-            tmux,
-            tmux_version: TmuxVersionRead::Read(version.to_owned()),
-            herdr,
-            journal: None,
-        }))
-    };
-    let mut tracker = StatusTracker::new();
-
-    // A running 3.1c server and no Herdr: the host stays Connected, its
-    // sessions are still running ones, and the runtime axis names the
-    // version and why a create is refused.
-    let old = connected(TmuxSessionScan::Sessions(vec![]), "3.1c", HerdrScan::Absent);
-    let view = tracker.update(&old, &fresh(Some(10), Some(&old)));
-    assert_eq!(axes(&view).0, &ConnectionView::Connected);
-    assert_eq!(
-        axes(&view).1,
-        &HostRuntimeView::NeedsUpdate {
-            name: "tmux".into(),
-            version: Some("3.1c".into()),
-            reason: Some(
-                "tmux 3.1c needs an update: new tmux sessions need tmux 3.2 or later. \
-                 Its running sessions still open."
-                    .into()
-            ),
-        }
-    );
-    assert!(matches!(&view, LinkView::Status { runtimes, .. } if runtimes == &["tmux"]));
-
-    // No server yet: the same issue, with no running session to speak of.
-    let stopped = connected(TmuxSessionScan::NotRunning, "3.1c", HerdrScan::Absent);
-    let view = tracker.update(&stopped, &fresh(Some(20), Some(&stopped)));
-    assert!(matches!(
-        axes(&view).1,
-        HostRuntimeView::NeedsUpdate { name, reason: Some(reason), .. }
-            if name == "tmux" && !reason.contains("running sessions")
-    ));
-
-    // A running Herdr core does not hide it: a tmux create is still refused.
-    let beside = connected(
-        TmuxSessionScan::NotRunning,
-        "3.1c",
-        HerdrScan::Running {
-            version: "0.1.22".into(),
-            sessions: vec![],
-        },
-    );
-    let view = tracker.update(&beside, &fresh(Some(30), Some(&beside)));
-    assert!(matches!(axes(&view).1, HostRuntimeView::NeedsUpdate { name, .. } if name == "tmux"));
-
-    // 3.2 and later run with their version and no issue.
-    let current = connected(TmuxSessionScan::Sessions(vec![]), "3.4", HerdrScan::Absent);
-    let view = tracker.update(&current, &fresh(Some(40), Some(&current)));
-    assert_eq!(
-        axes(&view).1,
-        &HostRuntimeView::Running {
-            version: Some("3.4".into())
-        }
-    );
-    // A version not asked for names none.
-    let unread = snapshot(TmuxSessionScan::Sessions(vec![]));
-    let view = tracker.update(&unread, &fresh(Some(50), None));
-    assert_eq!(axes(&view).1, &HostRuntimeView::Running { version: None });
-}
-
-#[test]
-fn a_connected_host_whose_tmux_lists_sessions_but_fails_its_version_check_says_so() {
-    // A wrapper lists the sessions, and `tmux -V` gives no version, which a
-    // create checks first and fails on.
-    let failed = LinkStatus::Connected(Arc::new(HostSnapshot {
-        tmux: TmuxSessionScan::Sessions(vec![]),
-        tmux_version: TmuxVersionRead::Failed("The reply of tmux could not be read.".into()),
-        herdr: HerdrScan::Running {
-            version: "0.1.22".into(),
-            sessions: vec![],
-        },
-        journal: None,
-    }));
-    let mut tracker = StatusTracker::new();
-    let view = tracker.update(&failed, &fresh(Some(10), Some(&failed)));
-    // The host stays Connected, its sessions are still listed, and the
-    // runtime axis says why a new tmux session fails, a running Herdr core
-    // beside it or not.
-    assert_eq!(axes(&view).0, &ConnectionView::Connected);
-    assert_eq!(
-        axes(&view).1,
-        &HostRuntimeView::CheckFailed {
-            reason: "tmux sessions are listed, but new ones cannot start: \
-                     The reply of tmux could not be read."
-                .into()
-        }
-    );
-    assert!(
-        matches!(&view, LinkView::Status { runtimes, .. } if runtimes.iter().any(|r| r == "tmux"))
-    );
-    // Down, the reason is the last one read.
-    let lost = tracker.update(
-        &LinkStatus::Unreachable {
-            since_ms: 20,
-            reason: "no route".into(),
-            class: ConnectionErrorClass::NetworkOrDns,
-        },
-        &fresh(Some(10), Some(&failed)),
-    );
-    assert!(matches!(axes(&lost).1, HostRuntimeView::CheckFailed { .. }));
 }

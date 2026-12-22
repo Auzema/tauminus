@@ -7,7 +7,7 @@
 // A row opens its session (a real button; its menu button is a sibling), and a
 // row menu offers Open, Mark read/unread, Session info and Cancel task. The
 // list comes from the store; the names around a row come from the hosts, the
-// projects and the inventory.
+// projects.
 
 import {
   memo,
@@ -46,14 +46,6 @@ import type { Workbench } from "@/app/workbench.ts";
 import type { HostsState } from "@/features/hosts/hosts-store.ts";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
 import type { ProjectsSnapshot } from "@/features/hosts/projects-store.ts";
-import type { InventorySnapshot } from "@/features/hosts/inventory-store.ts";
-import { connectionOf } from "@/features/hosts/host-status.ts";
-import { linkIsUp } from "@/features/hosts/inventory-store.ts";
-import type { SessionInventoryView } from "@/ipc/inventory.ts";
-import type { LinkView } from "@/ipc/host-links.ts";
-import { HerdrAttachDialog } from "@/features/hosts/HerdrAttachDialog.tsx";
-import { type SessionRef, sessionAttachReason } from "@/features/hosts/session-rows.ts";
-import { HOME_PROJECT, type Placement } from "@/features/workspace/workspace.ts";
 
 import {
   cliName,
@@ -62,7 +54,6 @@ import {
   inputKindText,
   type ListedAgent,
   statusLabel,
-  statusWord,
   waitingForInput,
 } from "./agents-list.ts";
 import { AgentStatusIcon } from "./AgentStatusIcon.tsx";
@@ -122,63 +113,22 @@ function relativeTime(changedMs: number | null, now: number): string {
   return `${Math.round(hours / 24)}d`;
 }
 
-type InventorySession = SessionInventoryView["sessions"][number];
-
 /** The Agents list and Needs input show the same name for a session. */
 export function agentSessionName(
-  shell: Workbench,
   row: AgentRowView,
-  listed: InventorySession | undefined,
   plainNames: ReadonlyMap<string, string>,
 ): string {
-  const key = row.key;
-  return (
-    listed?.name ??
-    plainNames.get(agentKeyId(key)) ??
-    (key.hostId === null ? undefined : shell.runtimeTabs.openTab(key.hostId, key)?.name) ??
-    key.runtimeId
-  );
-}
-
-function listedSession(inventory: InventorySnapshot | undefined, row: AgentRowView) {
-  const { hostId, instance, runtimeId } = row.key;
-  return hostId === null
-    ? undefined
-    : inventory
-        ?.get(hostId)
-        ?.view?.sessions.find(
-          (session) => session.instance === instance && session.id === runtimeId,
-        );
-}
-
-function rowProject(projects: ProjectsSnapshot, row: AgentRowView, session?: InventorySession) {
-  const placement = session?.placement;
-  const id = row.projectId ?? (placement?.kind === "project" ? placement.projectId : null);
-  return projects.projects.find((project) => project.id === id && project.host === row.key.hostId);
-}
-
-function agentPlacement(
-  projects: ProjectsSnapshot,
-  row: AgentRowView,
-  session?: InventorySession,
-): Placement {
-  const project = rowProject(projects, row, session);
-  return { host: project?.host ?? null, project: project?.id ?? HOME_PROJECT, kind: "agent" };
+  return plainNames.get(agentKeyId(row.key)) ?? row.key.runtimeId;
 }
 
 interface Labels {
   readonly sharedProject: (name: string) => boolean;
   readonly host: (hostId: string | null) => string;
-  readonly project: (row: AgentRowView, session?: InventorySession) => string | undefined;
-  readonly session: (row: AgentRowView) => InventorySession | undefined;
+  readonly project: (row: AgentRowView) => string | undefined;
 }
 
 /** The names around a row, read from the shell's store snapshots. */
-export function labelsOf(
-  hosts: HostsState,
-  projects: ProjectsSnapshot,
-  inventory: InventorySnapshot | undefined,
-): Labels {
+export function labelsOf(hosts: HostsState, projects: ProjectsSnapshot): Labels {
   const hostList = hosts.view.hosts;
   const shared = new Set<string>();
   const firstHost = new Map<string, string | null>();
@@ -193,192 +143,33 @@ export function labelsOf(
       hostId === null
         ? "This computer"
         : (hostList.find((host) => host.id === hostId)?.label ?? hostId),
-    project: (row, session) => rowProject(projects, row, session)?.name,
-    session: (row) => listedSession(inventory, row),
+    project: (row) =>
+      projects.projects.find(
+        (project) => project.id === row.projectId && project.host === row.key.hostId,
+      )?.name,
   };
 }
 
-export interface OpenRow {
-  readonly row: AgentRowView;
-  readonly session: string;
-  readonly place: string;
-}
-
-/** The host link's state as the tree words it; "not connected" for the rest. */
-function linkWord(link: LinkView | undefined): string {
-  if (link?.kind === "removed") return "saved host removed";
-  const connection = connectionOf(link);
-  switch (connection?.kind) {
-    case "connecting":
-      return connection.syncing ? "reading host state" : "connecting";
-    case "reconnecting":
-      return "reconnecting";
-    case "needsAttention":
-    case "unreachable":
-      return connection.reason;
-    case "disabled":
-      return "disabled";
-    default:
-      return "not connected";
-  }
-}
-
 /**
- * Opens a row's session, in order: a live tab for the key, or the live pane
- * of a plain agent that carries the key; a host that is not connected
- * (nothing attaches, the row stays); a host of This computer with no tab
- * (attach is saved-host only today); else the session in the inventory for
- * its witness (a scan first when missing), a Herdr session keeping its
- * confirm dialog. A second click while one is opening does nothing. A tmux
- * session lands with the agent's own pane focused. The tree's open state
- * never changes and the row is not highlighted; on success the sheet
- * dismisses.
+ * Opens a row: shows the tab whose pane holds the agent, also when the agent
+ * ended or its host is not connected, and focuses that pane. An agent whose
+ * pane is gone opens nothing. `accept` is asked first and may refuse.
  */
 export function useOpenRow(shell: Workbench, dismiss: () => void) {
-  const [opening, setOpening] = useState<string | null>(null);
-  const busy = useRef(false);
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
-  const [herdr, setHerdr] = useState<{ session: SessionRef; row: AgentRowView } | undefined>();
-
-  const open = useCallback(
-    async (target: OpenRow, accept?: () => boolean) => {
-      if (busy.current || herdr || (accept && !accept())) return;
-      const { row } = target;
-      const hostId = row.key.hostId;
-      const key = { instance: row.key.instance, runtimeId: row.key.runtimeId };
-      // a. A live tab for the key, even when the row is stale: the agent's own
-      // pane takes the focus, not the pane of the tab that had it. A plain
-      // agent has no runtime tab: its live pane carries the key instead, on
-      // This computer as on a saved host.
-      if (hostId !== null && shell.tabs.showSessionPane(hostId, key, row.pane)) {
-        dismiss();
+  return useCallback(
+    (row: AgentRowView, accept?: () => boolean) => {
+      if (accept && !accept()) return;
+      const held = shell.agentActivity.agentPane(row.key);
+      if (!held) {
+        shell.toast("This agent's terminal is closed.");
         return;
       }
-      const plain = shell.agentActivity.plainAgentPane(row.key);
-      if (plain) {
-        shell.tabs.showTab(plain.tab.id);
-        shell.workspace.focusPane(plain.pane);
-        dismiss();
-        return;
-      }
-      // b. A saved host that is not connected: attach nothing, the row stays.
-      if (hostId !== null) {
-        const link = shell.getState().hostLinks.get(hostId);
-        if (!linkIsUp(link)) {
-          const host =
-            shell.hosts.getSnapshot().view.hosts.find((h) => h.id === hostId)?.label ?? hostId;
-          shell.toast(
-            `Cannot attach ${target.session}: ${host} is ${linkWord(link)}. Last known status: ${statusWord(row)}`,
-          );
-          return;
-        }
-      }
-      // c. This computer with no open tab: attach is saved-host only today.
-      if (hostId === null) {
-        shell.toast(
-          `Cannot attach ${target.session}: attaching a session on This computer is not supported yet; only saved hosts can be attached`,
-        );
-        return;
-      }
-      const inventory = shell.inventory;
-      if (!inventory) {
-        shell.toast(`Cannot look up ${target.session}: the session inventory is not available`);
-        return;
-      }
-      busy.current = true;
-      setOpening(agentKeyId(row.key));
-      try {
-        const find = () => listedSession(inventory.getSnapshot(), row);
-        let found = find();
-        if (!found) {
-          await inventory.scan(hostId);
-          if (!mounted.current) return;
-          found = find();
-        }
-        if (!found) {
-          const host =
-            shell.hosts.getSnapshot().view.hosts.find((h) => h.id === hostId)?.label ?? hostId;
-          shell.toast(`Could not find ${target.session} on ${host}`);
-          return;
-        }
-        const ref: SessionRef = {
-          key: `${hostId}\u0000${found.instance}\u0000${found.id}`,
-          host: hostId,
-          runtime: found.runtime === "herdr" ? "herdr" : "tmux",
-          instance: found.instance,
-          id: found.id,
-          witness: found.witness,
-          name: found.name,
-          windows: found.windows.length,
-          metadataUnavailable: found.metadataUnavailable,
-          ...(found.space === null ? {} : { space: found.space }),
-        };
-        const reason = sessionAttachReason(ref);
-        if (reason !== undefined) {
-          shell.toast(reason);
-          return;
-        }
-        // A Herdr attach keeps its confirm dialog (ADR 0044).
-        if (ref.runtime === "herdr") {
-          setHerdr({ session: ref, row });
-          return;
-        }
-        // The agent's pane takes the focus once the session attaches.
-        shell.runtimeTabs.landOn(hostId, key, row.pane);
-        const result = shell.tabs.attachRuntimeSession(
-          hostId,
-          key,
-          ref.witness ?? 0,
-          agentPlacement(shell.projects.getSnapshot(), row, found),
-        );
-        if (result.ok) dismiss();
-        else shell.runtimeTabs.landOn(hostId, key, null);
-      } catch (error) {
-        if (mounted.current) shell.toast(`Could not open ${target.session}: ${messageOf(error)}`);
-      } finally {
-        busy.current = false;
-        if (mounted.current) setOpening(null);
-      }
+      shell.tabs.showTab(held.tab.id);
+      shell.workspace.focusPane(held.pane);
+      dismiss();
     },
-    [dismiss, herdr, shell],
+    [dismiss, shell],
   );
-
-  const dialog = herdr ? (
-    <HerdrAttachDialog
-      session={herdr.session}
-      host={
-        shell.hosts.getSnapshot().view.hosts.find((h) => h.id === herdr.session.host)?.label ??
-        herdr.session.host
-      }
-      onClose={() => setHerdr(undefined)}
-      onAttach={() => {
-        setHerdr(undefined);
-        const result = shell.tabs.attachRuntimeSession(
-          herdr.session.host,
-          { instance: herdr.session.instance, runtimeId: herdr.session.id },
-          herdr.session.witness ?? 0,
-          agentPlacement(
-            shell.projects.getSnapshot(),
-            herdr.row,
-            listedSession(shell.inventory?.getSnapshot(), herdr.row),
-          ),
-          {
-            session: herdr.session.name,
-            ...(herdr.session.space === undefined ? {} : { space: herdr.session.space }),
-          },
-        );
-        if (result.ok) dismiss();
-      }}
-    />
-  ) : null;
-
-  return { open, opening, dialog };
 }
 
 /** One agent session: its mark, session, place, time and status. */
@@ -390,7 +181,6 @@ const AgentRow = memo(function AgentRow({
   shell,
   store,
   open,
-  opening,
   menuId,
   phone,
 }: {
@@ -400,8 +190,7 @@ const AgentRow = memo(function AgentRow({
   when: string;
   shell: Workbench;
   store: AgentsStore;
-  open: (target: OpenRow) => void;
-  opening: string | null;
+  open: (row: AgentRowView) => void;
   menuId?: string;
   phone: boolean;
 }) {
@@ -437,44 +226,32 @@ const AgentRow = memo(function AgentRow({
     };
   }, [activeMenu, row.key, shell, store]);
   const host = labels.host(row.key.hostId);
-  const listed = labels.session(row);
-  const project = labels.project(row, listed);
+  const project = labels.project(row);
   const place = project === undefined ? host : `${project} on ${host}`;
   const subtitle = project && labels.sharedProject(project) ? place : (project ?? host);
   const cli = cliName(row.cli);
-  const detail = [cli, host, listed?.runtime].filter(Boolean).join(" \u00b7 ");
+  const detail = `${cli} \u00b7 ${host}`;
   const kind = !row.cancelling && waitingForInput(row) ? inputKindText(row.inputKind) : null;
-  const id = agentKeyId(row.key);
-  const isOpening = opening === id;
 
   // The accessible name (9.2): the session, its CLI, its place and host, the
   // status word, and whether it is unseen and last known.
-  const hostId = row.key.hostId;
-  const key = { instance: row.key.instance, runtimeId: row.key.runtimeId };
   const subscribeTabs = useCallback(
     (listener: () => void) => {
       const offWorkspace = shell.workspace.subscribe(listener);
       const offShell = shell.subscribe(listener);
-      const offTabs = shell.runtimeTabs.subscribe(listener);
       return () => {
         offWorkspace();
         offShell();
-        offTabs();
       };
     },
     [shell],
   );
   const tabId = useSyncExternalStore(
     subscribeTabs,
-    () =>
-      (hostId === null ? undefined : shell.runtimeTabs.openTab(hostId, key)?.id) ??
-      shell.agentActivity.plainAgentPane(row.key)?.tab.id,
+    () => shell.agentActivity.agentPane(row.key)?.tab.id,
   );
   const plainNames = useSyncExternalStore(shell.tabNames.subscribe, shell.tabNames.getAgentNames);
-  const session = useSyncExternalStore(subscribeTabs, () =>
-    agentSessionName(shell, row, listed, plainNames),
-  );
-  const activate = () => open({ row, session, place });
+  const session = agentSessionName(row, plainNames);
   const nameParts = [session, `${cli}, ${place}`, statusLabel(row)];
   if (row.unseen) nameParts.push("Not opened yet");
   if (row.stale) nameParts.push("Last known");
@@ -504,9 +281,7 @@ const AgentRow = memo(function AgentRow({
   const openItem: MenuItem = {
     label: "Open",
     icon: <TerminalMark />,
-    ...(phone && opening !== null
-      ? { reason: isOpening ? "Opening this session" : "Wait for the current session to open" }
-      : { run: activate }),
+    run: () => open(row),
   };
 
   const notifications: MenuItem =
@@ -537,7 +312,6 @@ const AgentRow = memo(function AgentRow({
       data-flyout-row
       data-tip-side={phone ? undefined : "right"}
       onClick={openItem.run}
-      aria-disabled={(phone && opening !== null) || undefined}
       aria-label={accessible}
       data-tip={phone ? undefined : detail}
       aria-haspopup={phone ? undefined : menu.triggerProps["aria-haspopup"]}
@@ -590,19 +364,11 @@ const AgentRow = memo(function AgentRow({
         </span>
         {phone ? (
           <span className="truncate text-muted">
-            {isOpening ? (
-              "Attaching\u2026"
-            ) : (
-              <>
-                {place}
-                {when && `, ${when}`}
-              </>
-            )}
+            {place}
+            {when && `, ${when}`}
           </span>
         ) : (
-          <span className="truncate text-[11px] text-muted">
-            {isOpening ? "Attaching…" : subtitle}
-          </span>
+          <span className="truncate text-[11px] text-muted">{subtitle}</span>
         )}
         {phone && kind !== null && <span className="text-status-attention">{kind}</span>}
       </span>
@@ -681,8 +447,7 @@ interface AgentsListProps {
   phone?: boolean;
   store: AgentsStore;
   shell: Workbench;
-  open: (target: OpenRow) => void;
-  opening: string | null;
+  open: (row: AgentRowView) => void;
   /** The flyout's menu id, so a row menu's portal does not read as outside it. */
   menuId?: string;
 }
@@ -698,7 +463,6 @@ export function AgentsList({
   store,
   shell,
   open,
-  opening,
   menuId,
   phone = false,
 }: AgentsListProps) {
@@ -711,13 +475,10 @@ export function AgentsList({
     previousGrouping.current = byHost;
   }, [byHost, phone]);
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
-  // Re-read the names around a row whenever the hosts, projects or inventory change.
+  // Re-read the names around a row whenever the hosts or projects change.
   const hosts = useSyncExternalStore(shell.hosts.subscribe, shell.hosts.getSnapshot);
   const projects = useSyncExternalStore(shell.projects.subscribe, shell.projects.getSnapshot);
-  const inventory = useSyncExternalStore(shell.inventory?.subscribe ?? noSubscribe, () =>
-    shell.inventory?.getSnapshot(),
-  );
-  const labels = useMemo(() => labelsOf(hosts, projects, inventory), [hosts, projects, inventory]);
+  const labels = useMemo(() => labelsOf(hosts, projects), [hosts, projects]);
   // A live clock: the relative times advance once a minute, and never lag the last event.
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -786,7 +547,6 @@ export function AgentsList({
           shell={shell}
           store={store}
           open={open}
-          opening={opening}
           phone={phone}
           {...(menuId ? { menuId } : {})}
         />
@@ -834,9 +594,8 @@ export function AgentsRegion({ store, shell }: { store: AgentsStore; shell: Work
   });
   // The sheet's dismiss, so a successful open puts an open sheet away.
   const { dismiss } = useFrame();
-  const { open, opening, dialog } = useOpenRow(shell, dismiss);
+  const open = useOpenRow(shell, dismiss);
 
-  const openTarget = useCallback((target: OpenRow) => void open(target), [open]);
   const heading = (
     <RegionHead
       label="Agents"
@@ -878,20 +637,11 @@ export function AgentsRegion({ store, shell }: { store: AgentsStore; shell: Work
     <section aria-label="Agents" className="flex min-h-0 flex-1 flex-col bg-surface-1 text-[13px]">
       {heading}
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <AgentsList
-          byHost={byHost}
-          store={store}
-          shell={shell}
-          open={openTarget}
-          opening={opening}
-        />
+        <AgentsList byHost={byHost} store={store} shell={shell} open={open} />
       </div>
-      {dialog}
     </section>
   );
 }
-
-const noSubscribe = (): (() => void) => () => {};
 
 export function AgentGrouping({ store, byHost }: { store: AgentsStore; byHost: boolean }) {
   return (

@@ -84,11 +84,11 @@ test("keeps unavailable results selectable and the dialog anchored while searchi
   await search.open();
   const dialog = dialogs(page).named("Command palette");
   const top = (await dialog.boundingBox())?.y;
-  await search.input.fill("detach from tmux");
+  await search.input.fill("focus pane on the left");
   await expect(search.options.first()).toHaveAttribute("aria-disabled", "true");
-  await expect(search.options.first()).toContainText("The focused pane is not a tmux session");
+  await expect(search.options.first()).toContainText("No pane in this direction");
   await search.input.press("Enter");
-  await expect(dialog.getByRole("status")).toContainText("The focused pane is not a tmux session");
+  await expect(dialog.getByRole("status")).toContainText("No pane in this direction");
   await expect(search.input).toBeFocused();
   expect((await dialog.boundingBox())?.y).toBe(top);
 

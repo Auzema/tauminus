@@ -48,7 +48,7 @@ const ids = (store: AgentsStore): string[] =>
 /** A working session on `web`, made `startOrder`-th by the backend. */
 function session(runtimeId: string, startOrder: number): AgentRowView {
   return {
-    key: { hostId: "web", instance: "tmux:1:1", runtimeId },
+    key: { hostId: "web", instance: "plain:1", runtimeId },
     cli: "claude-code",
     projectId: null,
     activity: "working",
@@ -66,7 +66,6 @@ function session(runtimeId: string, startOrder: number): AgentRowView {
     cancelReport: 0,
     conversation: null,
     tracked: "hook",
-    pane: null,
     startOrder: fakeStartOrder(startOrder),
   };
 }
@@ -240,8 +239,7 @@ describe("AgentsStore", () => {
     await settle();
     expect(store.getSnapshot().rows).toEqual([]);
 
-    fake.trackHooks(null);
-    const a = await fake.start({
+    const a = fake.openPlain({
       hostId: null,
       cli: "claude",
       args: [],
@@ -249,7 +247,7 @@ describe("AgentsStore", () => {
       folder: null,
       executable: null,
     });
-    const b = await fake.start({
+    const b = fake.openPlain({
       hostId: null,
       cli: "codex",
       args: [],
@@ -272,8 +270,7 @@ describe("AgentsStore", () => {
     const store = new AgentsStore(fake);
     store.start();
     await settle();
-    fake.trackHooks(null);
-    const a = await fake.start({
+    const a = fake.openPlain({
       hostId: null,
       cli: "claude",
       args: [],
@@ -281,7 +278,7 @@ describe("AgentsStore", () => {
       folder: null,
       executable: null,
     });
-    const b = await fake.start({
+    const b = fake.openPlain({
       hostId: null,
       cli: "codex",
       args: [],
@@ -313,8 +310,7 @@ describe("AgentsStore", () => {
     const store = new AgentsStore(fake);
     store.start();
     await settle();
-    fake.trackHooks(null);
-    const a = await fake.start({
+    const a = fake.openPlain({
       hostId: null,
       cli: "claude",
       args: [],
@@ -336,8 +332,7 @@ describe("AgentsStore", () => {
     const store = new AgentsStore(fake);
     store.start();
     await settle();
-    fake.trackHooks(null);
-    const a = await fake.start({
+    const a = fake.openPlain({
       hostId: null,
       cli: "claude",
       args: [],
@@ -381,7 +376,7 @@ describe("AgentsStore", () => {
     store.start();
     await settle();
     const row: AgentRowView = {
-      key: { hostId: null, instance: "tmux:1:1", runtimeId: "$1" },
+      key: { hostId: null, instance: "plain:1", runtimeId: "$1" },
       cli: "claude",
       projectId: null,
       activity: "working",
@@ -399,7 +394,6 @@ describe("AgentsStore", () => {
       cancelReport: 0,
       conversation: null,
       tracked: "hook",
-      pane: null,
       startOrder: fakeStartOrder(1),
     };
     client.emit({ kind: "row", row });

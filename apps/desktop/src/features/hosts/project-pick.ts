@@ -340,7 +340,7 @@ export function pathKey(path: string): string {
 }
 
 /** Compare paths reported by a host without editing literal filename characters. */
-export function reportedPathKey(text: string): string {
+function reportedPathKey(text: string): string {
   const windows = /^[A-Za-z]:(?:[\\/]|$)/u.test(text) || text.startsWith("\\\\");
   if (windows) {
     const share = text.startsWith("\\\\") ? "\\\\" : "";

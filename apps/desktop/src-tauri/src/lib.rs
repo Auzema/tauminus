@@ -24,12 +24,12 @@ mod git;
 mod guard;
 mod history;
 mod hook_entries;
+mod host_dependencies;
 mod host_links;
 mod host_opens;
 mod hosts;
 mod import;
 mod inspector;
-mod inventory;
 mod ipc;
 mod ipc_bounds;
 mod layout;
@@ -44,8 +44,6 @@ mod preview;
 mod projects;
 mod recents;
 mod recordings;
-mod runtime_install;
-mod runtime_sessions;
 mod secrets;
 mod serial;
 mod settings;
@@ -93,38 +91,14 @@ macro_rules! registered_commands {
             device_view::device_view_capture,
             preflight::preflight_run,
             preflight::inventory_get,
-            inventory::inventory_scan::<tauri::Wry>,
-            inventory::inventory_herdr_spaces,
-            inventory::inventory_sessions_get,
-            inventory::inventory_set_mapping,
             preflight::host_default_shell_set,
-            runtime_install::host_dependencies_get,
-            runtime_install::host_dependencies_check,
-            runtime_install::runtime_update_plan,
-            runtime_install::runtime_install_plan,
-            runtime_install::runtime_install::<tauri::Wry>,
-            runtime_install::runtime_install_status,
-            runtime_install::runtime_install_postpone,
-            runtime_install::runtime_install_cancel,
-            runtime_install::runtime_install_dismiss,
-            runtime_install::runtime_install_recheck,
+            host_dependencies::host_dependencies_get,
+            host_dependencies::host_dependencies_check,
             commands::session_write,
             fill::session_fill_offer,
             fill::session_fill_password,
             migration_notice::migration_notice_get,
             migration_notice::migration_notice_dismiss,
-            runtime_sessions::runtime_attach::<tauri::Wry>,
-            runtime_sessions::runtime_create::<tauri::Wry>,
-            runtime_sessions::runtime_pane_attach,
-            runtime_sessions::runtime_window_new,
-            runtime_sessions::runtime_windows,
-            runtime_sessions::runtime_window_resolve,
-            runtime_sessions::runtime_detach,
-            runtime_sessions::runtime_rename::<tauri::Wry>,
-            runtime_sessions::runtime_screen_check::<tauri::Wry>,
-            runtime_sessions::runtime_herdr_screen::<tauri::Wry>,
-            runtime_sessions::runtime_end::<tauri::Wry>,
-            runtime_sessions::runtime_herdr_start::<tauri::Wry>,
             zmodem::zmodem_listen,
             zmodem::zmodem_receive,
             zmodem::zmodem_choose::<tauri::Wry>,
@@ -184,7 +158,6 @@ macro_rules! registered_commands {
             projects::project_create_worktree,
             projects::project_worktree_setup,
             projects::project_create_worktree_with_setup,
-            projects::project_orchestrated_create_worktree,
             projects::project_remove_worktree,
             projects::project_task_status,
             projects::project_task_port_in_use,
@@ -203,19 +176,12 @@ macro_rules! registered_commands {
             agents::agent_capabilities,
             hook_entries::agent_hook_entries,
             hook_entries::agent_hook_remove,
-            agents::agent_start::<tauri::Wry>,
-            agents::agent_orchestration_active,
-            agents::agent_orchestration_grant,
-            agents::agent_orchestration_revoke,
-            agents::agent_orchestration_end_run,
-            agents::agent_orchestration_spawn_worker,
             agents::policy::agent_host_mode,
             agents::policy::agent_set_host_mode,
             agents::plain::agent_open_plain::<tauri::Wry>,
             agents::agent_list,
             agents::agent_cancel,
             agents::agent_answer,
-            agents::agent_resume,
             agents::agent_gate_input,
             agents::agent_write_input,
             agents::agent_gate_user_send,
@@ -246,7 +212,6 @@ macro_rules! registered_commands {
             layout::layout_save_inspector,
             recents::recent_projects,
             recents::recent_project_note,
-            recents::recent_project_forget,
             triggers::trigger_defaults_save,
             triggers::trigger_pattern_check,
             triggers::trigger_prepare,
@@ -714,19 +679,12 @@ impl tauminus_app::ports::HostFs for LocalOnlyHostFs {
 /// The state of every command that needs the saved hosts, when they could not
 /// be read: this computer only, and the reason for the rest.
 fn manage_projects_unavailable<R: tauri::Runtime>(app: &tauri::App<R>, reason: &str) {
-    app.manage(settings::HostStored(None));
     app.manage(inspector::GitState(None));
     app.manage(projects::ProjectLogins(None));
     app.manage(preflight::PreflightState(None, None));
-    app.manage(runtime_install::InstallState(None));
+    app.manage(host_dependencies::InstallState(None));
     app.manage(hook_entries::Hooks(None));
     app.manage(guard::GuardState(None));
-    app.manage(inventory::InventoryState {
-        discoveries: std::sync::Mutex::default(),
-        inventory: None,
-        assignments: None,
-        access: None,
-    });
     app.manage(agent_tokens::AgentTokensState(None));
     app.manage(projects::ProjectsState::Unavailable(format!(
         "the saved hosts could not be read: {reason}"
@@ -805,12 +763,6 @@ fn manage_projects<R: tauri::Runtime>(
         local: Arc::new(LocalHost::new()),
         saved: Arc::clone(&saved),
     });
-    // Settings stored on a saved host travel over its open connection only.
-    app.manage(settings::HostStored(Some(Arc::new(
-        tauminus_app::host_settings::HostSettings::new(
-            Arc::clone(&access) as Arc<dyn tauminus_app::ports::HostExec>
-        ),
-    ))));
     let git = Arc::new(tauminus_app::GitChanges::new(
         Arc::clone(&access) as Arc<dyn tauminus_app::ports::HostExec>
     ));
@@ -822,14 +774,14 @@ fn manage_projects<R: tauri::Runtime>(
     ))));
     app.manage(hook_entries::Hooks(Some(
         tauminus_agents::config_entry::ConfigEntries::new(
-            Arc::new(runtime_install::Leases {
+            Arc::new(host_dependencies::Leases {
                 saved: Arc::clone(&saved),
                 local: Arc::clone(&access.local) as Arc<dyn tauminus_app::ports::HostExec>,
             }),
             config_dir.join("agent-hook-receipts"),
         ),
     )));
-    manage_host_discovery(app, &access, &saved, &store, &hosts);
+    manage_host_discovery(app, &access, &saved);
     manage_guard(app, &saved);
     manage_agent_tokens(
         app,
@@ -943,11 +895,7 @@ fn manage_host_discovery<R: tauri::Runtime>(
     app: &tauri::App<R>,
     access: &Arc<tauminus_app::Routed<LocalHost, tauminus_app::SshHosts>>,
     saved: &Arc<tauminus_app::SshHosts>,
-    store: &Arc<JsonProjectStore>,
-    hosts: &Arc<HostBook>,
 ) {
-    let state_db = app.state::<settings::StateDb>();
-    let state_store = state_db.store.as_ref().ok();
     let cache = app.state::<preflight::InventoryCache>();
     let preflight = cache.0.as_ref().map(|inventory| {
         (
@@ -959,70 +907,26 @@ fn manage_host_discovery<R: tauri::Runtime>(
             Arc::clone(access) as Arc<dyn tauminus_app::ports::HostFolders>,
         )
     });
-    // The install use case shares the inventory and reaches a host only through a live link.
-    let installs = preflight
-        .as_ref()
-        .zip(state_store)
-        .map(|((preflight, _), state)| {
-            let installs = Arc::new(
-                tauminus_app::host_install::HostInstalls::new(
-                    Arc::new(runtime_install::Leases {
-                        saved: Arc::clone(saved),
-                        local: Arc::clone(&access.local) as Arc<dyn tauminus_app::ports::HostExec>,
-                    }),
-                    Arc::new(runtime_install::Labels {
-                        book: Arc::clone(hosts),
-                    }),
-                    Arc::clone(preflight),
-                    Arc::new(tauminus_app::ports::SystemClock),
-                    // Each run is written to state.db before its first command (ADR 0043).
-                    Arc::new(tauminus_store::install_runs::StateInstallRuns::new(
-                        Arc::clone(state),
-                    )),
-                )
-                .with_session_scanner(Arc::new(tauminus_runtime::TmuxScanner))
-                // Asked only on an explicit dependency check (spec 22.3).
-                .with_release_registry(Arc::new(tauminus_forge::NpmReleases::new())),
-            );
-            // A successful check of a host's runtimes ends the unknown state of an interrupted run.
-            installs.observe_checks();
-            // A run a stop left open is read back before any plan: its host stays locked.
-            tauri::async_runtime::block_on(installs.recover());
-            installs
-        });
-    app.manage(runtime_install::InstallState(installs));
+    // The check shares the inventory and reaches a host only through a live link.
+    let installs = preflight.as_ref().map(|(preflight, _)| {
+        Arc::new(
+            tauminus_app::host_install::HostInstalls::new(
+                Arc::new(host_dependencies::Leases {
+                    saved: Arc::clone(saved),
+                    local: Arc::clone(&access.local) as Arc<dyn tauminus_app::ports::HostExec>,
+                }),
+                Arc::clone(preflight),
+                Arc::new(tauminus_app::ports::SystemClock),
+            )
+            // Asked only on an explicit dependency check (spec 22.3).
+            .with_release_registry(Arc::new(tauminus_forge::NpmReleases::new())),
+        )
+    });
+    app.manage(host_dependencies::InstallState(installs));
     app.manage(preflight::PreflightState(
         preflight,
         Some(Arc::clone(saved)),
     ));
-    let assignments = state_store.map(|state| {
-        Arc::new(tauminus_app::inventory::SessionAssignments::new(
-            Arc::clone(store) as Arc<dyn tauminus_app::ports::ProjectStore>,
-            Arc::clone(state),
-        ))
-    });
-    #[cfg(test)]
-    let saved = app
-        .try_state::<TestHosts>()
-        .map_or(saved, |test| &test.inner().0);
-    let inventory = state_store
-        .zip(assignments.as_ref())
-        .map(|(state, assignments)| {
-            Arc::new(tauminus_app::inventory::Inventory::new(
-                Arc::new(tauminus_runtime::TmuxScanner),
-                Arc::new(tauminus_store::sessions::StateSessions::new(Arc::clone(
-                    state,
-                ))),
-                Arc::clone(saved) as Arc<dyn tauminus_app::preflight::HostBindings>,
-                Arc::clone(assignments) as Arc<dyn tauminus_app::inventory::PlacementSource>,
-            ))
-        });
-    app.manage(inventory::InventoryState {
-        discoveries: std::sync::Mutex::default(),
-        inventory,
-        assignments,
-        access: Some(Arc::clone(saved)),
-    });
 }
 
 /// The saved hosts of a test: the production adapter over a fake connection.
@@ -1031,41 +935,12 @@ fn manage_host_discovery<R: tauri::Runtime>(
 #[cfg(test)]
 pub(crate) struct TestHosts(pub(crate) Arc<tauminus_app::SshHosts>);
 
-/// The sources the tests put in place of the build's own, when they manage
-/// them: a process check, a locator of the guard helper and a journal stream.
-/// The retry of a journal reader is short in a test.
-#[cfg(test)]
-fn test_sources<R: tauri::Runtime>(
-    app: &tauri::App<R>,
-    mut sources: agents::Sources,
-) -> agents::Sources {
-    sources.journal_retry = std::time::Duration::from_millis(20);
-    if let Some(check) = app.try_state::<Arc<dyn tauminus_app::ports::ProcessCheck>>() {
-        sources.process = Some(Arc::clone(&check));
-        sources.process_every = std::time::Duration::from_millis(10);
-    }
-    if let Some(helper) = app.try_state::<Arc<dyn tauminus_app::ports::HelperLocator>>() {
-        sources.helper = Arc::clone(&helper);
-    }
-    if let Some(journal) = app.try_state::<Arc<dyn tauminus_app::ports::AgentEventSource>>() {
-        sources.journal = Some(Arc::clone(&journal));
-    }
-    sources
-}
-
-/// The agent sessions of every host. An agent starts in a new tmux session on
-/// a saved host through its link, planned from the host check's inventory.
-/// Without the saved hosts or the host checks, a start says why it cannot.
+/// The agent sessions of every host.
 fn manage_agents<R: tauri::Runtime>(
     app: &tauri::App<R>,
     sessions: &Arc<SessionManager>,
     saved: Option<&Arc<tauminus_app::SshHosts>>,
 ) {
-    let preflight = app
-        .state::<preflight::PreflightState>()
-        .0
-        .as_ref()
-        .map(|(preflight, _)| Arc::clone(preflight));
     // The saved hosts decide, at each start, whether the host takes an agent:
     // the guard is read for the start itself and fences it (ADR 0006).
     if let (Some(saved), hosts::Hosts::Ready(book)) = (saved, &*app.state::<hosts::Hosts>()) {
@@ -1077,15 +952,6 @@ fn manage_agents<R: tauri::Runtime>(
         .map(|hosts| Arc::clone(&hosts.0));
     #[cfg(test)]
     let saved = test_hosts.as_ref().or(saved);
-    // What reads a host's panes and its hook journal besides an attached pane's
-    // screen, all over the saved hosts' own links, which never log in or prompt:
-    // the process check; the locator of a guard helper that is already on the
-    // host and verified (it plans the hook of a launch and decides whether a
-    // journal is read); and the journal stream of that helper. Installing the
-    // helper is a user action of its own (ADR 0045) and is not here. Without the
-    // saved hosts no helper is known: no hook is planned, no journal is read, and
-    // the rows say there is no helper on the host.
-    let watched = tauminus_agents::journal::Watched::default();
     let helper = saved.map_or_else(
         || Arc::new(agents::NoHelperKnown) as Arc<dyn tauminus_app::ports::HelperLocator>,
         |saved| Arc::clone(saved) as Arc<dyn tauminus_app::ports::HelperLocator>,
@@ -1097,65 +963,26 @@ fn manage_agents<R: tauri::Runtime>(
         #[cfg(windows)]
         native_image: std::sync::OnceLock::new(),
     });
-    let sources = agents::Sources {
-        process: saved.map(|saved| Arc::clone(saved) as Arc<dyn tauminus_app::ports::ProcessCheck>),
-        process_every: agents::PROCESS_EVERY,
-        helper,
-        journal: saved
-            .map(|saved| Arc::clone(saved) as Arc<dyn tauminus_app::ports::AgentEventSource>),
-        journal_retry: agents::JOURNAL_RETRY,
-        watched: watched.clone(),
-    };
     #[cfg(test)]
-    let sources = test_sources(app, sources);
-    let helper = Arc::clone(&sources.helper);
+    let helper = app
+        .try_state::<Arc<dyn tauminus_app::ports::HelperLocator>>()
+        .map_or(helper, |injected| Arc::clone(&injected));
     let state_store = app
         .state::<settings::StateDb>()
         .store
         .as_ref()
         .ok()
         .cloned();
-    let runtime: Arc<dyn tauminus_app::ports::AgentRuntime> = match (saved, preflight) {
-        (Some(saved), Some(preflight)) => {
-            let inventory: Arc<dyn tauminus_app::ports::AgentInventory> =
-                Arc::new(agents::PreflightInventory(preflight, state_store.clone()));
-            app.manage(Arc::clone(&inventory));
-            Arc::new(
-                tauminus_agents::TmuxAgentRuntime::new(
-                    inventory,
-                    Arc::clone(saved) as Arc<dyn tauminus_app::ports::AgentTmux>,
-                )
-                .with_journal(Arc::clone(&helper), watched.clone()),
-            )
-        }
-        _ => Arc::new(agents::Offline(
-            "the saved hosts or their checks could not be read".into(),
-        )),
-    };
-    #[cfg(test)]
-    let runtime = match (
-        app.try_state::<Arc<dyn tauminus_app::ports::AgentTmux>>(),
-        app.try_state::<Arc<dyn tauminus_app::ports::AgentInventory>>(),
-    ) {
-        (Some(tmux), Some(inventory)) => Arc::new(
-            tauminus_agents::TmuxAgentRuntime::new(Arc::clone(&inventory), Arc::clone(&tmux))
-                .with_journal(Arc::clone(&helper), watched.clone()),
-        ) as Arc<dyn tauminus_app::ports::AgentRuntime>,
-        _ => runtime,
-    };
     // What an agent pane shows becomes its status: the screen rules, over the
     // built-in rule sets.
     let screens = Arc::new(tauminus_agents::AgentScreens::new(
         tauminus_agents::rules::RuleBook::built_in(),
         tauri::async_runtime::handle().inner().clone(),
     ));
-    let agent_sessions = Arc::new(
-        tauminus_app::agents::AgentSessions::new(runtime, Arc::clone(sessions), agents::now)
-            .with_recordings(
-                app.state::<Arc<tauminus_app::recording::Recordings>>()
-                    .inner(),
-            ),
-    );
+    let agent_sessions = Arc::new(tauminus_app::agents::AgentSessions::new(
+        Arc::clone(sessions),
+        agents::now,
+    ));
     let consent: Arc<dyn agents::AgentConsent> =
         Arc::new(agents::DialogAgentConsent(app.handle().clone()));
     #[cfg(test)]
@@ -1163,7 +990,7 @@ fn manage_agents<R: tauri::Runtime>(
         .try_state::<Arc<dyn agents::AgentConsent>>()
         .map_or(consent, |injected| Arc::clone(&injected));
     app.manage(
-        agents::AgentsState::new(agent_sessions, screens, sources)
+        agents::AgentsState::new(agent_sessions, screens, helper)
             .with_consent(consent)
             .with_state_store(state_store),
     );
@@ -1294,7 +1121,7 @@ pub(crate) fn install<R: tauri::Runtime>(app: &tauri::App<R>, paths: Paths) {
         home.as_deref(),
         Arc::clone(&connections),
     );
-    host_links::manage(app, connections, Arc::clone(&vault), saved_access.clone());
+    host_links::manage(app, connections, Arc::clone(&vault));
     manage_agents(app, &sessions, saved_access.as_ref());
     app.manage(vault);
     let local = ssh::local_user().unwrap_or_default();
@@ -1482,7 +1309,7 @@ fn manage_sync<R: tauri::Runtime>(
 }
 
 /// The session kinds that reach other machines: serial ports, Telnet,
-/// Mosh, tmux sessions, and SSH shells.
+/// Mosh and SSH shells.
 fn manage_terminals<R: tauri::Runtime>(
     app: &tauri::App<R>,
     connector: Arc<dyn tauminus_app::ports::SshConnector>,
@@ -1503,9 +1330,6 @@ fn manage_terminals<R: tauri::Runtime>(
         ))),
         Arc::clone(sessions),
     ));
-    app.manage(Arc::new(tauminus_app::TmuxSessions::new(Arc::clone(
-        sessions,
-    ))));
     app.manage(SshSessions::new(connector, Arc::clone(sessions)));
     app.manage(host_opens::PendingOpens::default());
 }
@@ -1545,8 +1369,6 @@ pub fn run() -> anyhow::Result<()> {
     let app = ipc_bounds::configure(lifecycle::single_instance(tauri::Builder::default()));
     #[cfg(feature = "bench-terminal-trace")]
     let app = bench_echo::configure(app);
-    #[cfg(all(target_os = "linux", feature = "bench-session-load"))]
-    let app = agents::session_load::configure(app);
     let app = app
         // Called from Rust only (`notices`); the window has none of its
         // permissions.

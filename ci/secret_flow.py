@@ -53,8 +53,8 @@ NATIVE = (
     "ipc_tests::fs_commands_list_read_write_and_confine_paths_over_raw_ipc",
     "ipc_tests::inspector_write_saves_in_the_scope_it_read_and_refuses_a_stale_one",
     "ipc_tests::host_login_says_who_a_host_signs_in_as_before_it_is_saved",
-    "ipc_tests::saved_host_status::saved_host_views_hide_stale_paths_and_install_tokens",
-    "ipc_tests::session_discovery::saved_session_rescan_and_attach_publish_only_public_session_state",
+    "ipc_tests::saved_host_status::saved_host_views_hide_stale_paths",
+    "ipc_tests::saved_session::saved_host_agent_upload_and_tunnel_publish_only_public_state",
     "ipc_tests::workbench::workbench_restores_only_public_project_and_workspace_state",
     "ipc_tests::git_ipc_round_trips_unborn_index_diffs_and_commit",
     "ipc_tests::git_diff_notes_commands_save_format_and_remove_project_notes",
@@ -73,10 +73,10 @@ NATIVE = (
     "engine::identity_tests::an_unshared_identity_stays_out_of_every_published_document",
     "engine::tests::device_layout_seen_marks_agent_mode_and_sessions_stay_out_of_sync",
     "engine::tests::agent_mode_host_keys_never_enter_any_sync_document_and_are_stripped_on_receive",
-    "agent_fill::an_agent_pane_receives_only_user_input_after_launch_and_reattach",
-    "host_access::tmux_scan::tests::a_real_tmux_server_with_a_forwarded_socket_gives_an_agent_none",
-    "tmux::herdr::tests::a_verified_terminal_attaches_after_the_three_steps_and_shows_its_screen",
-    "ipc_tests::herdr_attach::selected_herdr_terminal_delivers_its_key_and_screen_to_the_webview",
+    "agent_fill::a_plain_agent_receives_only_user_input_on_each_launch",
+    "a_plain_agent_gets_no_socket_from_a_login_that_forwards_one",
+    "host_access::tests::a_plain_agent_gets_its_complete_data_before_its_pty",
+    "ipc_tests::agent_terminal::a_saved_host_agent_delivers_its_key_and_screen_to_the_webview",
     "connection::exec_capture_tests::an_agent_pty_never_requests_forwarding_on_a_capable_connection",
     "vault::tests::a_locked_vault_gives_nothing_out",
     "recording::tests::a_recording_is_the_output_as_asciicast_until_stopped",
@@ -88,10 +88,7 @@ NATIVE = (
 )
 DIAGNOSTICS = "keeps saved identity and host details out of displayed and copied diagnostics"
 DIAGNOSTICS_FILE = "src/features/settings-dialog/AboutDiagnostics.test.tsx"
-EPIC = (
-    "the project keeps its tmux session through a commit, transfer, preview "
-    "and postponed update"
-)
+EPIC = "the project keeps its terminal through a commit, transfer, preview and postponed update"
 EPIC_FILE = "demo-epic.spec.ts"
 
 

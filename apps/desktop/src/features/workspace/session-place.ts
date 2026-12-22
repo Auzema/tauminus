@@ -66,11 +66,7 @@ export function paneOf(spec: SessionSpec, hostId: string, protocol: PaneProtocol
 /** The saved host a pane opened, whatever its protocol. */
 export function savedHostId(spec: SessionSpec | undefined): string | undefined {
   if (spec?.kind === "plain-agent") return spec.hostId ?? undefined;
-  return spec?.kind === "host" ||
-    spec?.kind === "telnet" ||
-    spec?.kind === "mosh" ||
-    spec?.kind === "runtime" ||
-    spec?.kind === "runtime-new"
+  return spec?.kind === "host" || spec?.kind === "telnet" || spec?.kind === "mosh"
     ? spec.hostId
     : undefined;
 }
@@ -85,7 +81,10 @@ export function sessionHost(
 ): { readonly id: string; readonly label: string } | undefined {
   const id = savedHostId(spec);
   if (id !== undefined && spec && "label" in spec) return { id, label: spec.label };
-  if (spec?.kind === "unavailable" && spec.saved.kind === "host") {
+  if (
+    spec?.kind === "unavailable" &&
+    (spec.saved.kind === "host" || spec.saved.kind === "session")
+  ) {
     return { id: spec.saved.hostId, label: spec.label };
   }
   if (

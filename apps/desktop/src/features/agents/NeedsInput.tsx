@@ -35,25 +35,21 @@ export function NeedsInputButton({ shell, phone = false }: { shell: Workbench; p
     shell.agentSessions?.subscribe ?? noSubscribe,
     () => shell.agentSessions?.getSnapshot().loaded,
   );
-  const notice = useOpenRow(shell, () => {
+  const openNotice = useOpenRow(shell, () => {
     const tab = shell.workspace.activeTab;
     shell.savedWorkspaces.closeStart(false);
     if (tab) shell.tabs.revealTab(tab.id);
     shell.focusShownPane();
   });
   useEffect(() => {
-    if (!target || !loaded || notice.opening !== null || notice.dialog) return;
+    if (!target || !loaded) return;
     const row = shell.agentSessions
       ?.backendRows()
       .find((item) => agentKeyId(item.key) === agentKeyId(target));
-    if (row)
-      void notice.open(
-        { row, session: row.key.runtimeId, place: row.key.hostId ?? "This computer" },
-        () => shell.agentActivity.takeNotificationTarget(target),
-      );
+    if (row) openNotice(row, () => shell.agentActivity.takeNotificationTarget(target));
     else if (shell.agentActivity.takeNotificationTarget(target))
       shell.toast("This agent session has ended");
-  }, [loaded, notice, shell, target]);
+  }, [loaded, openNotice, shell, target]);
   const open = useSyncExternalStore(shell.subscribe, () => shell.getState().needsInputOpen);
   const snapshot = useSyncExternalStore(shell.agentSessions?.subscribe ?? noSubscribe, () =>
     shell.agentSessions?.getSnapshot(),
@@ -76,7 +72,6 @@ export function NeedsInputButton({ shell, phone = false }: { shell: Workbench; p
           {reportedInputLabel(snapshot)}
         </button>
       )}
-      {notice.dialog}
       {open && button && <NeedsInputPopover shell={shell} opener={button} />}
     </>
   );
@@ -95,7 +90,7 @@ function NeedsInputPopover({ shell, opener }: { shell: Workbench; opener: HTMLEl
       shell.windowLayout.showTree();
     });
   };
-  const { open, opening, dialog } = useOpenRow(shell, () => {
+  const open = useOpenRow(shell, () => {
     const tab = shell.workspace.activeTab;
     showHosts();
     if (tab) shell.tabs.revealTab(tab.id);
@@ -108,11 +103,8 @@ function NeedsInputPopover({ shell, opener }: { shell: Workbench; opener: HTMLEl
   const projects = useSyncExternalStore(shell.projects.subscribe, shell.projects.getSnapshot);
   const names = useSyncExternalStore(shell.tabNames.subscribe, shell.tabNames.getSnapshot);
   const plainNames = useSyncExternalStore(shell.tabNames.subscribe, shell.tabNames.getAgentNames);
-  const inventory = useSyncExternalStore(shell.inventory?.subscribe ?? noSubscribe, () =>
-    shell.inventory?.getSnapshot(),
-  );
   const links = useSyncExternalStore(shell.subscribe, () => shell.getState().hostLinks);
-  const labels = labelsOf(hosts, projects, inventory);
+  const labels = labelsOf(hosts, projects);
   const rows = inputRows(snapshot?.rows ?? []);
   const { tabs, activeTabId } = useSyncExternalStore(
     shell.workspace.subscribe,
@@ -120,11 +112,10 @@ function NeedsInputPopover({ shell, opener }: { shell: Workbench; opener: HTMLEl
   );
   const running = (snapshot?.rows ?? []).filter((row) => !row.cancelling && isInProgress(row));
   const describe = (row: ListedAgent) => {
-    const listed = labels.session(row);
-    const session = agentSessionName(shell, row, listed, plainNames);
+    const session = agentSessionName(row, plainNames);
     const host = labels.host(row.key.hostId);
-    const project = labels.project(row, listed);
-    return { row, session, place: project ? `${project} on ${host}` : host };
+    const project = labels.project(row);
+    return { session, place: project ? `${project} on ${host}` : host };
   };
   const lost = hosts.view.hosts.flatMap((host) => {
     const link = connectionOf(links.get(host.id));
@@ -136,7 +127,6 @@ function NeedsInputPopover({ shell, opener }: { shell: Workbench; opener: HTMLEl
       : [];
   });
 
-  if (dialog) return dialog;
   return (
     <AttentionPanel opener={opener} close={close}>
       <h2 className="tm-flyout-head py-2 font-semibold">
@@ -168,7 +158,7 @@ function NeedsInputPopover({ shell, opener }: { shell: Workbench; opener: HTMLEl
                   type="button"
                   data-flyout-row
                   className="tm-flyout-row gap-2 py-1.5 text-left"
-                  onClick={() => void open({ row, session, place })}
+                  onClick={() => open(row)}
                 >
                   <AgentIcon
                     agent={cliName(row.cli)}
@@ -185,20 +175,18 @@ function NeedsInputPopover({ shell, opener }: { shell: Workbench; opener: HTMLEl
                       {row.stale ? " (last known)" : ""} · {visibleText(place)}
                     </span>
                   </span>
-                  {opening === id
-                    ? "Attaching…"
-                    : time && (
-                        <time
-                          className="text-xs text-muted"
-                          dateTime={time.toISOString()}
-                          title={time.toLocaleString()}
-                        >
-                          {time.toLocaleTimeString(undefined, {
-                            hour: "2-digit",
-                            minute: "2-digit",
-                          })}
-                        </time>
-                      )}
+                  {time && (
+                    <time
+                      className="text-xs text-muted"
+                      dateTime={time.toISOString()}
+                      title={time.toLocaleString()}
+                    >
+                      {time.toLocaleTimeString(undefined, {
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })}
+                    </time>
+                  )}
                 </button>
               </li>
             );
@@ -216,7 +204,7 @@ function NeedsInputPopover({ shell, opener }: { shell: Workbench; opener: HTMLEl
                       type="button"
                       data-flyout-row
                       className="tm-flyout-row text-left"
-                      onClick={() => void open(target)}
+                      onClick={() => open(row)}
                     >
                       {cliName(row.cli)} · {visibleText(target.session)} · {statusLabel(row)}
                       {row.stale && " (last known)"} · {visibleText(target.place)}

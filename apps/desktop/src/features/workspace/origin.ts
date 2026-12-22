@@ -2,31 +2,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Where a tab's session runs, when the strip's project does not already say
-// it: a tmux or Herdr session, a serial port, or a connection to another
-// machine. A
-// shell of the tab's own host has no origin mark; a saved SSH session of
-// another host has one.
+// it: a serial port, or a connection to another machine. A shell of the tab's
+// own host has no origin mark; a saved SSH session of another host has one.
 
 import type { SessionSpec } from "@/ipc/index.ts";
 
 /** The shape of an origin mark. */
-export type OriginKind = "tmux" | "herdr" | "serial" | "remote";
+export type OriginKind = "serial" | "remote";
 
 interface TabOrigin {
   readonly kind: OriginKind;
   /** The mark's accessible name and tooltip. */
   readonly label: string;
-}
-
-/**
- * What a Herdr tab's origin mark says: the session and its space, and the
- * host it runs on (spec 5-R6). A session with no space says so; a tab whose
- * session is not known yet says only its address.
- */
-function herdrLabel(session: string, space: string | undefined, host: string): string {
-  return space === undefined
-    ? `Herdr session ${session}, in no space, on ${host}`
-    : `Herdr session ${session} in space ${space} on ${host}`;
 }
 
 /**
@@ -42,18 +29,6 @@ export function originOf(
     // An agent in the foreground terminal is marked no more than a shell is.
     case "plain-agent":
       return undefined;
-    case "runtime":
-      return spec.key.instance.startsWith("herdr:")
-        ? {
-            kind: "herdr",
-            label:
-              spec.session === undefined
-                ? `Herdr session ${spec.key.runtimeId}, space not known, on ${spec.label}`
-                : herdrLabel(spec.session, spec.space, spec.label),
-          }
-        : { kind: "tmux", label: `tmux session on ${spec.label}` };
-    case "runtime-new":
-      return { kind: "tmux", label: `tmux session on ${spec.label}` };
     case "serial":
       return { kind: "serial", label: `Serial port ${spec.port.path}` };
     case "telnet":
@@ -88,11 +63,9 @@ export function tabOriginOf(
 }
 
 /**
- * What ends a session (spec 6.4-R4). A plain terminal ends with its process
- * or its connection and never implies persistence; a runtime session keeps
- * running on the host when the tab detaches or the link is lost.
+ * What ends a session (spec 6.4-R4): its process or its connection.
  */
-type Lifecycle = "process" | "connection" | "persistent";
+type Lifecycle = "process" | "connection";
 
 /** The lifecycle of one pane's session; none for a pane that opens nothing. O(1). */
 export function lifecycleOf(spec: SessionSpec | undefined): Lifecycle | undefined {
@@ -105,9 +78,6 @@ export function lifecycleOf(spec: SessionSpec | undefined): Lifecycle | undefine
     case "telnet":
     case "serial":
       return "connection";
-    case "runtime":
-    case "runtime-new":
-      return "persistent";
     case "plain-agent":
       return spec.hostId === null ? "process" : "connection";
     case "unavailable":
@@ -120,7 +90,6 @@ export function lifecycleOf(spec: SessionSpec | undefined): Lifecycle | undefine
 export const LIFECYCLE_LABEL: Record<Lifecycle, string> = {
   process: "Ends with its process",
   connection: "Ends with its connection",
-  persistent: "Keeps running on the host",
 };
 
 /** The lifecycle of a tab: that of its first pane that has one. O(p). */

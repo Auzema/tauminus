@@ -3,51 +3,33 @@
 
 // Add host, steps 3 to 5 (spec 4.4, 4.5), after a try signed in and saved
 // the host: Preflight reads the host through the shared inventory, Choose
-// environment picks the default shell and the session runtime, and Ready
-// sums up what a terminal will meet. Nothing is installed but from its
-// button, through the install dialog of ADR 0043, and an install counts only
-// once a new check finds it.
+// environment picks the default shell, and Ready sums up what a terminal
+// will meet.
 
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import type { Workbench } from "@/app/workbench.ts";
 import { Button } from "@/design/Button.tsx";
-import { Radio, RadioGroup } from "@/design/Controls.tsx";
 import { Field } from "@/design/Field.tsx";
 import { CheckCircle, Minus, Warning, WarningCircle } from "@/design/icons.tsx";
 import { Select } from "@/design/Select.tsx";
-import { InstallDialog } from "@/features/settings-dialog/InstallDialog.tsx";
-import type { InstallRuntime, InventoryView, PromptHandler } from "@/ipc/index.ts";
+import type { InventoryView, PromptHandler } from "@/ipc/index.ts";
 
 import {
-  type Fact,
   type PreflightFacts,
-  type RuntimeChoice,
   addedMessage,
   agentsSummary,
   canBeReady,
   described,
-  firstRuntime,
   firstShell,
   homeProjectName,
   hostProject,
-  installedNow,
-  installs,
   readPreflight,
-  runtimeOptions,
-  runtimeSummary,
   shellToSave,
-  terminalRuntime,
 } from "./add-host-environment.ts";
 import { messageOf } from "./hosts-store.ts";
 
 type EnvironmentStep = "preflight" | "environment" | "ready";
-
-interface InstallIntent {
-  runtime: InstallRuntime;
-  operation: "install" | "update";
-  handledPlan?: string;
-}
 
 /** The host the try saved. */
 export interface AddedHost {
@@ -79,14 +61,11 @@ interface EnvironmentView {
   failed: boolean;
 }
 
-const RUNTIME_NAME: Record<InstallRuntime, string> = { tmux: "tmux", "herdr-core": "Herdr Core" };
-const isInstall = (runtime: RuntimeChoice | undefined): runtime is InstallRuntime =>
-  runtime === "tmux" || runtime === "herdr-core";
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 /**
  * Steps 3 to 5 for `host`. Preflight runs once as they open and again only
- * on Retry or after an install; each run has a number, and one that is no
+ * on Retry; each run has a number, and one that is no
  * longer the latest, or ends after the dialog closed, changes nothing.
  */
 export function useEnvironmentSteps({
@@ -98,22 +77,11 @@ export function useEnvironmentSteps({
   const preflight = shell.preflight;
   const [step, setStep] = useState<EnvironmentStep>("preflight");
   const [inventory, setInventory] = useState<InventoryView>();
-  const [runtime, setRuntime] = useState<RuntimeChoice>();
   const [chosenShell, setChosenShell] = useState<string>();
-  const [installed, setInstalled] = useState<Fact>();
-  const [confirmed, setConfirmed] = useState<{
-    shell: string;
-    launch: "plain" | "tmux";
-    summary: string;
-  }>();
+  const [confirmed, setConfirmed] = useState<string>();
   const [failure, setFailure] = useState<string>();
   const [openError, setOpenError] = useState<string>();
   const [busy, setBusy] = useState<string>();
-  const [installing, setInstalling] = useState<InstallIntent>();
-  // Hiding the install dialog keeps the current choice. Choosing again supersedes it.
-  const installIntent = useRef<InstallIntent>(undefined);
-  // A completed install can precede the first usable server check.
-  const completedInstall = useRef<{ host: AddedHost; runtime: InstallRuntime }>(undefined);
   const facts = inventory ? readPreflight(inventory) : undefined;
 
   const runs = useRef(0);
@@ -131,8 +99,6 @@ export function useEnvironmentSteps({
     const mine = ++runs.current;
     setBusy(`Running preflight on ${host.label}…`);
     setFailure(undefined);
-    // An install counts only while the latest check finds it.
-    setInstalled(undefined);
     try {
       const view = await preflight.run(host.id);
       if (mine !== runs.current || !alive.current) return undefined;
@@ -159,39 +125,14 @@ export function useEnvironmentSteps({
     }
     // A retry keeps what the user chose, while the check still finds it.
     setChosenShell((now) => firstShell(done.facts, now ?? done.view.defaultShell));
-    const completed = completedInstall.current;
-    if (completed && completed.host === host) {
-      const verified = installedNow(done.facts, completed.runtime);
-      setInstalled(verified);
-      if (
-        !done.facts.runtimesUnchecked &&
-        !done.facts.runtimes.some((fact) => installs(fact, completed.runtime))
-      ) {
-        completedInstall.current = undefined;
-      }
-    }
-    setRuntime((now) => {
-      if (now === "reuse") return firstRuntime(done.facts);
-      // Installed already, so there is nothing to install: it is reused.
-      if (isInstall(now) && installedNow(done.facts, now)) return "reuse";
-      if (now === "tmux" && done.facts.tmuxCheckReason) return firstRuntime(done.facts);
-      return now ?? firstRuntime(done.facts);
-    });
     setStep("environment");
   };
 
   /** Stores the shell when it changed, then shows Ready. */
-  const finish = async (
-    view: InventoryView,
-    shellPath: string,
-    choice: RuntimeChoice,
-    verified?: Fact,
-  ) => {
+  const finish = async (view: InventoryView, shellPath: string) => {
     if (!host) return;
     setFailure(undefined);
-    const checked = readPreflight(view);
-    const launch = terminalRuntime(checked, choice, verified);
-    const toSave = shellToSave(view, shellPath, launch);
+    const toSave = shellToSave(view, shellPath);
     if (toSave !== undefined && preflight) {
       setBusy(`Saving the default shell of ${host.label}…`);
       try {
@@ -206,64 +147,8 @@ export function useEnvironmentSteps({
         if (alive.current) setBusy(undefined);
       }
     }
-    setConfirmed({
-      shell: shellPath,
-      launch,
-      summary: runtimeSummary(checked, choice, verified),
-    });
+    setConfirmed(shellPath);
     setStep("ready");
-  };
-
-  /** After an install ended: a failed one says why; a successful one counts once a new check finds it. */
-  const recheck = async (intent: InstallIntent) => {
-    const current = () => alive.current && installIntent.current === intent;
-    if (!host || !shell.installs || !current()) return;
-    const wanted = intent.runtime;
-    const name = RUNTIME_NAME[wanted];
-    let status;
-    try {
-      status = await shell.installs.status(host.id);
-    } catch (error) {
-      if (current())
-        setFailure(`The result of the ${name} install could not be read: ${messageOf(error)}`);
-      return;
-    }
-    if (!current() || status.phase !== "ended" || !status.outcome) return;
-    const planId = status.plan?.id;
-    if (planId !== undefined) {
-      if (intent.handledPlan === planId) return;
-      intent.handledPlan = planId;
-    }
-    if (status.outcome.kind !== "succeeded") {
-      setFailure(`The install of ${name} did not finish: ${status.outcome.message}`);
-      return;
-    }
-    completedInstall.current = { host, runtime: wanted };
-    const done = await check();
-    if (!done || !current()) return;
-    if (done.facts.failed.length > 0) {
-      setStep("preflight");
-      setFailure(`${plural(done.facts.failed.length, "preflight check")} failed`);
-      return;
-    }
-    const found = installedNow(done.facts, wanted);
-    if (!found) {
-      if (wanted === "tmux" && (done.facts.tmuxCheckReason || done.facts.tmuxUpdateReason)) {
-        setRuntime(firstRuntime(done.facts));
-        setFailure(done.facts.tmuxCheckReason ?? done.facts.tmuxUpdateReason);
-        return;
-      }
-      setFailure(
-        `${name} was not found when ${host.label} was checked again. Retry the install, choose another runtime, or continue without persistence.`,
-      );
-      return;
-    }
-    setInstalled(found);
-    // Installed now, so it is reused; Ready says it was installed and re-checked.
-    setRuntime("reuse");
-    const shellPath = firstShell(done.facts, chosenShell ?? done.view.defaultShell);
-    setChosenShell(shellPath);
-    if (shellPath !== undefined) await finish(done.view, shellPath, "reuse", found);
   };
 
   const open = async () => {
@@ -287,12 +172,12 @@ export function useEnvironmentSteps({
         ).added;
       }
       if (!alive.current) return;
-      const opened = shell.tabs.newTerminalIn(project, undefined, confirmed.launch);
+      const opened = shell.tabs.newTerminalIn(project);
       if (!opened.ok) {
         setOpenError(opened.reason);
         return;
       }
-      shell.toast(addedMessage(host.label, confirmed.shell));
+      shell.toast(addedMessage(host.label, confirmed));
       onDone();
     } catch (error) {
       if (alive.current) setOpenError(`Could not open ${host.label}: ${messageOf(error)}`);
@@ -311,13 +196,10 @@ export function useEnvironmentSteps({
 
   /** Back to Connection: what the steps found goes, and a run under way changes nothing. */
   const leave = () => {
-    installIntent.current = undefined;
-    completedInstall.current = undefined;
     runs.current += 1;
     setConfirmed(undefined);
     setStep("preflight");
     setInventory(undefined);
-    setInstalled(undefined);
     setFailure(undefined);
     setOpenError(undefined);
     setBusy(undefined);
@@ -328,9 +210,7 @@ export function useEnvironmentSteps({
   const state = {
     accepted: true,
     ...(facts && { facts }),
-    ...(runtime && { runtime }),
     ...(chosenShell && { shell: chosenShell }),
-    ...(installed && { installed }),
     ...(failure !== undefined && { failure }),
   };
   const ready = canBeReady(state);
@@ -338,7 +218,6 @@ export function useEnvironmentSteps({
   const back = () => {
     if (step === "preflight") leave();
     else if (step === "environment") {
-      installIntent.current = undefined;
       setFailure(undefined);
       setStep("preflight");
     } else {
@@ -395,9 +274,6 @@ export function useEnvironmentSteps({
       </>
     );
   } else if (step === "environment" && facts && inventory) {
-    const options = runtimeOptions(facts, shell.installs !== undefined);
-    const choice = options.find((o) => o.value === runtime);
-    const wantsInstall = isInstall(runtime) && !installs(installed, runtime);
     body = (
       <>
         <PreflightList host={host} facts={facts} />
@@ -420,43 +296,12 @@ export function useEnvironmentSteps({
                 label: `${described(s)} (${s.path})`,
               }))}
               onChange={(path) => {
-                installIntent.current = undefined;
                 setChosenShell(path);
                 setFailure(undefined);
               }}
             />
           )}
         </Field>
-        <RadioGroup label="Session runtime" className="mt-3 grid gap-2">
-          {options.map((option) => (
-            <Radio
-              key={option.value}
-              name="add-host-runtime"
-              value={option.value}
-              checked={runtime === option.value}
-              disabled={busy !== undefined || option.unavailable !== undefined}
-              {...(option.unavailable !== undefined && { reason: option.unavailable })}
-              onChange={() => {
-                installIntent.current = undefined;
-                if (option.value !== "reuse") completedInstall.current = undefined;
-                setInstalled(undefined);
-                setRuntime(option.value);
-                setFailure(undefined);
-              }}
-              label={
-                <span className="grid gap-0.5">
-                  <span>{option.label}</span>
-                  <span className="text-xs text-muted">{option.detail}</span>
-                </span>
-              }
-            />
-          ))}
-        </RadioGroup>
-        {choice && (
-          <p className="mt-3 mb-0 text-sm" data-testid="runtime-survives">
-            {choice.survives}
-          </p>
-        )}
         {busy && <p className="mt-3 mb-0 text-sm text-muted">{busy}</p>}
         {failure && (
           <div className="mt-3">
@@ -466,13 +311,7 @@ export function useEnvironmentSteps({
       </>
     );
     const blocked =
-      busy !== undefined
-        ? busy
-        : chosenShell === undefined
-          ? "Choose a default shell"
-          : runtime === undefined
-            ? "Choose a session runtime"
-            : choice?.unavailable;
+      busy !== undefined ? busy : chosenShell === undefined ? "Choose a default shell" : undefined;
     footer = (
       <>
         <Button
@@ -483,59 +322,22 @@ export function useEnvironmentSteps({
         >
           Back
         </Button>
-        {(facts.tmuxCheckReason || facts.tmuxUpdateReason) && (
-          <Button
-            disabled={busy !== undefined}
-            onClick={() => {
-              installIntent.current = undefined;
-              void runPreflight();
-            }}
-          >
-            Retry preflight
-          </Button>
-        )}
-        {wantsInstall ? (
-          <Button
-            variant="primary"
-            data-autofocus
-            disabled={blocked !== undefined}
-            {...(blocked !== undefined && { reason: blocked })}
-            busy={busy !== undefined}
-            onClick={() => {
-              setFailure(undefined);
-              const intent: InstallIntent = {
-                runtime,
-                operation: runtime === "tmux" && facts.tmuxUpdateReason ? "update" : "install",
-              };
-              completedInstall.current = undefined;
-              installIntent.current = intent;
-              setInstalling(intent);
-            }}
-          >
-            {failure && runtime !== "herdr-core" ? "Retry install" : choice?.label}
-          </Button>
-        ) : (
-          <Button
-            variant="primary"
-            data-autofocus
-            disabled={blocked !== undefined}
-            {...(blocked !== undefined && { reason: blocked })}
-            busy={busy !== undefined}
-            onClick={() => {
-              installIntent.current = undefined;
-              if (chosenShell !== undefined && runtime)
-                void finish(inventory, chosenShell, runtime, installed);
-            }}
-          >
-            {preflight &&
-            chosenShell !== undefined &&
-            runtime &&
-            shellToSave(inventory, chosenShell, terminalRuntime(facts, runtime, installed)) !==
-              undefined
-              ? "Save and review"
-              : "Review"}
-          </Button>
-        )}
+        <Button
+          variant="primary"
+          data-autofocus
+          disabled={blocked !== undefined}
+          {...(blocked !== undefined && { reason: blocked })}
+          busy={busy !== undefined}
+          onClick={() => {
+            if (chosenShell !== undefined) void finish(inventory, chosenShell);
+          }}
+        >
+          {preflight &&
+          chosenShell !== undefined &&
+          shellToSave(inventory, chosenShell) !== undefined
+            ? "Save and review"
+            : "Review"}
+        </Button>
       </>
     );
   } else {
@@ -555,8 +357,7 @@ export function useEnvironmentSteps({
                     {host.target}
                   </span>,
                 ],
-                ["Default shell", confirmed.shell],
-                ["Runtime", confirmed.summary],
+                ["Default shell", confirmed],
                 ["Agents", agentsSummary(facts)],
               ] as const
             ).map(([term, value]) => (
@@ -603,25 +404,11 @@ export function useEnvironmentSteps({
     step,
     back,
     backBlocked: busy,
-    // The install dialog stays over every step until it is closed, so its
-    // result shows even once a re-check moved the steps on to Ready.
     body: (
       <>
         {body}
         {/* Mounted before its text changes, so each busy line is read out. */}
         <output className="sr-only">{busy ?? ""}</output>
-        {installing && shell.installs && (
-          <InstallDialog
-            key={`${host.id}:${installing.runtime}`}
-            client={shell.installs}
-            host={host.id}
-            label={host.label}
-            runtime={installing.runtime}
-            operation={installing.operation}
-            onClose={() => setInstalling(undefined)}
-            onEnded={() => void recheck(installing)}
-          />
-        )}
       </>
     ),
     footer,
@@ -662,12 +449,6 @@ function PreflightList({ host, facts }: { host: AddedHost; facts: PreflightFacts
             Agent CLIs:{" "}
             {facts.agents.map((a) => `${a.name}${a.version ? ` ${a.version}` : ""}`).join(", ")}
           </Found>
-        )}
-        {facts.runtimes.length > 0 ? (
-          <Found>Runtimes: {facts.runtimes.map(described).join(", ")}</Found>
-        ) : (
-          // An unchecked runtime is listed below as unsupported or failed, never as absent.
-          !facts.runtimesUnchecked && <Absent>No tmux or Herdr Core installed</Absent>
         )}
         {facts.unsupported.map((u) => (
           <Absent key={u.check}>

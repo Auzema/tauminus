@@ -14,6 +14,7 @@ import {
 import { flushSync } from "react-dom";
 
 import { TaskWorktreesDialog } from "@/features/hosts/TaskWorktreesDialog.tsx";
+import type { AgentRowView } from "@/ipc/agents.ts";
 import type { ProjectView } from "@/ipc/projects.ts";
 import { Dialog } from "@/design/Dialog.tsx";
 import { WindowedRows } from "@/design/WindowedRows.tsx";
@@ -31,7 +32,7 @@ import {
   Wrench,
 } from "@/design/icons.tsx";
 import { composing } from "@/design/focus.ts";
-import { useOpenRow, type OpenRow } from "@/features/agents/AgentsRegion.tsx";
+import { useOpenRow } from "@/features/agents/AgentsRegion.tsx";
 import { displayChord } from "@/features/keymap/keymap.ts";
 
 import { useKeymap } from "./use-keymap.ts";
@@ -48,16 +49,14 @@ export function Palette({ shell }: { shell: Workbench }) {
   const { paletteOpen, paletteScope } = useSyncExternalStore(shell.subscribe, shell.getState);
   const [recent, setRecent] = useState<string[]>([]);
   const [taskProject, setTaskProject] = useState<ProjectView>();
-  const { open, dialog } = useOpenRow(shell, () => shell.setPaletteOpen(false));
+  const open = useOpenRow(shell, () => shell.setPaletteOpen(false));
   return (
     <>
       {paletteOpen && (
         <PaletteDialog
           key={paletteScope}
           shell={shell}
-          openAgent={(target) => {
-            void open(target);
-          }}
+          openAgent={open}
           openTaskWorktrees={setTaskProject}
           scope={paletteScope}
           recent={recent}
@@ -74,7 +73,6 @@ export function Palette({ shell }: { shell: Workbench }) {
           revealInTree
         />
       )}
-      {dialog}
     </>
   );
 }
@@ -88,7 +86,7 @@ function PaletteDialog({
   noteRecent,
 }: {
   shell: Workbench;
-  openAgent: (target: OpenRow) => void;
+  openAgent: (row: AgentRowView) => void;
   openTaskWorktrees: (project: ProjectView) => void;
   scope: PaletteScope;
   recent: readonly string[];
@@ -111,9 +109,6 @@ function PaletteDialog({
   const names = useSyncExternalStore(shell.tabNames.subscribe, shell.tabNames.getSnapshot);
   const agentList = useSyncExternalStore(shell.agentSessions?.subscribe ?? noSubscribe, () =>
     shell.agentSessions?.getSnapshot(),
-  );
-  useSyncExternalStore(shell.inventory?.subscribe ?? noSubscribe, () =>
-    shell.inventory?.getSnapshot(),
   );
   const projectStatus =
     projects.status === "loading"

@@ -40,11 +40,6 @@ pub enum TerminalInput {
     Secret(Secret),
     /// Already encoded sensitive bytes, including any transport framing.
     SecretBytes(Zeroizing<Vec<u8>>),
-    /// One line of tmux's control protocol, wiped once sent. A conditional
-    /// one is handed off whole or not at all: tmux acts on a line only once
-    /// its end arrives, so a prefix sent on one decision would run on a
-    /// later prompt.
-    ControlLine(Secret),
     Resize(TerminalSize),
     /// Kept through every adapter queue until the transport starts this write.
     Pending(Box<TerminalInput>, InputDelivery),
@@ -57,7 +52,6 @@ impl fmt::Debug for TerminalInput {
             Self::Text(text) => f.debug_tuple("Text").field(text).finish(),
             Self::Data(bytes) => f.debug_tuple("Data").field(bytes).finish(),
             Self::Secret(_) | Self::SecretBytes(_) => f.write_str("Secret(..)"),
-            Self::ControlLine(_) => f.write_str("ControlLine(..)"),
             Self::Resize(size) => f.debug_tuple("Resize").field(size).finish(),
             Self::Pending(_, _) => f.write_str("Pending(..)"),
         }
@@ -71,7 +65,7 @@ impl fmt::Debug for TerminalInput {
 /// write is refused as busy and the caller, which knows its target, decides
 /// again before it retries.
 #[derive(Clone)]
-pub struct InputDelivery(Arc<DeliveryState>, Option<usize>);
+pub struct InputDelivery(Arc<DeliveryState>);
 
 /// The check runs once under the agent record lock. The first write
 /// returns Pending when busy, or Ready with whether it sent anything.
@@ -109,18 +103,11 @@ pub(crate) struct WriteDecision {
     check: WriteCheck,
     first_attempt: std::sync::Mutex<()>,
     allowed: std::sync::OnceLock<bool>,
-    refusal: tokio::sync::Notify,
 }
 
 impl WriteDecision {
     fn decide(&self, allowed: bool) {
-        if self.allowed.set(allowed).is_ok() && !allowed {
-            self.refusal.notify_one();
-        }
-    }
-
-    pub(crate) async fn wait_for_refusal(&self) {
-        self.refusal.notified().await;
+        let _ = self.allowed.set(allowed);
     }
 
     pub(crate) fn refused(&self) -> bool {
@@ -158,10 +145,8 @@ struct DeliveryState {
     /// complete, else when the last clone of the delivery drops.
     released: std::sync::atomic::AtomicBool,
     /// An interrupt: also skipped behind a reply a shared writer awaits.
-    nonblocking: bool,
     decision: Option<Arc<WriteDecision>>,
-    // tmux may queue several native writes for one logical send.
-    completion: std::sync::Mutex<Option<(usize, ReportComplete)>>,
+    completion: std::sync::Mutex<Option<ReportComplete>>,
 }
 
 impl DeliveryState {
@@ -199,7 +184,7 @@ impl Drop for DeliveryState {
             .completion
             .get_mut()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some((_, report)) = completion.take() {
+        if let Some(report) = completion.take() {
             report(false);
         }
     }
@@ -209,7 +194,6 @@ impl fmt::Debug for InputDelivery {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("InputDelivery")
             .field("conditional", &self.is_conditional())
-            .field("nonblocking", &self.0.nonblocking)
             .finish_non_exhaustive()
     }
 }
@@ -232,12 +216,11 @@ impl InputDelivery {
         {
             pending.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         }
-        Self::new(pending, false, controller.map(WriteCheck::Controller), None)
+        Self::new(pending, controller.map(WriteCheck::Controller), None)
     }
 
     pub(crate) fn reserve_with_completion(
         pending: &Arc<std::sync::atomic::AtomicUsize>,
-        nonblocking: bool,
         check: Option<(BeginWrite, ReportWrite)>,
         complete: Option<ReportComplete>,
     ) -> Option<Self> {
@@ -255,45 +238,26 @@ impl InputDelivery {
             check: std::sync::Mutex::new(Some(check)),
             report: std::sync::Mutex::new(Some(report)),
         });
-        Some(Self::new(pending, nonblocking, check, complete))
+        Some(Self::new(pending, check, complete))
     }
 
     fn new(
         pending: &Arc<std::sync::atomic::AtomicUsize>,
-        nonblocking: bool,
         check: Option<WriteCheck>,
         complete: Option<ReportComplete>,
     ) -> Self {
-        Self(
-            Arc::new(DeliveryState {
-                pending: Arc::clone(pending),
-                released: std::sync::atomic::AtomicBool::new(false),
-                nonblocking,
-                completion: std::sync::Mutex::new(complete.map(|report| (1, report))),
-                decision: check.map(|check| {
-                    Arc::new(WriteDecision {
-                        check,
-                        first_attempt: std::sync::Mutex::new(()),
-                        allowed: std::sync::OnceLock::new(),
-                        refusal: tokio::sync::Notify::new(),
-                    })
-                }),
+        Self(Arc::new(DeliveryState {
+            pending: Arc::clone(pending),
+            released: std::sync::atomic::AtomicBool::new(false),
+            completion: std::sync::Mutex::new(complete),
+            decision: check.map(|check| {
+                Arc::new(WriteDecision {
+                    check,
+                    first_attempt: std::sync::Mutex::new(()),
+                    allowed: std::sync::OnceLock::new(),
+                })
             }),
-            None,
-        )
-    }
-
-    /// A framed viewer admits the first complete protocol frame in its prompt decision.
-    /// A header alone cannot deliver input to the remote terminal.
-    #[must_use]
-    pub fn with_first_frame(mut self, len: usize) -> Self {
-        self.1 = Some(len);
-        self
-    }
-
-    /// Size of the first complete frame required at handoff, if the input is framed.
-    pub fn first_frame(&self) -> Option<usize> {
-        self.1
+        }))
     }
 
     /// Whether the first transport handoff needs a fresh prompt decision.
@@ -310,35 +274,6 @@ impl InputDelivery {
             .decision
             .as_ref()
             .is_some_and(|d| matches!(d.check, WriteCheck::Controller(_)))
-    }
-
-    /// Applies an intermediate effect, such as a viewer display query, under
-    /// the current grant. The terminal writer still checks its own handoff.
-    pub fn with_controller(&self, mut effect: impl FnMut()) -> bool {
-        if let Some(decision) = &self.0.decision
-            && let WriteCheck::Controller(peer) = &decision.check
-        {
-            return (peer.authorize)(&mut effect);
-        }
-        effect();
-        true
-    }
-
-    /// Rechecks an intermediate effect on every poll without admitting
-    /// the eventual terminal write.
-    pub async fn effect_when_ready<T>(
-        &self,
-        mut effect: impl FnMut(&mut std::task::Context<'_>) -> std::task::Poll<T>,
-    ) -> Option<T> {
-        Self::wait_for_writer(|cx| {
-            let mut result = std::task::Poll::Pending;
-            if self.with_controller(|| result = effect(cx)) {
-                result.map(Some)
-            } else {
-                std::task::Poll::Ready(None)
-            }
-        })
-        .await
     }
 
     /// Fence the first real transport poll. Once a byte leaves, its tail stays ordered.
@@ -366,16 +301,6 @@ impl InputDelivery {
                 () = tokio::time::sleep(std::time::Duration::from_millis(25)) => {}
             }
         }
-    }
-
-    /// An interrupt: a writer shared by several targets skips it behind any
-    /// line still waiting for its answer.
-    pub fn is_nonblocking(&self) -> bool {
-        self.0.nonblocking && self.is_conditional()
-    }
-
-    pub(crate) fn decision(&self) -> Option<Arc<WriteDecision>> {
-        self.0.decision.clone()
     }
 
     /// Try the real writer once. A pending first write is a busy refusal.
@@ -540,38 +465,13 @@ impl InputDelivery {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
-        if let Some((_, report)) = completion {
+        if let Some(report) = completion {
             report(false);
         }
     }
 
-    /// A framed resize must reach the writer before its view changes geometry.
-    /// Dropping an unfinished delivery returns false, including on disconnect.
-    pub fn completion(&self) -> tokio::sync::oneshot::Receiver<bool> {
-        let (send, receive) = tokio::sync::oneshot::channel();
-        let mut completion = self
-            .0
-            .completion
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (remaining, previous) = completion
-            .take()
-            .map_or((1, None), |(n, report)| (n, Some(report)));
-        *completion = Some((
-            remaining,
-            Box::new(move |accepted| {
-                if let Some(report) = previous {
-                    report(accepted);
-                }
-                let _ = send.send(accepted);
-            }),
-        ));
-        receive
-    }
-
-    /// Report one complete native write. Tmux may require several. After the
-    /// last one the write no longer counts as pending, before the caller is
-    /// told: the writer and the reader of the replies may still hold clones
+    /// Reports the complete native write. It no longer counts as pending
+    /// before the caller is told: the writer and the reader of the replies may still hold clones
     /// for a moment, and a caller that writes again on the report must not
     /// find its session busy with the send it was told is complete.
     pub fn finished(&self) {
@@ -583,42 +483,16 @@ impl InputDelivery {
         {
             return;
         }
-        let report = {
-            let mut completion = self
-                .0
-                .completion
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let Some((remaining, _)) = completion.as_mut() else {
-                return;
-            };
-            *remaining -= 1;
-            if *remaining == 0 {
-                completion.take().map(|(_, report)| report)
-            } else {
-                None
-            }
-        };
-        if let Some(report) = report {
-            self.0.release();
-            report(true);
-        }
-    }
-
-    /// Count the native writes and tmux replies of an explicit send.
-    /// Automatic input only waits for the first transport handoff.
-    pub(crate) fn expect_writes(&self, count: usize) -> bool {
-        if let Some((remaining, _)) = self
+        let report = self
             .0
             .completion
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_mut()
-        {
-            *remaining = count;
-            return true;
+            .take();
+        if let Some(report) = report {
+            self.0.release();
+            report(true);
         }
-        false
     }
 
     /// Refuse a write that would have to wait for a queue or a transport.
@@ -651,7 +525,6 @@ impl InputDelivery {
     /// # Panics
     /// Never: the counter is new, so the reservation succeeds.
     pub fn for_test(
-        nonblocking: bool,
         allow: impl Fn() -> bool + Send + 'static,
     ) -> (Self, std::sync::mpsc::Receiver<TestOutcome>) {
         let (tell, outcome) = std::sync::mpsc::channel();
@@ -677,9 +550,8 @@ impl InputDelivery {
             });
         });
         let pending = Arc::default();
-        let delivery =
-            Self::reserve_with_completion(&pending, nonblocking, Some((check, report)), None)
-                .expect("a fresh counter is idle");
+        let delivery = Self::reserve_with_completion(&pending, Some((check, report)), None)
+            .expect("a fresh counter is idle");
         (delivery, outcome)
     }
 }
@@ -736,11 +608,6 @@ pub enum TerminalEvent {
     /// with output from the same stream.
     Resized(TerminalSize),
     Output(Vec<u8>),
-    /// The screen the session starts from is complete in the output before
-    /// this; what follows is new output. A stream that draws a screen when it
-    /// attaches (a tmux pane) sends it once, right after that screen, so the
-    /// view can tell its first screen from what a program prints next.
-    Drawn,
     /// The remote side reported that the program ended. `code` is `None` when the platform
     /// reports no exit status, for example after a signal. A stream that carries a remote
     /// exit report (an SSH channel) sends this only for a report the server made.
@@ -1244,9 +1111,6 @@ pub trait OutputSink: Send + Sync + 'static {
     fn send_lost(&self) {
         self.send_exit(None);
     }
-    /// The session's first screen is complete in the output sent before
-    /// this. A view that does not tell screens apart ignores it.
-    fn send_drawn(&self) {}
     /// Apply only after parsing preceding bytes, before the following bytes.
     fn send_grid(&self, _size: TerminalSize) {}
     /// The view has missed screen changes. The underlying process is still live.
@@ -1722,7 +1586,7 @@ impl ExecChannelStream {
                     TerminalEvent::Exited { code } => ExecEvent::Exited { code },
                     TerminalEvent::Closed => break,
                     TerminalEvent::Lost => ExecEvent::Lost,
-                    TerminalEvent::Drawn | TerminalEvent::Resized(_) => continue,
+                    TerminalEvent::Resized(_) => continue,
                 };
                 ended |= matches!(event, ExecEvent::Exited { .. } | ExecEvent::Lost);
                 let _ = tx.send(event).await;
@@ -1773,26 +1637,9 @@ pub trait SshLink: Send + Sync {
     fn disconnect(&self);
 }
 
-/// Converts only terminal payloads. An output decoder retains incomplete
-/// characters between chunks and flushes them when `last` is true.
-pub trait TerminalCodec: Send + 'static {
-    fn decode(&mut self, bytes: &[u8], last: bool) -> Vec<u8>;
-    fn encode(&self, text: &str) -> Vec<u8>;
-}
-
 /// One login to a host, shared by the shell, SFTP, and forwards that use
 /// it. It closes when the last of them drops it.
 pub trait SshConnection: Send + Sync + 'static {
-    /// An independent codec for one direction of a framed terminal.
-    fn terminal_codec(
-        &self,
-        _encoding: tauminus_domain::Encoding,
-    ) -> Result<Box<dyn TerminalCodec>, ConnectError> {
-        Err(ConnectError::Protocol(
-            "framed terminal conversion unavailable".into(),
-        ))
-    }
-
     fn link(&self) -> Option<&dyn SshLink> {
         None
     }
@@ -1820,13 +1667,6 @@ pub trait SshConnection: Send + Sync + 'static {
         &'a self,
         forward: &'a Forward,
     ) -> BoxFuture<'a, Result<ForwardHandle, TunnelError>>;
-
-    /// Runs `command` on a channel with no PTY, its bytes passed as they
-    /// are: a tmux control client (`tauminus_domain::TmuxCommand`).
-    fn open_control<'a>(
-        &'a self,
-        command: &'a str,
-    ) -> BoxFuture<'a, Result<TerminalStream, ConnectError>>;
 
     /// Opens a machine-readable command channel. Drains SSH extended data without
     /// mixing server diagnostics into stdout.
@@ -1856,18 +1696,6 @@ pub trait SshConnection: Send + Sync + 'static {
         _waiting: &'a (dyn Fn() -> bool + Sync),
     ) -> BoxFuture<'a, Result<Box<dyn ControlChannel>, ConnectError>> {
         self.open_session()
-    }
-
-    /// Opens a byte stream to an existing Unix socket on the SSH server.
-    fn open_streamlocal<'a>(
-        &'a self,
-        _path: &'a str,
-    ) -> BoxFuture<'a, Result<TerminalStream, ConnectError>> {
-        Box::pin(async {
-            Err(ConnectError::Protocol(
-                "SSH Unix socket forwarding is unavailable".into(),
-            ))
-        })
     }
 
     /// Starts the SFTP subsystem on a channel of its own.
@@ -2060,11 +1888,6 @@ pub trait OutputTap: Send + Sync + 'static {
     fn resize(&self, size: TerminalSize);
     /// The session ended, or the tap was taken off.
     fn end(&self);
-    /// The agent CLI the pane runs (its id) became known, or changed, while
-    /// the tap is on: a screen model reads the pane with that agent's rules
-    /// from now on and keeps what it has seen. Never waits. Taps that do not
-    /// read an agent ignore it.
-    fn set_agent(&self, _agent: &str) {}
 }
 
 /// A command's full output being written, sealed (ADR 0048). Every call
@@ -4035,16 +3858,6 @@ pub trait BoundHostExec: Send + Sync + 'static {
         })
     }
 
-    /// Connection whose filesystem supplied this binding's directory and file identities.
-    fn ssh_connection(&self) -> Option<Arc<dyn SshConnection>> {
-        None
-    }
-
-    /// Effective SSH login and route used to open this filesystem lease.
-    fn ssh_binding(&self) -> Option<&str> {
-        None
-    }
-
     /// Host environment fallback for Git versions without the global config path query.
     fn default_git_ignore(&self) -> BoxFuture<'_, Result<Option<String>, ExecError>> {
         Box::pin(async { Ok(None) })
@@ -4177,33 +3990,6 @@ pub trait BoundHostExec: Send + Sync + 'static {
         })
     }
 
-    /// Run one reviewed argv in a pinned directory on the same admitted SSH lease.
-    fn run_worktree_setup(
-        &self,
-        _request: ExecRequest,
-        _directory: String,
-        _identity: DirIdentity,
-    ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
-        Box::pin(async {
-            Err(ExecError::ScopeChanged(
-                "Cannot verify the setup checkout.".into(),
-            ))
-        })
-    }
-
-    /// Dispatches a checkout mutation only while its parent run retains its grant.
-    fn run_orchestrated(
-        &self,
-        _request: ExecRequest,
-        _permit: crate::agents::OrchestrationPermit,
-    ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
-        Box::pin(async {
-            Err(ExecError::ScopeChanged(
-                "This host cannot verify the run at Git dispatch.".into(),
-            ))
-        })
-    }
-
     fn run(&self, request: ExecRequest) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
         self.run_cancellable(request, None)
     }
@@ -4221,54 +4007,7 @@ pub async fn exec_cancelled(cancel: Option<watch::Receiver<bool>>) {
 /// Runs an argv on a host with bounded output: a local process for This
 /// computer, an SSH exec channel for a saved host (ADR 0043). This is the
 /// narrow form the Projects use case needs; later users extend it.
-/// Where a streaming call hands its output.
-pub type ExecSink<'a> = &'a (dyn Fn(&[u8]) + Send + Sync);
-
-/// Asks a running call to stop: the value turns `true` once. A dropped sender never stops it.
-pub type StopSignal = watch::Receiver<bool>;
-
-/// The caller's last word before a command is sent. The adapter awaits it once the program can
-/// start (an SSH channel is open, a local permit is held) and sends the command in the very next
-/// statement, with nothing awaited in between. `false` means send nothing and release the
-/// channel or permit: the call ends as [`Run::NotSent`]. Whatever the caller decided on is read
-/// inside this future, so a stop or a policy change that came while the adapter waited for a
-/// channel or a permit is seen here.
-pub type Dispatch = Arc<dyn Fn() -> BoxFuture<'static, bool> + Send + Sync>;
-
-/// A [`Dispatch`] that always allows the send, for a caller that has nothing to re-check.
-#[must_use]
-pub fn dispatch_always() -> Dispatch {
-    Arc::new(|| Box::pin(async { true }))
-}
-
-/// How a stoppable call ended.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Run {
-    Finished(ExecOutput),
-    /// The [`Dispatch`] check said no at the last moment. Nothing was sent or started.
-    NotSent,
-    /// The call was stopped on request. `confirmed` is true only when the adapter knows the
-    /// program and everything it started are gone. A caller that needs certainty checks again.
-    Stopped {
-        confirmed: bool,
-    },
-}
-
 pub trait HostExec: Send + Sync + 'static {
-    /// Bind a registered run's mutations to the admitted checkout and original SSH connection.
-    fn bind_orchestrated<'a>(
-        &'a self,
-        _host: &'a HostRef,
-        _checkout: &'a CheckedAgentCheckout,
-        _permit: crate::agents::OrchestrationPermit,
-    ) -> BoxFuture<'a, Result<Arc<dyn BoundHostExec>, ExecError>> {
-        Box::pin(async {
-            Err(ExecError::ScopeChanged(
-                "Cannot verify the parent at SSH dispatch.".into(),
-            ))
-        })
-    }
-
     fn run<'a>(
         &'a self,
         host: &'a HostRef,
@@ -4285,60 +4024,6 @@ pub trait HostExec: Send + Sync + 'static {
 
     fn is_live<'a>(&'a self, _host: &'a HostRef) -> BoxFuture<'a, Result<bool, ExecError>> {
         Box::pin(async { Ok(true) })
-    }
-
-    /// As [`HostExec::run_streaming`], and it ends early when `stop` turns `true`. The adapter
-    /// then asks the program to end gracefully (the signal a terminal sends, so a `sudo` in front
-    /// forwards it), waits a bound for it, and escalates to a kill only when `escalate` is set,
-    /// which a caller never sets for a program started through `sudo`. An adapter that cannot
-    /// do that drops the call and reports the stop unconfirmed. `dispatch` is awaited at the
-    /// last moment before the command is sent (see [`Dispatch`]).
-    fn run_stoppable<'a>(
-        &'a self,
-        host: &'a HostRef,
-        request: ExecRequest,
-        sink: ExecSink<'a>,
-        stop: StopSignal,
-        escalate: bool,
-        dispatch: Dispatch,
-    ) -> BoxFuture<'a, Result<Run, ExecError>> {
-        let _ = escalate;
-        Box::pin(async move {
-            // This default cannot split the open from the send, so it checks once before the call.
-            if !dispatch().await {
-                return Ok(Run::NotSent);
-            }
-            let mut stop = stop;
-            let stopped = async {
-                if stop.wait_for(|asked| *asked).await.is_err() {
-                    std::future::pending::<()>().await;
-                }
-            };
-            tokio::select! {
-                biased;
-                () = stopped => Ok(Run::Stopped { confirmed: false }),
-                done = self.run_streaming(host, request, sink) => done.map(Run::Finished),
-            }
-        })
-    }
-
-    /// As [`HostExec::run`], handing the output to `sink` as it arrives. The sink gets every
-    /// byte and the result keeps none (`stdout` is empty): `max_output` does not apply, so
-    /// the sink bounds what it holds, and the deadline still ends the call. An adapter that
-    /// cannot stream runs the call whole, with the cap it has, and gives the sink its output
-    /// once at the end.
-    fn run_streaming<'a>(
-        &'a self,
-        host: &'a HostRef,
-        request: ExecRequest,
-        sink: ExecSink<'a>,
-    ) -> BoxFuture<'a, Result<ExecOutput, ExecError>> {
-        Box::pin(async move {
-            let mut output = self.run(host, request).await?;
-            sink(&output.stdout);
-            output.stdout.clear();
-            Ok(output)
-        })
     }
 }
 
@@ -4963,41 +4648,6 @@ pub trait HelperLocator: Send + Sync + 'static {
     fn forget(&self, _host: &HostRef) {}
 }
 
-/// An agent's pane, as a process check names it: the session and the pane
-/// with the pid its process had at launch.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProcessTarget {
-    pub key: tauminus_domain::SessionKey,
-    pub pane: tauminus_domain::LaunchPane,
-}
-
-/// What a process check found for one pane.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProcessVerdict {
-    /// The pane is there and runs the process it had at launch.
-    Running,
-    /// The process is gone: the pane or its session ended, a new process runs
-    /// in the pane (`respawn-pane`), or the host's server restarted. `code`
-    /// and `signal` are what the host kept of its end, which is something only
-    /// where dead panes are kept (`remain-on-exit`, never set by the app).
-    Ended {
-        code: Option<i32>,
-        signal: Option<i32>,
-    },
-}
-
-/// Whether the processes of agents still run, one answer per target, from the
-/// host itself over a verified link. An error is a host that could not be
-/// asked, which is no evidence.
-pub trait ProcessCheck: Send + Sync + 'static {
-    /// One check of every `targets` of `host`, which are all on that host.
-    fn check<'a>(
-        &'a self,
-        host: &'a HostRef,
-        targets: &'a [ProcessTarget],
-    ) -> BoxFuture<'a, Result<Vec<(tauminus_domain::SessionKey, ProcessVerdict)>, AgentRuntimeError>>;
-}
-
 /// What the journal reader passes on, in journal order, through a channel
 /// bounded at [`tauminus_domain::agent_journal::EVIDENCE_CAPACITY`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -5060,36 +4710,8 @@ pub enum AgentRuntimeError {
     /// No runtime can start agent sessions in this build or on this host.
     #[error("agent sessions cannot be started here: {0}")]
     Unavailable(String),
-    /// The runtime holds no session with this key any more.
-    #[error("the runtime holds no such session")]
-    NotFound,
     #[error("the agent session could not be started: {0}")]
     Failed(String),
-    /// The request reached the host and what came of it is not known: the
-    /// session may exist. Not [`AgentRuntimeError::Unavailable`], which says
-    /// nothing was done.
-    #[error("the agent session may exist on the host: {0}")]
-    MayExist(String),
-    /// The host has as many unconfirmed starts as the runtime keeps, so no
-    /// start is sent: nothing was done. Not [`AgentRuntimeError::MayExist`],
-    /// which is about this start.
-    #[error("too many agent starts on this host are unconfirmed: {reason}")]
-    Full {
-        reason: String,
-        /// Capacity recovery and the ensuing retry belong to this login.
-        host_binding: Option<String>,
-    },
-}
-
-/// A session an unconfirmed start made, found by its own token: what the use
-/// case needs to list it as a row.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Reconciled {
-    pub cli: tauminus_domain::agent_launch::AgentCli,
-    pub folder: Option<String>,
-    /// The project of the start that made the session, as that start gave it.
-    pub project: Option<tauminus_domain::ProjectId>,
-    pub started: AgentStarted,
 }
 
 /// A saved host link for an agent launch. Reconnects keep the channel;
@@ -5129,7 +4751,7 @@ impl TaskAgentPin {
             .map(|id| format!("{}:{}", id.device, id.inode))
     }
 
-    /// Recheck the actual cwd and registration in the foreground or tmux pane process.
+    /// Recheck the actual cwd and registration in the agent's own process.
     /// Paths, expectations and the user's argv remain separate shell arguments.
     #[must_use]
     pub fn posix_argv(&self, argv: &[String]) -> Vec<String> {
@@ -5201,304 +4823,11 @@ impl PartialEq for AgentLink {
 
 impl Eq for AgentLink {}
 
-/// The authority attached to the original launch, also used when settling a lost reply.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AgentOrchestration {
-    Parent(crate::agents::OrchestrationStart),
-    Worker(tauminus_domain::SessionKey),
-}
-
-/// The receiver uses the same SSH connection that supplied these filesystem identities.
-#[derive(Clone)]
-pub struct CheckedAgentCheckout {
-    pub(crate) run_capture: Option<Arc<crate::agents::run_requests::RunCapture>>,
-    pub pins: Vec<PathPin>,
-    pub(crate) project: Option<Arc<crate::projects::SavedProjectBinding>>,
-    pub(crate) root_directories: Vec<tauminus_domain::agent_orchestration::OrchestrationDirectory>,
-    host_binding: Option<String>,
-    connection: Option<Arc<dyn SshConnection>>,
-}
-
-impl CheckedAgentCheckout {
-    pub(crate) fn new(
-        pins: Vec<PathPin>,
-        connection: Option<Arc<dyn SshConnection>>,
-        host_binding: Option<String>,
-        project: Arc<crate::projects::SavedProjectBinding>,
-        root_directories: Vec<tauminus_domain::agent_orchestration::OrchestrationDirectory>,
-    ) -> Self {
-        Self {
-            run_capture: None,
-            pins,
-            connection,
-            host_binding,
-            project: Some(project),
-            root_directories,
-        }
-    }
-
-    #[cfg(any(test, feature = "testing"))]
-    #[must_use]
-    pub fn for_test_directory(path: &str) -> Self {
-        Self {
-            run_capture: None,
-            pins: vec![PathPin::Dir {
-                path: path.to_owned(),
-                id: DirIdentity {
-                    device: 1,
-                    inode: 1,
-                },
-            }],
-            connection: None,
-            host_binding: None,
-            project: None,
-            root_directories: vec![
-                tauminus_domain::agent_orchestration::OrchestrationDirectory {
-                    path: path.to_owned(),
-                    device: 1,
-                    inode: 1,
-                },
-            ],
-        }
-    }
-
-    #[cfg(any(test, feature = "testing"))]
-    #[must_use]
-    pub fn with_test_binding(mut self, binding: &str) -> Self {
-        self.host_binding = Some(binding.to_owned());
-        self
-    }
-
-    /// Stable across reconnects to the same saved login.
-    #[must_use]
-    pub fn host_binding(&self) -> Option<&str> {
-        self.host_binding.as_deref()
-    }
-
-    #[cfg(any(test, feature = "testing"))]
-    #[must_use]
-    pub fn for_test_connection(
-        mut self,
-        connection: Arc<dyn SshConnection>,
-        binding: &str,
-    ) -> Self {
-        self.connection = Some(connection);
-        self.host_binding = Some(binding.to_owned());
-        self
-    }
-
-    pub(crate) fn uses_connection(&self, actual: &Arc<dyn SshConnection>) -> bool {
-        self.connection
-            .as_ref()
-            .is_some_and(|validated| Arc::ptr_eq(validated, actual))
-    }
-}
-
-impl fmt::Debug for CheckedAgentCheckout {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("CheckedAgentCheckout")
-            .field("pins", &self.pins)
-            .finish_non_exhaustive()
-    }
-}
-
-impl PartialEq for CheckedAgentCheckout {
-    fn eq(&self, other: &Self) -> bool {
-        self.pins == other.pins
-            && self.project == other.project
-            && self.root_directories == other.root_directories
-            && self.host_binding == other.host_binding
-            && match (&self.connection, &other.connection) {
-                (Some(left), Some(right)) => Arc::ptr_eq(left, right),
-                (None, None) => true,
-                _ => false,
-            }
-    }
-}
-
-impl Eq for CheckedAgentCheckout {}
-
-/// What to start: one agent CLI in a new runtime session (spec 9.1-R1).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentStart {
-    pub host: HostRef,
-    /// The login of the first dispatch when retrying after capacity recovery.
-    pub retry_binding: Option<String>,
-    /// The saved link this request was made on, when managed by the host monitor.
-    pub link: Option<AgentLink>,
-    pub cli: tauminus_domain::agent_launch::AgentCli,
-    /// How the agent handles tool approvals (spec 27-R1, 27-R2, 27-R3).
-    pub mode: tauminus_domain::agent_launch::AgentMode,
-    /// The user's arguments, as words. The adapter plans the launch and
-    /// refuses arguments that turn approvals off (27-R7).
-    pub args: Vec<String>,
-    /// The folder the agent starts in, in the host's spelling.
-    pub folder: Option<String>,
-    /// The executable of a custom command; ignored for the others.
-    pub executable: Option<String>,
-    /// The conversation to resume (1-R15), `None` for a new one.
-    pub resume: Option<tauminus_domain::AgentRef>,
-    /// A recovered process belongs to its original project and grant decision.
-    pub project: Option<tauminus_domain::ProjectId>,
-    pub orchestration: Option<AgentOrchestration>,
-    pub worker_dispatch: Option<crate::agents::WorkerDispatch>,
-    /// Project and working-directory identities checked when the worker actually runs.
-    pub checked_checkout: Option<CheckedAgentCheckout>,
-}
-
-/// A started agent session.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentStarted {
-    /// The runtime found this process after an earlier start lost its reply.
-    /// Recovery preserves its identity and cannot authorize a new receiver.
-    pub recovered: bool,
-    /// The approval mode carried by the launched process's arguments.
-    pub mode: Option<tauminus_domain::agent_launch::AgentMode>,
-    /// The runtime launch token exported as `TAUMINUS_SESSION`.
-    pub session: Option<tauminus_domain::agent_launch::LaunchToken>,
-    /// The new runtime session: the record's identity.
-    pub key: tauminus_domain::SessionKey,
-    /// The launch's key, as `TAUMINUS_AGENT`: the journal names the launch
-    /// by it.
-    pub agent: tauminus_domain::agent_launch::LaunchToken,
-    /// The agent's conversation reference, when the launch gave the
-    /// conversation an id of its own (Claude Code, `--session-id`): what a
-    /// resume names. `None` for an agent whose reference cannot be known at
-    /// launch.
-    pub conversation: Option<tauminus_domain::AgentRef>,
-    /// The pane the agent runs in and the pid of its process, `None` when the
-    /// host could not say or could not verify the pane. A cancel goes to this
-    /// pane and no other, and only while the pane's process is that pid: the
-    /// session's active pane may
-    /// be another window's.
-    pub pane: Option<tauminus_domain::LaunchPane>,
-    /// The creation second the host's own runtime reported for the session
-    /// (`#{session_created}` of tmux), `0` when it could not be had: what the
-    /// record's start order is timed by.
-    pub witness: u64,
-    /// Milliseconds observed on the creating host before returning the tmux reply.
-    /// Zero when only the server's creation second is known.
-    pub created_millis: u32,
-}
-
-/// Starts agent CLIs in runtime sessions and reaches them by key (ADR 0044).
-/// It has no way to end a session on purpose: a start that is in doubt is
-/// listed or retried, never ended, since the user may have attached the
-/// session it may have made.
-/// The adapter plans the launch (`tauminus-agents`), makes the session on an
-/// exec channel, which never asks for agent forwarding, and puts no vault
-/// secret in the environment (27-R8). A session that attaches later does so
-/// flagged as an agent's ([`crate::AttachRequest::agent`]).
-pub trait AgentRuntime: Send + Sync + 'static {
-    fn start<'a>(
-        &'a self,
-        start: &'a AgentStart,
-    ) -> BoxFuture<'a, Result<AgentStarted, AgentRuntimeError>>;
-
-    /// Sends the agent CLI's own cancel key to the session: the user asked
-    /// to stop the turn. Not a send the gate checks: the user gave it for
-    /// this session. `cli` is the agent the record names, `None` for a
-    /// session found without a launch of Tauminus. `launch` is the record's
-    /// launch key: the key goes only to a pane that carries it, with the id
-    /// and pid `pane` holds, so a record without one sends nothing.
-    fn cancel<'a>(
-        &'a self,
-        key: &'a tauminus_domain::SessionKey,
-        cli: Option<tauminus_domain::agent_launch::AgentCli>,
-        pane: Option<tauminus_domain::LaunchPane>,
-        launch: Option<&'a tauminus_domain::agent_launch::LaunchToken>,
-    ) -> BoxFuture<'a, Result<(), AgentRuntimeError>>;
-
-    /// Settles the oldest unconfirmed start of `host` by its own token, for
-    /// a start that found the host full ([`AgentRuntimeError::Full`]).
-    /// `Ok(Some)` is a session such a start made and nothing lists: the caller
-    /// records it as a row. It is never ended, since the user may have found
-    /// it through the host's sessions and attached it. A start that made no
-    /// session is dropped and the next is tried. `Ok(None)` is none left, and
-    /// an error is a host that cannot be asked, with the entry kept.
-    fn reconcile_one<'a>(
-        &'a self,
-        host: &'a HostRef,
-        host_binding: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<Option<Reconciled>, AgentRuntimeError>>;
-
-    /// A link of the host was removed. Forget its pending attempts while
-    /// preserving attempts on a live replacement link with the same host ID.
-    fn host_removed(&self, host: &HostRef);
-
-    /// The pane the session's agent runs in, asked of the host when a start
-    /// could not say: the one pane of the session that carries `launch`, the
-    /// launch key the start tagged its pane with, with the pid of the process
-    /// in it. `None` when no pane does (the agent's pane ended and a shell is
-    /// what is left) or when `launch` is `None`. The binding of a cancel is the
-    /// server's identity, the pane's id and the pane's pid; the tag defends
-    /// against mistakes only, since the launch key is in the session's
-    /// environment. A cancel is never sent to "the active pane" or to "the
-    /// only pane".
-    fn locate_pane<'a>(
-        &'a self,
-        key: &'a tauminus_domain::SessionKey,
-        launch: Option<&'a tauminus_domain::agent_launch::LaunchToken>,
-    ) -> BoxFuture<'a, Result<Option<tauminus_domain::LaunchPane>, AgentRuntimeError>>;
-}
-
 /// A key an agent CLI stops its turn on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CancelKey {
     Escape,
     CtrlC,
-}
-
-impl CancelKey {
-    /// The name tmux's `send-keys` knows the key by.
-    #[must_use]
-    pub const fn tmux_name(self) -> &'static str {
-        match self {
-            Self::Escape => "Escape",
-            Self::CtrlC => "C-c",
-        }
-    }
-}
-
-/// One agent launch for tmux on a saved host. The planner already checked
-/// the arguments, and the host side checks the shape again before it sends
-/// anything: it is the one that puts the words on a command line.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentTmuxStart {
-    /// The name of the new tmux session. Never a way to find it again.
-    pub name: tauminus_domain::SessionName,
-    /// The folder the session starts in, in the host's spelling.
-    pub folder: Option<String>,
-    /// `TAUMINUS_SESSION`: the session's own token, also how a lost reply is
-    /// found again.
-    pub session: tauminus_domain::agent_launch::LaunchToken,
-    /// `TAUMINUS_AGENT`: the launch's key in the journal.
-    pub agent: tauminus_domain::agent_launch::LaunchToken,
-    /// `TAUMINUS_AGENT_CLI`: which agent CLI the session runs, by its closed id,
-    /// so a later run of the app that finds the session after a restart knows
-    /// it. Never text the user wrote.
-    pub cli: tauminus_domain::agent_launch::AgentCli,
-    /// The executable first, then its arguments, as words.
-    pub argv: Vec<String>,
-    /// Authority and checkout evidence for a project worker.
-    pub worker_dispatch: Option<crate::agents::WorkerDispatch>,
-    pub checked_checkout: Option<CheckedAgentCheckout>,
-}
-
-/// A tmux session the host made for an agent: the key and the creation
-/// second the host's own server reported.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentTmuxCreated {
-    pub key: tauminus_domain::SessionKey,
-    pub witness: u64,
-    /// Milliseconds observed on the creating host before returning the tmux reply.
-    /// Zero when only the server's creation second is known.
-    pub created_millis: u32,
-    /// The pane the new session's program runs in, with the pid of its
-    /// process, once the host tagged it and read the tag back. `None` when it
-    /// could not.
-    pub pane: Option<tauminus_domain::LaunchPane>,
 }
 
 /// What decides whether an agent may start on a saved host, and for how long
@@ -5539,7 +4868,6 @@ pub enum Withheld {
 pub struct AdmissionFence {
     revision: watch::Receiver<u64>,
     order: Arc<std::sync::Mutex<()>>,
-    pub(crate) orchestration: Option<crate::agents::OrchestrationPermit>,
 }
 
 impl AdmissionFence {
@@ -5547,11 +4875,7 @@ impl AdmissionFence {
     /// `order` lock the list publishes its changes under.
     #[must_use]
     pub const fn new(revision: watch::Receiver<u64>, order: Arc<std::sync::Mutex<()>>) -> Self {
-        Self {
-            revision,
-            order,
-            orchestration: None,
-        }
+        Self { revision, order }
     }
 
     /// Resolves when the decision may no longer hold.
@@ -5581,9 +4905,6 @@ impl QueueFence for AdmissionFence {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.revision.has_changed().unwrap_or(true) {
             return Err(Withheld::Stale);
-        }
-        if let Some(permit) = &self.orchestration {
-            return permit.dispatch(queue);
         }
         queue();
         Ok(())
@@ -5653,68 +4974,6 @@ pub async fn submit<F: std::future::Future>(
     Ok(request.await)
 }
 
-/// The tmux of a host, as far as agent sessions need it: start one running
-/// an agent, and send a key to one by its verified key. Never attaches and
-/// never opens a shell channel, so no agent forwarding is asked for.
-pub trait AgentTmux: Send + Sync + 'static {
-    /// Resolves the SSH route, account and identity used by this saved host.
-    fn login_binding<'a>(
-        &'a self,
-        host: &'a tauminus_domain::HostId,
-    ) -> BoxFuture<'a, Result<String, AgentRuntimeError>>;
-
-    /// Makes a detached session that runs `start.argv`. A saved-host lease must
-    /// match `host_binding` before the create is queued.
-    fn start<'a>(
-        &'a self,
-        host: &'a HostRef,
-        link: Option<&'a AgentLink>,
-        host_binding: Option<&'a str>,
-        start: &'a AgentTmuxStart,
-    ) -> BoxFuture<'a, Result<AgentTmuxCreated, AgentRuntimeError>>;
-
-    /// Sends `key` to `pane` of the session `session` names, after the host's
-    /// server confirmed its instance and id and that the pane is still in it.
-    /// [`AgentRuntimeError::NotFound`] when the session or the pane is gone or
-    /// another server holds that id: nothing is sent. Without a pane nothing is
-    /// sent either, since the session's active pane may be another's, and the
-    /// server sends only to a pane with that id and pid that carries the
-    /// `launch` key the start tagged it with.
-    fn send_key<'a>(
-        &'a self,
-        session: &'a tauminus_domain::SessionKey,
-        pane: Option<tauminus_domain::LaunchPane>,
-        key: CancelKey,
-        launch: &'a tauminus_domain::agent_launch::LaunchToken,
-    ) -> BoxFuture<'a, Result<(), AgentRuntimeError>>;
-
-    /// Looks, on the verified path, for the session a start made with
-    /// `session` as its `TAUMINUS_SESSION`, whatever its name is now. `Some`
-    /// is that session, alive; `None` is a host that listed its sessions and
-    /// none carries the token; an error is a host that could not be asked,
-    /// which settles nothing. The pane of a session found is the one that
-    /// carries `agent`, the start's launch key. A saved-host lookup must use the
-    /// original login. Only a checked launch also requires proof of its final exec.
-    fn find<'a>(
-        &'a self,
-        host: &'a HostRef,
-        link: Option<&'a AgentLink>,
-        host_binding: Option<&'a str>,
-        checked_exec: bool,
-        session: &'a tauminus_domain::agent_launch::LaunchToken,
-        agent: &'a tauminus_domain::agent_launch::LaunchToken,
-    ) -> BoxFuture<'a, Result<Option<AgentTmuxCreated>, AgentRuntimeError>>;
-
-    /// The launch pane of the session `session` names, after the host's server
-    /// confirmed its instance and id: the one pane that carries `launch`.
-    /// `None` when none does.
-    fn pane_of<'a>(
-        &'a self,
-        session: &'a tauminus_domain::SessionKey,
-        launch: &'a tauminus_domain::agent_launch::LaunchToken,
-    ) -> BoxFuture<'a, Result<Option<tauminus_domain::LaunchPane>, AgentRuntimeError>>;
-}
-
 #[cfg(test)]
 mod exec_request_tests {
     use super::ExecRequest;
@@ -5758,8 +5017,7 @@ mod delivery_tests {
         )
     }
 
-    /// The writer and the reader of tmux's replies still hold the delivery
-    /// for a moment after its last reply: the caller told of the complete send
+    /// The writer still holds the delivery for a moment after its last report: the caller told of the complete send
     /// can write again at once, and the count is given back only once.
     #[test]
     fn a_complete_send_frees_its_session_before_the_caller_hears() {
@@ -5768,19 +5026,14 @@ mod delivery_tests {
         let next = Arc::new(Mutex::new(None));
         let delivery = InputDelivery::reserve_with_completion(
             &pending,
-            false,
             Some(check()),
             Some(Box::new({
                 let pending = Arc::clone(&pending);
                 let heard = Arc::clone(&heard);
                 let next = Arc::clone(&next);
                 move |ok| {
-                    let again = InputDelivery::reserve_with_completion(
-                        &pending,
-                        false,
-                        Some(check()),
-                        None,
-                    );
+                    let again =
+                        InputDelivery::reserve_with_completion(&pending, Some(check()), None);
                     *heard.lock().unwrap() = Some((ok, again.is_some()));
                     *next.lock().unwrap() = again;
                 }
@@ -5788,15 +5041,11 @@ mod delivery_tests {
         )
         .unwrap();
         let held = delivery.clone();
-        assert!(delivery.expect_writes(2));
         assert_eq!(
             delivery.poll_start(|| Poll::Ready(()), |()| true),
             Poll::Ready(Some(()))
         );
-        assert!(
-            InputDelivery::reserve_with_completion(&pending, false, Some(check()), None).is_none()
-        );
-        delivery.finished();
+        assert!(InputDelivery::reserve_with_completion(&pending, Some(check()), None).is_none());
         assert_eq!(*heard.lock().unwrap(), None);
         delivery.finished();
         assert_eq!(*heard.lock().unwrap(), Some((true, true)));

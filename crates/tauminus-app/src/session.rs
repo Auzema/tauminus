@@ -783,7 +783,6 @@ impl SessionManager {
         id: SessionId,
         permit: DesktopInputPermit,
         text: String,
-        nonblocking: bool,
         check: (crate::ports::BeginWrite, crate::ports::ReportWrite),
         complete: Option<crate::ports::ReportComplete>,
     ) -> Result<bool, SessionError> {
@@ -800,7 +799,6 @@ impl SessionManager {
             }
             let Some(delivery) = InputDelivery::reserve_with_completion(
                 &entry.control.pending_writes,
-                nonblocking,
                 Some(check),
                 complete,
             ) else {
@@ -1006,20 +1004,6 @@ impl SessionManager {
         Ok(replaced)
     }
 
-    /// Tells the session's agent tap which agent CLI its pane runs (see
-    /// [`OutputTap::set_agent`]). The tap stays in its slot and the stream
-    /// is untouched; nothing happens when the session has no agent tap or is
-    /// gone. O(1): the tap is cloned under the lock and called outside it.
-    pub fn set_agent_of_tap(&self, id: SessionId, agent: &str) {
-        let Ok(control) = self.control(id) else {
-            return;
-        };
-        let tap = lock(&control.tap.0).agent.clone();
-        if let Some(tap) = tap {
-            tap.set_agent(agent);
-        }
-    }
-
     /// Ends the session. The stream is terminated even while output is
     /// paused; output already in flight and the exit notification still
     /// reach the sink.
@@ -1096,10 +1080,9 @@ impl SessionManager {
         let interrupt = match &message {
             TerminalInput::Data(bytes) => bytes.contains(&0x03),
             TerminalInput::Text(text) => text.contains('\u{3}'),
-            TerminalInput::Secret(_)
-            | TerminalInput::SecretBytes(_)
-            | TerminalInput::ControlLine(_)
-            | TerminalInput::Resize(_) => false,
+            TerminalInput::Secret(_) | TerminalInput::SecretBytes(_) | TerminalInput::Resize(_) => {
+                false
+            }
             TerminalInput::Pending(..) => unreachable!("tracking is attached below"),
         };
         let prepare = || -> Result<_, SessionError> {
@@ -1252,7 +1235,7 @@ struct Pump<S> {
     sink: Option<S>,
     desktop_pending: Vec<u8>,
     desktop_gapped: bool,
-    desktop_marks: Vec<(usize, Option<TerminalSize>)>,
+    desktop_marks: Vec<(usize, TerminalSize)>,
     control: Arc<SessionControl>,
     terminator: Arc<dyn Terminator>,
     batcher: OutputBatcher,
@@ -1490,8 +1473,7 @@ impl<S: OutputSink> Pump<S> {
                     Step::Stop
                 }
                 // In order with the output: the screen before it goes first.
-                Some(TerminalEvent::Drawn) => self.screen_boundary(None),
-                Some(TerminalEvent::Resized(size)) => self.screen_boundary(Some(size)),
+                Some(TerminalEvent::Resized(size)) => self.screen_boundary(size),
                 // No exit report (a close, or the stream is gone): the pane shows the session
                 // as closed, as it did for an exit without a status.
                 Some(TerminalEvent::Closed) | None => {
@@ -1628,31 +1610,29 @@ impl<S: OutputSink> Pump<S> {
         self.send_desktop(batch)
     }
 
-    fn screen_boundary(&mut self, grid: Option<TerminalSize>) -> Step {
+    fn screen_boundary(&mut self, size: TerminalSize) -> Step {
         if matches!(self.flush(), Step::Stop) {
             return Step::Stop;
         }
-        if let Some(size) = grid {
-            // Flush before moving to packed storage, whose ability to recover
-            // now depends on the contents of both screens.
-            if !lock(&self.control.screen).fits_both_buffers(size) {
-                if self.desktop_gapped {
-                    let _ = self.recover_desktop();
-                }
-                if matches!(self.flush_desktop_backlog(), Step::Stop) {
-                    return Step::Stop;
-                }
+        // Flush before moving to packed storage, whose ability to recover
+        // now depends on the contents of both screens.
+        if !lock(&self.control.screen).fits_both_buffers(size) {
+            if self.desktop_gapped {
+                let _ = self.recover_desktop();
             }
-            lock(&self.control.screen).resize(size);
-            {
-                let mut desktop = lock(&self.control.desktop);
-                desktop.grid = size;
-                if let Some(sender) = &desktop.observer {
-                    sender.send_modify(|state| state.2 = size);
-                }
+            if matches!(self.flush_desktop_backlog(), Step::Stop) {
+                return Step::Stop;
             }
-            self.control.notify_resize(size);
         }
+        lock(&self.control.screen).resize(size);
+        {
+            let mut desktop = lock(&self.control.desktop);
+            desktop.grid = size;
+            if let Some(sender) = &desktop.observer {
+                sender.send_modify(|state| state.2 = size);
+            }
+        }
+        self.control.notify_resize(size);
         if self.desktop_gapped || self.sink.is_none() {
             return Step::Continue;
         }
@@ -1660,15 +1640,15 @@ impl<S: OutputSink> Pump<S> {
             && self.desktop_marks.is_empty()
             && !(self.flow.is_paused() && self.can_buffer_desktop())
         {
-            self.send_boundary(grid);
-        } else if grid.is_some() || !self.desktop_marks.iter().any(|(_, mark)| mark.is_none()) {
+            if let Some(sink) = &self.sink {
+                sink.send_grid(size);
+            }
+        } else if self.desktop_marks.len() == MAX_DESKTOP_MARKS {
+            self.desktop_gap();
+        } else {
             // A shrink can clamp the cursor even when the next frame grows the
             // screen before another byte arrives. Keep both at this byte offset.
-            if self.desktop_marks.len() == MAX_DESKTOP_MARKS {
-                self.desktop_gap();
-            } else {
-                self.desktop_marks.push((self.desktop_pending.len(), grid));
-            }
+            self.desktop_marks.push((self.desktop_pending.len(), size));
         }
         Step::Continue
     }
@@ -1705,16 +1685,6 @@ impl<S: OutputSink> Pump<S> {
         }
     }
 
-    fn send_boundary(&self, grid: Option<TerminalSize>) {
-        if let Some(sink) = &self.sink {
-            if let Some(size) = grid {
-                sink.send_grid(size);
-            } else {
-                sink.send_drawn();
-            }
-        }
-    }
-
     fn flush_desktop_backlog(&mut self) -> Step {
         if self.desktop_pending.is_empty() && self.desktop_marks.is_empty() {
             return Step::Continue;
@@ -1724,11 +1694,13 @@ impl<S: OutputSink> Pump<S> {
             return self.send_desktop(bytes);
         }
         let mut start = 0;
-        for (at, grid) in std::mem::take(&mut self.desktop_marks) {
+        for (at, size) in std::mem::take(&mut self.desktop_marks) {
             if at != start && matches!(self.send_desktop(bytes[start..at].to_vec()), Step::Stop) {
                 return Step::Stop;
             }
-            self.send_boundary(grid);
+            if let Some(sink) = &self.sink {
+                sink.send_grid(size);
+            }
             start = at;
         }
         if start == bytes.len() {

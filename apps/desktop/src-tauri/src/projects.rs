@@ -159,18 +159,6 @@ pub(crate) struct AddedProjectView {
     pub(crate) git: Option<GitView>,
 }
 
-/// How a project the user adds came to be.
-#[derive(Debug, Clone, Copy, Default, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub(crate) enum AddOrigin {
-    #[default]
-    Manual,
-    AssignSession,
-    /// A Herdr space the tree showed, kept as a project when the user acts on
-    /// it (spec 5-R5). Needs `space`.
-    Herdr,
-}
-
 #[derive(Debug, Clone, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ProjectAddInput {
@@ -181,12 +169,6 @@ pub(crate) struct ProjectAddInput {
     /// Absent: the folder's last name.
     #[serde(default)]
     pub(crate) name: Option<String>,
-    /// Absent: added manually.
-    #[serde(default)]
-    pub(crate) origin: Option<AddOrigin>,
-    /// The Herdr space of an `herdr` origin; ignored for the others.
-    #[serde(default)]
-    pub(crate) space: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
@@ -491,15 +473,13 @@ pub(crate) async fn project_add(
 ) -> Result<AddedProjectView, CommandError> {
     let projects = state.projects()?;
     let host = host_ref(input.host)?;
-    let origin = match input.origin.unwrap_or_default() {
-        AddOrigin::Manual => ProjectOrigin::Manual,
-        AddOrigin::AssignSession => ProjectOrigin::AssignSession,
-        AddOrigin::Herdr => {
-            ProjectOrigin::herdr(input.space.as_deref().unwrap_or_default()).map_err(invalid)?
-        }
-    };
     let added = projects
-        .add(host, &input.path, input.name.as_deref(), origin)
+        .add(
+            host,
+            &input.path,
+            input.name.as_deref(),
+            ProjectOrigin::Manual,
+        )
         .await?;
     let entry = ProjectEntry {
         project: added.project,
@@ -701,31 +681,6 @@ impl From<tauminus_app::TaskWorktree> for TaskWorktreeView {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct OrchestratedTaskWorktreeView {
-    worktree: TaskWorktreeView,
-    authorized_setup_commands: Vec<String>,
-}
-
-impl From<tauminus_app::OrchestratedTaskWorktree> for OrchestratedTaskWorktreeView {
-    fn from(created: tauminus_app::OrchestratedTaskWorktree) -> Self {
-        Self {
-            worktree: created.worktree.into(),
-            authorized_setup_commands: created.authorized_setup_commands,
-        }
-    }
-}
-
-pub(crate) fn worktree_error(error: tauminus_app::TaskWorktreeError) -> CommandError {
-    match error {
-        tauminus_app::TaskWorktreeError::Orchestration(err) => {
-            tauminus_app::agents::AgentError::Orchestration(err).into()
-        }
-        other => invalid(other),
-    }
-}
-
 #[tauri::command]
 #[specta::specta]
 pub(crate) async fn project_task_worktrees(
@@ -793,23 +748,6 @@ pub(crate) async fn project_worktree_setup(
         .worktree_setup(&project_id(&id)?, &expected_path)
         .await
         .map_err(invalid)
-}
-
-/// Only the authenticated run receiver may request a grant-backed checkout.
-#[tauri::command]
-#[specta::specta]
-pub(crate) fn project_orchestrated_create_worktree(
-    parent_session: crate::agents::AgentKeyView,
-    id: String,
-    expected_path: String,
-    name: String,
-    run_setup_commands: bool,
-) -> Result<OrchestratedTaskWorktreeView, CommandError> {
-    drop((parent_session, id, expected_path, name, run_setup_commands));
-    Err(tauminus_app::agents::AgentError::Orchestration(
-        tauminus_domain::OrchestrationError::NotAuthorized,
-    )
-    .into())
 }
 
 #[tauri::command]

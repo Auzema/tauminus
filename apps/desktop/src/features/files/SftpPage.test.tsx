@@ -1611,11 +1611,8 @@ function browseLinks(connection: ConnectionView): Map<string, LinkView> {
       {
         kind: "status",
         connection,
-        runtime: { kind: "notRunning" },
         freshness: { kind: "live", atMs: 1 },
-        runtimes: [],
-        survivesLogout: "unknown",
-        survivesReboot: "unknown",
+        unconfirmed: null,
       },
     ],
   ]);

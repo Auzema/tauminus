@@ -42,10 +42,6 @@ pub enum SessionKind {
 /// Facts about a session that policies need, independent of its transport.
 /// Recording reads this; the pump does not.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "each flag is a separate fact a different policy reads"
-)]
 pub struct SessionMeta {
     pub kind: SessionKind,
     /// The saved host the session logs in to, when it was opened from one:
@@ -53,21 +49,12 @@ pub struct SessionMeta {
     pub host: Option<SavedHost>,
     /// Bytes reach the pump as the host sent them, and go back so: a file
     /// transfer can run over it (ADR 0025). SSH on a UTF-8 host; not Mosh,
-    /// whose client draws a screen, nor tmux tabs, Telnet, or a host whose
+    /// whose client draws a screen, nor Telnet, or a host whose
     /// character set is decoded on the way.
     pub transfers: bool,
     /// The session runs an agent CLI: no password fill, no agent forwarding
     /// and no vault secret go to it (spec 27-R8, ADR 0038).
     pub agent: bool,
-    /// The session is tmux's own client on a PTY: it shows whichever pane of
-    /// the tmux session is active, which can change under it (`move-pane`,
-    /// `join-pane`, `break-pane`, `swap-pane`, a window switch, a respawn), and
-    /// the bytes written to it go to that pane, whichever it is when they
-    /// arrive. A typed write cannot be bound to a pane that was checked, so no
-    /// password fill goes to it, whatever was found at attach (ADR 0021, spec
-    /// 27-R8). Control mode panes are not this: each pane is its own session
-    /// and its writes name the pane.
-    pub tmux_client: bool,
     /// A serial line under XON/XOFF flow control. The device can pause it
     /// with nothing queued, and bytes taken then wait in the driver for
     /// whatever prompt shows at XON, so no automatic input goes to it.
@@ -91,7 +78,6 @@ impl SessionMeta {
             host: None,
             transfers: false,
             agent: false,
-            tmux_client: false,
             software_flow: false,
         }
     }
@@ -103,7 +89,6 @@ impl SessionMeta {
             host: None,
             transfers: false,
             agent: false,
-            tmux_client: false,
             software_flow: false,
         }
     }

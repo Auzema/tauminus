@@ -72,8 +72,8 @@ export function ConnectionActions({
         <div className="tm-set-text">
           <span className="tm-set-label">Preflight on {label}</span>
           <p className="tm-set-desc">
-            Checks the system, shells, agent CLIs, tmux and Herdr on {label} again. Nothing runs
-            there until you choose it.
+            Checks the system, shells and agent CLIs on {label} again. Nothing runs there until you
+            choose it.
           </p>
         </div>
         <div className="tm-set-ctl">

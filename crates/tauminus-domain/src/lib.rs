@@ -33,9 +33,7 @@ mod mosh;
 pub mod notify_gate;
 pub mod osc_status;
 mod output;
-pub mod pane_paste;
 mod password_prompt;
-mod placement;
 pub mod preflight;
 mod preview;
 mod project;
@@ -55,8 +53,6 @@ mod snippet;
 mod ssh;
 mod telnet;
 mod terminal;
-mod tmux_control;
-mod tmux_session;
 mod transfer;
 pub mod tree;
 mod trigger;
@@ -81,8 +77,7 @@ pub use history::{
 };
 pub use host_status::{
     Connection as HostConnection, ErrorClass as ConnectionErrorClass, ExitCause, FixAction,
-    Freshness, HostStatus, Known, PaneInput, Process as ProcessState, Runtime as HostRuntime,
-    Survival, offline_and_reconnecting,
+    Freshness, HostStatus, PaneInput, Process as ProcessState, offline_and_reconnecting,
 };
 pub use hosts::{
     Exposed, ForwardId, Group, GroupId, Hop, Host, HostId, HostMoveTarget, HostsError, IdentityId,
@@ -95,7 +90,6 @@ pub use link::LinkSettings;
 pub use mosh::{MOSH_SERVER_SCRIPT, MoshConnect, MoshError, MoshKey};
 pub use output::{OutputBatcher, ReadyBatches};
 pub use password_prompt::{PROMPT_TAIL, PasswordPrompt, last_line, password_prompt};
-pub use placement::{DiscoveredSession, Placement, UnassignedReason, Window, place};
 pub use preview::{
     Body, Feed, HeadGate, HeadInfo, HeadPolicy, HeadVerdict, MAX_CHUNK_LINE, MAX_HEAD,
     MAX_PATH as MAX_PREVIEW_PATH, NavigationError, Piece, PreviewFailure, REMOTE_UNKNOWN_TEXT,
@@ -108,13 +102,10 @@ pub use project::{
     family_of_login_dir, from_sftp_path, to_sftp_path,
 };
 pub use recording::{
-    Bookmark, MAX_BOOKMARK_TEXT, MAX_BOOKMARKS, RecordingMeta, Utf8Carry, cast_header, cast_marker,
-    cast_output, cast_resize,
+    Bookmark, MAX_BOOKMARK_TEXT, MAX_BOOKMARKS, RecordingMeta, Utf8Carry, cast_header, cast_output,
+    cast_resize,
 };
-pub use runtime::{
-    AgentRef, MAX_AGENT_REF, RuntimeError, RuntimeId, RuntimeInstance, RuntimeKind, SessionKey,
-    herdr_terminal_number,
-};
+pub use runtime::{AgentRef, MAX_AGENT_REF, RuntimeError, RuntimeId, RuntimeInstance, SessionKey};
 pub use secret_prompt::{at_secret_prompt, secret_prompt};
 pub use secret_ref::{SecretCommand, SecretRef, SecretRefError, SecretSlot};
 pub use serial::{
@@ -136,18 +127,6 @@ pub use ssh::{
 };
 pub use telnet::{TELNET_PORT, TelnetTarget};
 pub use terminal::{TerminalSize, TerminalSizeError};
-pub use tmux_control::{
-    Command as TmuxCommand, ControlError, ControlEvent, ControlParser, GuardRefusal, LaunchPane,
-    MAX_CONTROL_LINE, MAX_NAME_CHARS, MAX_REPLY_LINES, MAX_WINDOWS, PANE_LAUNCH_FORMAT,
-    PANE_TAG_FORMAT, PaneCursor, PaneId, PaneLaunchTag, TmuxVersion, WindowId, WindowInfo,
-    layout_panes, pane_launch, pane_tag_length, shown_text,
-};
-pub use tmux_session::{
-    Acted, AttachPath, CreateError, MAX_LISTED_SESSIONS, MAX_PROBE_WINDOWS, MAX_SESSION_NAME,
-    Probe, ProbeError, SessionName, SessionNameError, SessionVerdict, WindowLayout, choose_path,
-    judge, read_action, read_by_token, read_created, read_created_with_pane, read_probe,
-    tmux_session_id, window_layout,
-};
 pub use transfer::{
     DEFAULT_CONCURRENT, DEFAULT_HISTORY, Effect as TransferEffect, Limits as TransferLimits,
     MAX_LIVE as MAX_LIVE_TRANSFERS, Machine as TransferMachine, Meter as TransferMeter,

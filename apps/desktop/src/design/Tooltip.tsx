@@ -107,6 +107,7 @@ export function TooltipLayer() {
       visible = false;
       owner = undefined;
       clearTimeout(timer);
+      timer = undefined;
       clearTimeout(leave);
       setTip(null);
     };
@@ -190,9 +191,12 @@ export function TooltipLayer() {
         return;
       }
       const el = target(e.target);
-      if (el) show(el, TOOLTIP_DELAY_MS);
+      // An icon swapped under a resting pointer is still the same hover.
+      if (el && el === owner && timer !== undefined) clearTimeout(leave);
+      else if (el) show(el, TOOLTIP_DELAY_MS);
       else if (armed) {
         clearTimeout(timer);
+        timer = undefined;
         clearTimeout(leave);
         leave = setTimeout(hide, TOOLTIP_LEAVE_MS);
       }

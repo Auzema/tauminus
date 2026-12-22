@@ -7,7 +7,7 @@ import { RestoreFolderError, TerminalController } from "@/features/terminal/cont
 import { paneIds } from "@/features/workspace/layout.ts";
 import { HOME_PROJECT, Workspace } from "@/features/workspace/workspace.ts";
 import { rememberPaneConversation, resumeLostPane } from "@/app/agent-conversation.ts";
-import type { FullOutputSpec, GridSize, SessionSpec, PromptHandler } from "@/ipc/index.ts";
+import type { FullOutputSpec, GridSize, SessionSpec } from "@/ipc/index.ts";
 import {
   groupKey,
   plainSshSpec,
@@ -32,16 +32,7 @@ export function createWorkspace(
     (paneId, spec) => {
       const links = options.links;
       const saved =
-        spec?.kind === "host" ||
-        spec?.kind === "runtime" ||
-        spec?.kind === "runtime-new" ||
-        spec?.kind === "unavailable"
-          ? sessionHost(spec)
-          : undefined;
-      const runtimeTarget =
-        spec?.kind === "runtime" || spec?.kind === "runtime-new"
-          ? app.hosts.getSnapshot().view.hosts.find((host) => host.id === spec.hostId)?.target
-          : undefined;
+        spec?.kind === "host" || spec?.kind === "unavailable" ? sessionHost(spec) : undefined;
       // Set once the controller exists: triggers fire only after output.
       let created: TerminalController | undefined;
       const restoredProject =
@@ -92,13 +83,11 @@ export function createWorkspace(
               if (
                 tab?.kind !== "terminal" ||
                 tab.focused !== paneId ||
-                (launched?.kind !== "local" &&
-                  launched?.kind !== "host" &&
-                  !(launched?.kind === "runtime" && created?.tmuxControlPane))
+                (launched?.kind !== "local" && launched?.kind !== "host")
               )
                 return undefined;
               const host = launched.kind === "local" ? null : launched.hostId;
-              const target = launched.kind === "host" ? launched.target : runtimeTarget;
+              const target = launched.kind === "host" ? launched.target : undefined;
               if (host !== null) {
                 const savedHost = app.hosts
                   .getSnapshot()
@@ -203,30 +192,6 @@ export function createWorkspace(
         mac: app.platform === "mac",
         ...(app.zmodem ? { zmodem: app.zmodem } : {}),
         specChanged: () => app.savedWorkspaces.paneSpecChanged?.(),
-        ...(spec?.kind === "runtime"
-          ? { mayReattach: () => app.runtimeTabs.mayReattach(paneId) }
-          : {}),
-        ...(spec?.kind === "runtime" && spec.control !== undefined
-          ? {
-              reattach: () => app.runtimeTabs.reattach(paneId),
-              retryByKey: () => app.runtimeTabs.retryPane(paneId),
-            }
-          : {}),
-        ...((spec?.kind === "runtime" && spec.control === undefined) || spec?.kind === "runtime-new"
-          ? {
-              runtime: app.runtimeTabs.events(paneId, spec),
-              newSession: () => app.tabs.newSessionFrom(paneId, spec),
-              rescan: () => void app.inventory?.scan(spec.hostId),
-            }
-          : {}),
-        ...(spec?.kind === "runtime" &&
-        spec.key.instance.startsWith("herdr:") &&
-        app.runtime?.startHerdr
-          ? {
-              startHerdr: (ask: PromptHandler) =>
-                app.runtime?.startHerdr?.(spec.hostId, ask) ?? Promise.resolve(),
-            }
-          : {}),
         ...(links
           ? {
               openLink: (url: string) => {
@@ -238,9 +203,6 @@ export function createWorkspace(
           : {}),
       });
       created = controller;
-      if (spec?.kind === "runtime" && spec.control === undefined) {
-        app.runtimeTabs.register(paneId, spec);
-      }
       controller.setKeyHandler((event) => app.handleKey(event));
       app.terminalInput.bindPane(paneId, controller);
       // A secret typed into a session that went away ends with it: the next
@@ -249,15 +211,11 @@ export function createWorkspace(
         rememberPaneConversation(app, paneId, controller);
         if (controller.getStatus().kind !== "running") app.terminalInput.forget(paneId);
         app.tabs.surface(paneId);
-        if (spec?.kind === "runtime") app.tabs.alreadyOpen(paneId, spec, controller);
       });
       // Not over Telnet: it reports running once TCP connects, and the text
       // would go to the device's login prompt.
       // Restoring the layout must not replay a startup snippet that launches an agent.
-      if (
-        !app.savedWorkspaces.openingSaved &&
-        (spec?.kind === "host" || spec?.kind === "mosh" || spec?.kind === "runtime-new")
-      )
+      if (!app.savedWorkspaces.openingSaved && (spec?.kind === "host" || spec?.kind === "mosh"))
         app.terminalInput.startupOn(controller, spec.hostId);
       return controller;
     },

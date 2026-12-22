@@ -67,7 +67,6 @@ testing = []
 
 [dev-dependencies]
 serde_json.workspace = true
-tauminus-runtime.workspace = true
 tauminus-store.workspace = true
 # The integration tests use the `testing` seams.
 tauminus-ssh = { path = ".", features = ["testing"] }

@@ -443,7 +443,7 @@ mod tests {
         }
         let mut local = SettingsDoc::default();
         let (merged, _) = merge(&state, &theirs, None, false, &mut local, 2).unwrap();
-        assert!(merged.notices.is_empty());
+        assert_eq!(merged.notices, Vec::<String>::new());
         assert_eq!(
             local.app["appearance.uiSize"],
             Setting::Text("small".into())

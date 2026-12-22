@@ -48,8 +48,7 @@ fn fs_ipc_refuses_dotdot_outside_absolute_and_symlink_escapes() {
             "input": {
                 "host": null,
                 "path": project_root.to_string_lossy(),
-                "name": "confinement",
-                "origin": "manual"
+                "name": "confinement"
             }
         }),
     )

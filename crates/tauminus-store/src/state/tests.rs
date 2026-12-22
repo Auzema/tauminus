@@ -1367,9 +1367,14 @@ fn a_full_queue_fails_with_busy_at_once() {
     });
     started_rx.recv().unwrap();
     let queued: Vec<_> = (0..super::QUEUE_JOBS)
-        .map(|i| store.put_mapping(format!("k{i}"), "p".into()))
+        .map(|i| {
+            store.put_setting(
+                format!("k{}", i % tauminus_app::state::MAX_SETTINGS),
+                "v".into(),
+            )
+        })
         .collect();
-    let refused = futures_block(store.put_mapping("one-more".into(), "p".into()));
+    let refused = futures_block(store.put_setting("one-more".into(), "v".into()));
     assert_eq!(refused, Err(StateError::Busy));
     let refused_read = futures_block(store.workspaces());
     assert_eq!(refused_read, Err(StateError::Busy), "reads share the queue");
@@ -1381,8 +1386,8 @@ fn a_full_queue_fails_with_busy_at_once() {
         }
     });
     assert_eq!(
-        futures_block(store.mappings()).unwrap().len(),
-        super::QUEUE_JOBS
+        futures_block(store.settings()).unwrap().len(),
+        tauminus_app::state::MAX_SETTINGS
     );
 }
 
@@ -2728,70 +2733,21 @@ fn recents_past_the_cap_or_their_bounds_still_read_and_a_note_trims_them() {
     assert_eq!(usize::try_from(rows).unwrap(), MAX_RECENTS_PER_KIND);
 }
 
-#[test]
-fn forgetting_a_recent_checks_both_bounds_and_only_removes_that_kind_and_item() {
-    use tauminus_app::state::{MAX_ID_BYTES, MAX_PATH_BYTES, RecentRecord};
-    let dir = Dir::new("recent-delete");
-    let store = open(&dir).store;
-    for (kind, item) in [("project", "alpha"), ("project", "beta"), ("host", "alpha")] {
-        futures_block(store.push_recent(RecentRecord {
-            kind: kind.into(),
-            item: item.into(),
-            used_ms: 1,
-        }))
-        .unwrap();
-    }
-    for (kind, item) in [
-        ("x".repeat(MAX_ID_BYTES + 1), "alpha".into()),
-        ("project".into(), "x".repeat(MAX_PATH_BYTES + 1)),
-    ] {
-        assert!(futures_block(store.forget_recent(kind, item)).is_err());
-    }
-    for _ in 0..2 {
-        futures_block(store.forget_recent("project".into(), "alpha".into())).unwrap();
-    }
-    drop(store);
-    let store = open(&dir).store;
-    assert_eq!(
-        futures_block(store.recents("project".into())).unwrap()[0].item,
-        "beta"
-    );
-    assert_eq!(
-        futures_block(store.recents("project".into()))
-            .unwrap()
-            .len(),
-        1
-    );
-    assert_eq!(
-        futures_block(store.recents("host".into())).unwrap()[0].item,
-        "alpha"
-    );
+/// The rows of the install runs an older build kept, with one column, in their stored order.
+/// Nothing in this build reads them, so a migration is checked on the file itself.
+fn install_runs(dir: &Dir, column: &str) -> Vec<(String, Option<String>)> {
+    let conn = raw(dir);
+    let sql = format!("SELECT id, CAST({column} AS TEXT) FROM install_runs ORDER BY seq");
+    let mut statement = conn.prepare(&sql).unwrap();
+    statement
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
 }
 
-fn run_row(id: &str, phase: &str) -> tauminus_app::state::InstallRunRecord {
-    let ended = phase == "ended";
-    tauminus_app::state::InstallRunRecord {
-        id: id.into(),
-        host_id: "h1".into(),
-        runtime: "tmux".into(),
-        account: "deploy (uid 1000)".into(),
-        argv: "[\"sudo\",\"-n\",\"true\"]".into(),
-        argv_digest: "d".repeat(64),
-        binding: Some("b1".into()),
-        root: true,
-        started_ms: 1_700_000_000_000,
-        ended_ms: ended.then_some(1_700_000_000_500),
-        phase: phase.into(),
-        outcome: ended.then(|| "failed".to_owned()),
-        why: None,
-        inherits_since_ms: None,
-        endpoint: "ops@web.example:22".into(),
-        programs: "apt|apt-get|dpkg|/usr/bin/apt-get".into(),
-        recovery: String::new(),
-        step_token: String::new(),
-        step_sent_ms: None,
-        dispatched_ms: None,
-    }
+fn old_run(value: Option<&str>) -> Vec<(String, Option<String>)> {
+    vec![("old".into(), value.map(str::to_owned))]
 }
 
 #[test]
@@ -2807,34 +2763,31 @@ fn a_version_4_file_gains_the_install_runs_table_and_keeps_its_data() {
     let opened = open(&dir);
     let store = opened.store;
     assert_eq!(futures_block(store.workspaces()).unwrap().len(), 1);
-    assert_eq!(futures_block(store.open_install_runs()).unwrap().len(), 0);
+    drop(store);
+    assert_eq!(install_runs(&dir, "id"), []);
 }
 
 #[test]
-fn an_install_run_written_before_a_stop_is_there_when_the_file_is_opened_again() {
-    let dir = Dir::new("install-run-reopen");
-    {
-        let opened = open(&dir);
-        futures_block(opened.store.put_install_run(run_row("run-1", "running"))).unwrap();
-        futures_block(opened.store.put_install_run(run_row("run-2", "ended"))).unwrap();
+fn deleting_a_host_removes_the_runs_an_older_build_kept_for_it_and_no_others() {
+    let dir = Dir::new("install-run-delete");
+    drop(open(&dir));
+    for (id, host) in [("a", "ssh:web"), ("b", "ssh:db"), ("c", "ssh:web")] {
+        raw(&dir)
+            .execute(
+                "INSERT INTO install_runs (id, host_id, runtime, account, argv, argv_digest,
+                    root, started_ms, phase)
+                 VALUES (?1, ?2, 'tmux', 'deploy (uid 1000)', '[]', 'd', 1, 1, 'held')",
+                [id, host],
+            )
+            .unwrap();
     }
     let opened = open(&dir);
-    let open_runs = futures_block(opened.store.open_install_runs()).unwrap();
-    assert_eq!(open_runs, vec![run_row("run-1", "running")]);
-}
-
-#[test]
-fn a_row_with_a_phase_the_table_does_not_allow_is_never_written() {
-    let dir = Dir::new("install-run-check");
-    let opened = open(&dir);
-    let mut bad = run_row("run-1", "running");
-    bad.phase = "paused".into();
-    assert!(futures_block(opened.store.put_install_run(bad)).is_err());
+    let delete = || futures_block(opened.store.delete_install_runs("ssh:web".into())).unwrap();
+    assert_eq!((delete(), delete()), (2, 0));
+    drop(opened.store);
     assert_eq!(
-        futures_block(opened.store.open_install_runs())
-            .unwrap()
-            .len(),
-        0
+        install_runs(&dir, "host_id"),
+        [("b".into(), Some("ssh:db".into()))]
     );
 }
 
@@ -2855,26 +2808,15 @@ fn a_version_6_file_gains_inherits_since_ms_and_keeps_its_install_runs() {
         )
         .unwrap();
     }
-    let opened = open(&dir);
-    let store = opened.store;
-    let rows = futures_block(store.open_install_runs()).unwrap();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].id, "old");
-    assert_eq!(rows[0].why.as_deref(), Some("cancelled"));
-    // The old row reads as having inherited nothing, and a new row can carry a time.
-    assert_eq!(rows[0].inherits_since_ms, None);
-    let mut retry = run_row("retry", "running");
-    retry.inherits_since_ms = Some(1_699_999_000_000);
-    futures_block(store.put_install_run(retry.clone())).unwrap();
-    let rows = futures_block(store.open_install_runs()).unwrap();
-    assert!(rows.contains(&retry));
-    drop(store);
-    let conn = Connection::open(dir.db()).unwrap();
-    assert_eq!(schema::version(&conn).unwrap(), schema::latest());
+    drop(open(&dir));
+    // The old row reads as having inherited nothing.
+    assert_eq!(install_runs(&dir, "why"), old_run(Some("cancelled")));
+    assert_eq!(install_runs(&dir, "inherits_since_ms"), old_run(None));
+    assert_eq!(schema::version(&raw(&dir)).unwrap(), schema::latest());
 }
 
 #[test]
-fn a_version_7_file_orders_its_open_runs_by_start_and_new_runs_after_them() {
+fn a_version_7_file_orders_its_open_runs_by_start() {
     let dir = Dir::new("v7-to-v8");
     fs::create_dir_all(&dir.0).unwrap();
     {
@@ -2890,18 +2832,9 @@ fn a_version_7_file_orders_its_open_runs_by_start_and_new_runs_after_them() {
             .unwrap();
         }
     }
-    let opened = open(&dir);
-    let store = opened.store;
-    // A new run started with an earlier clock still comes after what the file held.
-    let mut new = run_row("new", "running");
-    new.started_ms = 500;
-    futures_block(store.put_install_run(new)).unwrap();
-    let ids: Vec<String> = futures_block(store.open_install_runs())
-        .unwrap()
-        .into_iter()
-        .map(|r| r.id)
-        .collect();
-    assert_eq!(ids, ["early", "late", "new"]);
+    drop(open(&dir));
+    let ids: Vec<String> = install_runs(&dir, "seq").into_iter().map(|r| r.0).collect();
+    assert_eq!(ids, ["early", "late"]);
 }
 
 #[test]
@@ -2919,13 +2852,8 @@ fn a_version_8_file_gains_the_endpoint_column_and_old_rows_read_it_empty() {
         )
         .unwrap();
     }
-    let opened = open(&dir);
-    let rows = futures_block(opened.store.open_install_runs()).unwrap();
-    assert_eq!(rows[0].endpoint, "");
-    let new = run_row("new", "running");
-    futures_block(opened.store.put_install_run(new.clone())).unwrap();
-    let rows = futures_block(opened.store.open_install_runs()).unwrap();
-    assert_eq!(rows[1], new);
+    drop(open(&dir));
+    assert_eq!(install_runs(&dir, "endpoint"), old_run(Some("")));
 }
 
 #[test]
@@ -2944,17 +2872,8 @@ fn a_version_9_file_gains_programs_and_old_rows_read_it_empty() {
         )
         .unwrap();
     }
-    let opened = open(&dir);
-    let rows = futures_block(opened.store.open_install_runs()).unwrap();
-    assert_eq!(rows[0].programs, "");
-    // A new row keeps the names and the canonical path it was planned with, across a reopen.
-    let mut new = run_row("new", "running");
-    new.programs = "dnf|dnf5|rpm|yum|/usr/bin/dnf5".into();
-    futures_block(opened.store.put_install_run(new.clone())).unwrap();
-    drop(opened);
-    let again = open(&dir);
-    let rows = futures_block(again.store.open_install_runs()).unwrap();
-    assert!(rows.contains(&new));
+    drop(open(&dir));
+    assert_eq!(install_runs(&dir, "programs"), old_run(Some("")));
 }
 
 #[test]
@@ -2972,20 +2891,11 @@ fn a_version_10_file_reads_programs_and_gains_no_step() {
         )
         .unwrap();
     }
-    let opened = open(&dir);
-    let rows = futures_block(opened.store.open_install_runs()).unwrap();
-    assert_eq!(rows[0].step_token, "");
-    assert_eq!(rows[0].step_sent_ms, None);
-    assert_eq!(rows[0].dispatched_ms, None);
-    let mut new = run_row("new", "held");
-    new.step_token = "0123456789abcdef0123456789abcdef".into();
-    new.step_sent_ms = Some(1_700_000_000_500);
-    new.dispatched_ms = Some(1_700_000_000_900);
-    futures_block(opened.store.put_install_run(new.clone())).unwrap();
-    drop(opened);
-    let again = open(&dir);
-    let rows = futures_block(again.store.open_install_runs()).unwrap();
-    assert!(rows.contains(&new));
+    drop(open(&dir));
+    assert_eq!(install_runs(&dir, "programs"), old_run(Some("dnf|dnf5")));
+    assert_eq!(install_runs(&dir, "step_token"), old_run(Some("")));
+    assert_eq!(install_runs(&dir, "step_sent_ms"), old_run(None));
+    assert_eq!(install_runs(&dir, "dispatched_ms"), old_run(None));
 }
 
 #[test]
@@ -3003,15 +2913,9 @@ fn a_version_11_file_drops_the_unmarked_flag_and_keeps_its_rows() {
         )
         .unwrap();
     }
-    let opened = open(&dir);
-    let rows = futures_block(opened.store.open_install_runs()).unwrap();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].programs, "dnf|dnf5");
-    assert_eq!(rows[0].step_token, "");
-    // A token that is not 32 lowercase hex digits is damage, not a step to search for.
-    let mut bad = run_row("bad", "held");
-    bad.step_token = "XYZ".into();
-    assert!(futures_block(opened.store.put_install_run(bad)).is_err());
+    drop(open(&dir));
+    assert_eq!(install_runs(&dir, "programs"), old_run(Some("dnf|dnf5")));
+    assert_eq!(install_runs(&dir, "step_token"), old_run(Some("")));
 }
 
 #[test]
@@ -3030,17 +2934,12 @@ fn a_version_13_file_swaps_elevate_for_recovery_and_old_rows_read_it_empty() {
         )
         .unwrap();
     }
-    let opened = open(&dir);
-    let rows = futures_block(opened.store.open_install_runs()).unwrap();
-    assert_eq!(rows[0].recovery, "");
-    assert_eq!(rows[0].step_token, "0123456789abcdef0123456789abcdef");
-    let mut new = run_row("new", "held");
-    new.recovery = "sudo=/usr/bin/sudo|sh=/bin/bash|ps=/usr/bin/ps|awk=/usr/bin/awk|id=/usr/bin/id|sleep=/bin/sleep".into();
-    futures_block(opened.store.put_install_run(new.clone())).unwrap();
-    drop(opened);
-    let again = open(&dir);
-    let rows = futures_block(again.store.open_install_runs()).unwrap();
-    assert!(rows.contains(&new));
+    drop(open(&dir));
+    assert_eq!(install_runs(&dir, "recovery"), old_run(Some("")));
+    assert_eq!(
+        install_runs(&dir, "step_token"),
+        old_run(Some("0123456789abcdef0123456789abcdef"))
+    );
 }
 
 #[test]

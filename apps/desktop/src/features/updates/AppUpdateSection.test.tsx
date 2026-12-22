@@ -112,15 +112,6 @@ describe("AppUpdateSection", () => {
         { hostId: "h1", hostName: "staging-web", count: 2 },
         { hostId: "h2", hostName: "legacy-db", count: 1 },
       ],
-      keeping: [{ hostId: "h3", hostName: "dev-box", runtime: "tmux" }],
-      unknown: [
-        {
-          hostId: "h4",
-          hostName: "prod-eu",
-          runtime: "herdr",
-          text: "last seen 14:32, state unknown until reconnect",
-        },
-      ],
     };
 
     const screen = await render(
@@ -138,26 +129,8 @@ describe("AppUpdateSection", () => {
     await expect.element(group.getByText("1 active port forward stop until restart")).toBeVisible();
     await expect.element(group.getByText(/2 plain SSH sessions on staging-web end/)).toBeVisible();
     await expect.element(group.getByText(/1 plain SSH session on legacy-db end/)).toBeVisible();
-    await expect
-      .element(
-        group.getByText(
-          "Everything listed above stops on this computer; tmux and Herdr sessions on remote hosts are not stopped by this restart.",
-        ),
-      )
-      .toBeVisible();
-    await expect.element(group.getByText("On remote hosts:")).toBeVisible();
-    await expect
-      .element(group.getByText("dev-box: tmux session keeps running on the host"))
-      .toBeVisible();
-    await expect
-      .element(group.getByText("prod-eu: last seen 14:32, state unknown until reconnect"))
-      .toBeVisible();
-
-    // The local-stop disclaimer appears before the remote hosts list so it never contradicts remote rows.
-    const text = group.element().textContent ?? "";
-    expect(text.indexOf("Everything listed above stops on this computer")).toBeLessThan(
-      text.indexOf("On remote hosts:"),
-    );
+    // Nothing on a remote host is said to keep running.
+    expect(group.element().textContent).not.toMatch(/keep|remote host|state unknown/u);
 
     expect(restarted).not.toHaveBeenCalled();
     await screen.getByRole("button", { name: "Restart now" }).click();

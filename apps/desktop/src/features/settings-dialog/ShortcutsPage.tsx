@@ -59,7 +59,6 @@ function category(action: Action) {
     case "recording":
     case "recordings":
     case "triggers":
-    case "tmux":
       return categories[6];
     default:
       return categories[0];

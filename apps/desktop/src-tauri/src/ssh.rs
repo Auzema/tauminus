@@ -25,7 +25,7 @@ use tauri::ipc::Channel;
 use tokio::sync::oneshot;
 use zeroize::Zeroizing;
 
-use crate::host_opens::{HostOpenKind, PendingOpens, check_saved_host, parse_host};
+use crate::host_opens::{PendingOpens, check_saved_host, parse_host};
 use crate::ipc::{
     ChannelSink, CommandError, ErrorCode, GridSize, SessionExit, SessionHandle, TerminalFrame,
 };
@@ -566,7 +566,7 @@ pub(crate) async fn host_connect<R: tauri::Runtime>(
     use tauri::Manager as _;
     let host = parse_host(&id)?;
     let opens = app.state::<PendingOpens>();
-    let opening = opens.claim(attempt, &host, HostOpenKind::Shell)?;
+    let opening = opens.claim(attempt, &host)?;
     let size = size.try_into()?;
     let connections = app.state::<Arc<Connections>>();
     let gate = app.state::<crate::sync::Gate>();
@@ -641,15 +641,9 @@ pub(crate) async fn host_connect<R: tauri::Runtime>(
     SessionHandle::try_from(session)
 }
 
-/// Refuse an unverifiable directory before a saved command can run elsewhere.
+/// Refuse an unverifiable directory before a shell can run elsewhere.
 pub(crate) fn restore_folder(login: &mut Login, folder: Option<&str>) -> Result<(), CommandError> {
     let session = &mut login.target.session;
-    if session.command.is_some() {
-        return Err(CommandError::new(
-            ErrorCode::FolderUnavailable,
-            "A saved startup command cannot restore the terminal's working directory.",
-        ));
-    }
     if let Some(path) = folder {
         session.folder = Some(
             tauminus_domain::HostPath::parse(

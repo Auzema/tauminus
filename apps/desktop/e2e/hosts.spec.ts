@@ -282,7 +282,9 @@ test.describe("saved hosts", () => {
     await expect(frame(page).host("temp")).toHaveCount(0);
   });
 
-  test("detaching a plain SSH host from its menu returns to Home", async ({ page }) => {
+  test("deleting a host with an open SSH tab closes the tab and returns to Home", async ({
+    page,
+  }) => {
     const app = frame(page);
     await newHost(page, { name: "qa-host", address: "prompt.test", user: "ops" });
     await app.connectHost("qa-host");
@@ -294,12 +296,12 @@ test.describe("saved hosts", () => {
     await expect(question.getByRole("button", { name: "Cancel" })).toBeFocused();
     await expect(question.getByRole("list", { name: "Open on qa-host" })).toContainText("1 tab");
     await expect(question).toContainText("the remote process is unverified");
-    await expect(question.getByRole("button", { name: "End them" })).toBeVisible();
+    await expect(question).not.toContainText(/detach|end them/iu);
     await question.getByRole("button", { name: "Cancel" }).click();
     await expect(app.focusedScreen).toContainText("Welcome to prompt.test");
 
     await app.hostAction("qa-host", "Delete host…");
-    await question.getByRole("button", { name: "Detach", exact: true }).click();
+    await question.getByRole("button", { name: "Delete host", exact: true }).click();
     await expect(app.host("qa-host")).toHaveCount(0);
     await expect(app.project("Home")).toHaveAttribute("aria-selected", "true");
     await expect(app.focusedScreen).not.toContainText("Welcome to prompt.test");

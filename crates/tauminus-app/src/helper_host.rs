@@ -5,7 +5,7 @@
 //! [`SshHosts`] over a connection that answers what the helper probe and the
 //! journal stream ask, with no network. It models the host side only: the
 //! home folder, the helper file's attributes, the line `version` prints, and the
-//! bytes of the journal. Nothing here runs a program.
+//! bytes of the journal, and the terminals of agents. Nothing here runs a program.
 //!
 //! The probe and the stream are the production code: the fake only records
 //! what was run, so a test can say that no helper was ever executed from a path
@@ -23,9 +23,10 @@ use tokio::sync::{Notify, mpsc, watch};
 
 use crate::connections::{Connections, Login, SavedLiveKey};
 use crate::ports::{
-    Answer, BoxFuture, ConnectError, ControlChannel, Credentials, EntryKind, ForwardHandle, Prompt,
-    Prompter, RemoteEntry, RemoteMetadata, ScriptOutcome, SftpError, SftpPort, SshConnection,
-    SshConnector, TerminalEvent, TerminalInput, TerminalStream, Terminator, TunnelError,
+    AdmissionFence, Answer, BoxFuture, ConnectError, ControlChannel, Credentials, EntryKind,
+    ForwardHandle, Prompt, Prompter, RemoteEntry, RemoteMetadata, ScriptOutcome, SftpError,
+    SftpPort, SshConnection, SshConnector, SshLink, TerminalEvent, TerminalInput, TerminalStream,
+    Terminator, TunnelError,
 };
 use crate::{LoginSource, SshHosts};
 
@@ -49,6 +50,10 @@ pub struct HelperState {
     replies: Vec<(String, String)>,
     /// The journal streams the host will give, one per open, in order.
     feeds: VecDeque<mpsc::Receiver<TerminalEvent>>,
+    /// The terminals the host will give agents, one per open, in order.
+    terminals: VecDeque<(mpsc::Receiver<TerminalEvent>, mpsc::Sender<TerminalInput>)>,
+    /// Every command an agent's terminal was opened with.
+    pub agents: Vec<String>,
     /// How many journal streams were asked to end.
     pub terminated: usize,
     /// How many times the host was asked for its state paths: once for each
@@ -219,6 +224,15 @@ impl HelperHost {
         to
     }
 
+    /// The next terminal the host gives an agent: what to show on it, and what it is sent.
+    #[must_use]
+    pub fn next_agent(&self) -> (mpsc::Sender<TerminalEvent>, mpsc::Receiver<TerminalInput>) {
+        let (to, from) = mpsc::channel(64);
+        let (input, inputs) = mpsc::channel(8);
+        self.state().terminals.push_back((from, input));
+        (to, inputs)
+    }
+
     /// Reads the host's record of what was run.
     pub fn record<T>(&self, read: impl FnOnce(&HelperState) -> T) -> T {
         read(&self.state())
@@ -253,9 +267,11 @@ impl Prompter for NoPrompts {
     }
 }
 
-struct Connector(Arc<HelperHost>);
+/// Dials [`HelperHost`], whatever the target.
+#[derive(Debug)]
+pub struct HelperConnector(pub Arc<HelperHost>);
 
-impl SshConnector for Connector {
+impl SshConnector for HelperConnector {
     fn connection<'a>(
         &'a self,
         _target: &'a SshTarget,
@@ -320,6 +336,8 @@ pub async fn helper_hosts(id: &str) -> HelperHosts {
             journals: Vec::new(),
             replies: Vec::new(),
             feeds: VecDeque::new(),
+            terminals: VecDeque::new(),
+            agents: Vec::new(),
             terminated: 0,
             env_reads: 0,
             open: true,
@@ -341,7 +359,9 @@ pub async fn helper_hosts(id: &str) -> HelperHosts {
         None,
         Arc::default(),
     );
-    let connections = Arc::new(Connections::new(Arc::new(Connector(Arc::clone(&host)))));
+    let connections = Arc::new(Connections::new(Arc::new(HelperConnector(Arc::clone(
+        &host,
+    )))));
     // The link the agents use: open and authorized, made once, as a connect of
     // the host would.
     connections
@@ -380,7 +400,7 @@ impl ControlChannel for Channel {
         let (to_app, events) = mpsc::channel(8);
         let (input, _inputs) = mpsc::channel(1);
         let mut state = self.host.state();
-        if command.contains("XDG_STATE_HOME") {
+        if command.contains("'id' '-ru'") {
             state.env_reads += 1;
         }
         let asks_version = command.contains("version") && command.contains(HELPER_FILE);
@@ -391,10 +411,8 @@ impl ControlChannel for Channel {
             .find(|(fragment, _)| command.contains(fragment))
         {
             (reply.clone(), 0)
-        } else if command.contains("XDG_STATE_HOME") {
-            // The state paths of the login: home, no runtime or config or state
-            // folder of its own, then the uid.
-            (format!("{}\0\0\0\0{}\n", state.home, state.uid), 0)
+        } else if command.contains("'id' '-ru'") {
+            (format!("{}\n", state.uid), 0)
         } else if asks_version {
             (state.version_says.clone(), state.version_code)
         } else {
@@ -545,7 +563,46 @@ impl SftpPort for Files {
     }
 }
 
+impl SshLink for HelperHost {
+    fn idle_for(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
+
+    fn ping(&self) -> BoxFuture<'_, bool> {
+        Box::pin(async { self.state().open })
+    }
+
+    fn disconnect(&self) {
+        self.drop_link();
+    }
+}
+
 impl SshConnection for HelperHost {
+    fn link(&self) -> Option<&dyn SshLink> {
+        Some(self)
+    }
+
+    fn open_agent_pty<'a>(
+        &'a self,
+        _size: TerminalSize,
+        command: &'a str,
+        _fence: &'a AdmissionFence,
+    ) -> BoxFuture<'a, Result<TerminalStream, ConnectError>> {
+        Box::pin(async move {
+            let mut state = self.state();
+            state.agents.push(command.to_owned());
+            let (events, input) = state
+                .terminals
+                .pop_front()
+                .ok_or_else(|| ConnectError::Protocol("no terminal to give".into()))?;
+            Ok(TerminalStream {
+                input,
+                events,
+                terminator: Box::new(Ended),
+            })
+        })
+    }
+
     fn open_shell<'a>(
         &'a self,
         _size: TerminalSize,
@@ -559,13 +616,6 @@ impl SshConnection for HelperHost {
         _forward: &'a Forward,
     ) -> BoxFuture<'a, Result<ForwardHandle, TunnelError>> {
         Box::pin(async { Err(TunnelError::Closed) })
-    }
-
-    fn open_control<'a>(
-        &'a self,
-        _command: &'a str,
-    ) -> BoxFuture<'a, Result<TerminalStream, ConnectError>> {
-        Box::pin(async { Err(ConnectError::Cancelled) })
     }
 
     fn open_stdout_control<'a>(

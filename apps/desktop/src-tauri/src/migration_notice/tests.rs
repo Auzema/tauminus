@@ -99,9 +99,9 @@ async fn a_report_writes_one_row_and_the_notice_names_each_host_and_group() {
     // A host that is gone is named by its id, and one whose setting was off is not listed.
     assert!(text.contains("gone (session old)"), "{text}");
     assert!(!text.contains("db 1"), "{text}");
-    // It points to the action that exists, and not to the sidebar.
+    // It says how to reach them, and not through the sidebar.
     assert!(
-        text.contains("command palette: Attach tmux session"),
+        text.ends_with("Open a terminal on the host to attach to one."),
         "{text}"
     );
     assert!(!text.contains("sidebar"), "{text}");

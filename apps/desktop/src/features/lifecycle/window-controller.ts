@@ -2,8 +2,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { layerOpen } from "@/design/focus.ts";
-import { liveState } from "@/features/hosts/host-status.ts";
-import { snapshotOf } from "@/features/hosts/host-axes.ts";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
 import type { LifecycleStatus } from "@/ipc/index.ts";
 import {
@@ -18,7 +16,7 @@ import {
 import type { WindowState, WorkbenchOptions } from "@/app/window-state.ts";
 import type { Workbench } from "@/app/workbench.ts";
 
-/** Tracks window lifecycle, confirmed runtimes and the effects of quitting. */
+/** Tracks window lifecycle, host links and the effects of quitting. */
 export class WindowLifecycle {
   get #state(): WindowState {
     return this.#app.getState();
@@ -87,7 +85,6 @@ export class WindowLifecycle {
   #syncHostLinks(): void {
     const hosts = this.#app.hosts.getSnapshot().view.hosts;
     const activeIds = new Set(hosts.filter((h) => h.protocol === "ssh").map((h) => h.id));
-    this.#app.inventory?.sync([...activeIds]);
     if (!this.#app.hostLinks) return;
     for (const [id, unsub] of this.#linkUnsubs) {
       if (!activeIds.has(id)) {
@@ -107,28 +104,7 @@ export class WindowLifecycle {
         (link) => {
           const next = new Map(this.#state.hostLinks);
           next.set(id, link);
-          let lastConfirmedRuntimes = this.#state.lastConfirmedRuntimes;
-          let lastLive = this.#state.lastLive;
-          const snapshot = snapshotOf(link);
-          if (snapshot) {
-            const kept = new Map(lastLive);
-            kept.set(id, snapshot);
-            lastLive = kept;
-          }
-          const live = liveState(link);
-          if (live && live.runtimes.length > 0) {
-            const runtime = live.runtimes.includes("herdr")
-              ? "herdr"
-              : live.runtimes.includes("tmux")
-                ? "tmux"
-                : undefined;
-            if (runtime) {
-              const updated = new Map(lastConfirmedRuntimes);
-              updated.set(id, { runtime, observedMs: live.atMs ?? Date.now() });
-              lastConfirmedRuntimes = updated;
-            }
-          }
-          this.#app.setState({ ...this.#state, hostLinks: next, lastConfirmedRuntimes, lastLive });
+          this.#app.setState({ ...this.#state, hostLinks: next });
         },
         () => {},
       );
@@ -296,7 +272,7 @@ export class WindowLifecycle {
   }
 
   /** Computes the current Quit impact summary for the Quit dialog. */
-  quitImpact(formatTime?: (ms: number) => string): QuitImpact {
+  quitImpact(): QuitImpact {
     let activeForwards = 0;
     if (this.#app.forwards) {
       for (const forward of this.#app.forwards.getSnapshot().running.values()) {
@@ -308,12 +284,8 @@ export class WindowLifecycle {
       retained: this.#app.workspace.getRetainedTerminals(),
       specOf: (paneId) => this.#app.workspace.terminal(paneId)?.spec,
       hosts: this.#app.hosts.getSnapshot().view.hosts,
-      links: this.#state.hostLinks,
-      inventory: this.#app.inventory?.getSnapshot() ?? new Map(),
-      lastConfirmed: this.#state.lastConfirmedRuntimes,
       activeForwards,
       transfers: this.#state.quitTransfers,
-      ...(formatTime ? { formatTime } : {}),
     });
   }
 
@@ -322,8 +294,6 @@ export class WindowLifecycle {
       this.#stopLifecycle = options.lifecycle.watch((event) => {
         if (event.kind === "agentNoticeOpened") {
           this.#app.agentActivity.queueNotification(event.key);
-        } else if (event.kind === "taskWorktreesChanged") {
-          this.#app.projects.taskWorktreesChanged(event.projectId);
         } else if (event.kind === "quitRequested") {
           this.openQuitDialog();
         } else if (event.kind === "maximizedChanged") {

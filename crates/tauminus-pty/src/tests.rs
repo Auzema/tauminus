@@ -124,7 +124,6 @@ async fn collect_until_exit(events: &mut mpsc::Receiver<TerminalEvent>) -> (Vec<
                 Some(TerminalEvent::Closed) => return None,
                 Some(TerminalEvent::Lost) => panic!("a local shell has no connection to lose"),
                 Some(TerminalEvent::Resized(_)) => {}
-                Some(TerminalEvent::Drawn) => panic!("a local shell marks no first screen"),
                 None => panic!("event channel closed before exit"),
             }
         }
@@ -1005,7 +1004,7 @@ mod windows {
         let mut handle = NativePtyLauncher
             .launch(&shell("cmd.exe", &["/D", "/Q"]), TerminalSize::default())
             .unwrap();
-        let (guard, outcome) = InputDelivery::for_test(false, || true);
+        let (guard, outcome) = InputDelivery::for_test(|| true);
         handle
             .input
             .send(TerminalInput::Pending(
@@ -1024,7 +1023,7 @@ mod windows {
         let mut pipe = filedescriptor::Pipe::new().unwrap();
         portable_pty::win::conpty::set_pipe_nowait(&pipe.write).unwrap();
         let readiness = PtyReadiness { immediate: true };
-        let (admitted, outcome) = InputDelivery::for_test(false, || true);
+        let (admitted, outcome) = InputDelivery::for_test(|| true);
         write_input(&mut pipe.write, b"a", Some(&admitted), &readiness).unwrap();
         assert_eq!(outcome.recv_timeout(TIMEOUT).unwrap(), TestOutcome::Sent);
         let mut filled = 0;
@@ -1039,8 +1038,8 @@ mod windows {
             filled += 1;
         }
         assert!(filled > 0);
-        for (byte, interrupt) in [(b'x', false), (3, true)] {
-            let (guard, outcome) = InputDelivery::for_test(interrupt, || true);
+        for byte in [b'x', 3] {
+            let (guard, outcome) = InputDelivery::for_test(|| true);
             write_input(&mut pipe.write, &[byte], Some(&guard), &readiness).unwrap();
             assert_eq!(outcome.recv_timeout(TIMEOUT).unwrap(), TestOutcome::Busy);
         }
@@ -1054,7 +1053,7 @@ mod windows {
             tail
         });
         write_input(&mut pipe.write, b"tail", Some(&admitted), &readiness).unwrap();
-        let (stale, outcome) = InputDelivery::for_test(false, || false);
+        let (stale, outcome) = InputDelivery::for_test(|| false);
         write_input(&mut pipe.write, b"x", Some(&stale), &readiness).unwrap();
         assert_eq!(outcome.recv_timeout(TIMEOUT).unwrap(), TestOutcome::Refused);
         write_input(&mut pipe.write, b"end", None, &readiness).unwrap();
@@ -1109,7 +1108,6 @@ mod windows {
                     Some(TerminalEvent::Closed) => return None,
                     Some(TerminalEvent::Lost) => panic!("a local shell has no connection to lose"),
                     Some(TerminalEvent::Resized(_)) => {}
-                    Some(TerminalEvent::Drawn) => panic!("a local shell marks no first screen"),
                     None => panic!("event channel closed before exit"),
                 }
             }
@@ -1249,10 +1247,9 @@ fn full_native_pty_refuses_guarded_keys_before_drain_and_preserves_manual_input(
         );
     });
     let active = Arc::new(AtomicBool::new(true));
-    for (key, interrupt) in [(b'x', false), (3, true)] {
+    for key in [b'x', 3] {
         let valid = Arc::clone(&active);
-        let (guard, outcome) =
-            InputDelivery::for_test(interrupt, move || valid.load(Ordering::Acquire));
+        let (guard, outcome) = InputDelivery::for_test(move || valid.load(Ordering::Acquire));
         sender
             .blocking_send(TerminalInput::Pending(
                 Box::new(TerminalInput::Data(vec![key])),
@@ -1265,7 +1262,7 @@ fn full_native_pty_refuses_guarded_keys_before_drain_and_preserves_manual_input(
     let mut only_manual = vec![0; count];
     slave.read_exact(&mut only_manual).unwrap();
     assert!(only_manual.iter().all(|b| *b == b'm'));
-    let (guard, outcome) = InputDelivery::for_test(true, move || active.load(Ordering::Acquire));
+    let (guard, outcome) = InputDelivery::for_test(move || active.load(Ordering::Acquire));
     sender
         .blocking_send(TerminalInput::Pending(
             Box::new(TerminalInput::Data(vec![3])),

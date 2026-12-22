@@ -20,9 +20,9 @@ import type { MenuEntry } from "@/design/Menu.tsx";
 import { type Action, type Keymap, displayChord } from "@/features/keymap/keymap.ts";
 import type { Workbench } from "@/app/workbench.ts";
 
-import { isRelocatedAgentPane, paneAgent } from "@/features/agents/pane-agent.ts";
+import { paneAgent } from "@/features/agents/pane-agent.ts";
 import { cancelAgentAction, cancelReason } from "@/features/agents/cancel-action.tsx";
-import { HOME_PROJECT, MAX_TAB_NAME_BYTES, splitReason, type Tab } from "./workspace.ts";
+import { MAX_TAB_NAME_BYTES, splitReason, type Tab } from "./workspace.ts";
 
 /** Why Share session is unavailable (D23). */
 export const NO_RELAY = "Sharing needs a relay, which this build does not have";
@@ -64,8 +64,6 @@ function copyEntries(shell: Workbench, tab: Tab): MenuEntry[] {
   const project = shell.projects.getSnapshot().projects.find((p) => p.id === tab.project);
   const cwd = terminal?.folder ?? tab.folder ?? project?.path ?? "";
   const ref = hostPathRef(shell, tab.host, cwd);
-  const spec = terminal?.spec;
-  const session = spec?.kind === "runtime" ? spec.label : undefined;
   const name = shell.tabNames.nameOf(tab.id) || "Terminal";
   const copy = (text: string) => () => shell.terminalTools.copyText(text);
   const item = (label: string, value: string): MenuEntry => ({
@@ -77,9 +75,6 @@ function copyEntries(shell: Workbench, tab: Tab): MenuEntry[] {
   return [
     item("Copy working directory", cwd),
     item("Copy host and path", ref),
-    session
-      ? item("Copy session name", session)
-      : { label: "Copy session name", icon: <Copy />, reason: "Not a tmux or Herdr session" },
     item("Copy tab name", name),
   ];
 }
@@ -99,16 +94,9 @@ export function tabActions(
     return current && paneAgent(shell, current.focused);
   };
   const split = tab.root.kind === "split";
-  const uploadProject = isRelocatedAgentPane(
-    shell.workspace.terminal(tab.focused),
-    agent,
-    tab.project,
-  )
-    ? (agent.projectId ?? HOME_PROJECT)
-    : tab.project;
   const session = tab.kind !== "preview" && !tab.diff;
   const uploadTarget = shell.diffNotes
-    .targets(uploadProject)
+    .targets(tab.project)
     .find((target) => target.paneId === tab.focused);
   const chord = (action: Action) => {
     const first = keymap.chords(action)[0];
@@ -141,7 +129,7 @@ export function tabActions(
   const right = strip.slice(at + 1);
   // A split acts on the active tab, so this tab is shown first; its reason is read for this tab.
   const splitEntry = (id: "pane.splitRight" | "pane.splitDown") => {
-    const why = splitReason(tab, shell.workspace.specOf(tab.focused));
+    const why = splitReason(tab);
     if (why) return { reason: why };
     return {
       run: showFirst(() => {
@@ -194,7 +182,7 @@ export function tabActions(
             label: "Upload File for Agent",
             icon: <Upload />,
             ...(shell.files?.uploadForAgent
-              ? { run: () => shell.agentContext.showAgentUpload(uploadProject, uploadTarget) }
+              ? { run: () => shell.agentContext.showAgentUpload(tab.project, uploadTarget) }
               : { reason: "The native file picker is unavailable" }),
           },
         ]

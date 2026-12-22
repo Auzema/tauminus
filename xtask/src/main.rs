@@ -122,6 +122,7 @@ const WEB_STEPS: &[&[&str]] = &[
     &["lint"],
     &["typecheck"],
     &["--filter", "@tauminus/desktop", "test:exports"],
+    &["--filter", "@tauminus/desktop", "check:inventory"],
     &["test"],
 ];
 

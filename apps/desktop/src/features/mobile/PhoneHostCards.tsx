@@ -5,15 +5,7 @@ import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } fro
 import type { Workbench } from "@/app/workbench.ts";
 import { Pill } from "@/design/Pill.tsx";
 import { IconButton } from "@/design/Button.tsx";
-import {
-  ChevronRight,
-  Folder,
-  HerdrMark,
-  Layers,
-  More,
-  Plus,
-  TerminalMark,
-} from "@/design/icons.tsx";
+import { ChevronRight, Folder, Layers, More, Plus, TerminalMark } from "@/design/icons.tsx";
 import type { MenuEntry } from "@/design/Menu.tsx";
 import { Dialog } from "@/design/Dialog.tsx";
 import { Inspector } from "@/features/inspector/Inspector.tsx";
@@ -34,7 +26,6 @@ import {
   type TreeIndex,
 } from "@/features/hosts/host-tree.ts";
 import { hostKey, projectKey } from "@/features/hosts/tree-state.ts";
-import { isSpaceProject } from "@/features/hosts/session-rows.ts";
 import type { HostView, LinkView, ProjectView } from "@/ipc/index.ts";
 import type { TaskWorktreeView } from "@/ipc/projects.ts";
 import "./phone-hosts.css";
@@ -117,14 +108,12 @@ function PhoneTab({ tab, shell, done }: { tab: TabRef; shell: Workbench; done: (
 function PhoneHostCard({
   host,
   index,
-  sessionTabs,
   actions,
   moveUp,
   moveDown,
 }: {
   host: HostNode;
   index: TreeIndex;
-  sessionTabs: ReadonlySet<string>;
   actions: Actions;
   moveUp: boolean;
   moveDown: boolean;
@@ -256,8 +245,7 @@ function PhoneHostCard({
         <div className="tm-phone-host-projects">
           {projects.map((project) => {
             const tabs = tabsOf(index, project);
-            const canHaveWorktrees =
-              project.host === null && !project.home && !isSpaceProject(project.id);
+            const canHaveWorktrees = project.host === null && !project.home;
             const tasks = actions.worktrees.get(project.id);
             const projectOpen = open.isOpen(projectKey(project.id));
             return (
@@ -267,28 +255,12 @@ function PhoneHostCard({
                     type="button"
                     className="tm-phone-project-pick"
                     onClick={() => {
-                      if (isSpaceProject(project.id)) {
-                        shell.tree.toggle(projectKey(project.id));
-                        return;
-                      }
                       shell.tabs.selectProject(project);
                       actions.onDone();
                     }}
                   >
                     <ProjectIcon store={shell.avatars} id={project.id} path={project.path} />
                     <span>{project.name}</span>
-                    {project.origin.kind === "herdr" && (
-                      <span>
-                        <span className="tm-sr">From Herdr</span>
-                        <HerdrMark />
-                      </span>
-                    )}
-                    {tabs.some((tab) => sessionTabs.has(tab.id)) && (
-                      <span>
-                        <span className="tm-sr">Has tmux tabs</span>
-                        <Layers />
-                      </span>
-                    )}
                   </button>
                   {(tabs.length > 0 || canHaveWorktrees) && (
                     <IconButton
@@ -298,13 +270,11 @@ function PhoneHostCard({
                       onClick={() => shell.tree.toggle(projectKey(project.id))}
                     />
                   )}
-                  {!isSpaceProject(project.id) && (
-                    <IconButton
-                      label={`More actions for ${project.name}`}
-                      icon={<More />}
-                      onClick={() => setMenu(project)}
-                    />
-                  )}
+                  <IconButton
+                    label={`More actions for ${project.name}`}
+                    icon={<More />}
+                    onClick={() => setMenu(project)}
+                  />
                 </div>
                 {projectOpen &&
                   tabs.map((tab) => (
@@ -383,7 +353,6 @@ export function PhoneHostCards({
   hosts,
   projects,
   tabs,
-  sessionTabs,
   inspector,
   editor,
   ...actions
@@ -393,7 +362,6 @@ export function PhoneHostCards({
   hosts: readonly HostNode[];
   projects: readonly ProjectView[];
   tabs: readonly TabRef[];
-  sessionTabs: ReadonlySet<string>;
 }) {
   const [phoneView, setPhoneView] = useState<{
     id: string;
@@ -418,7 +386,6 @@ export function PhoneHostCards({
           key={hostKey(host.id)}
           host={host}
           index={index}
-          sessionTabs={sessionTabs}
           actions={cardActions}
           moveUp={host !== saved[0]}
           moveDown={host !== saved.at(-1)}

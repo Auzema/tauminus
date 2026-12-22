@@ -13,17 +13,17 @@ use super::*;
 
 /// Keeps each encoded tree in a table and hands out its key.
 #[derive(Default)]
-struct TableCodec(StdMutex<HashMap<String, (PaneTree, WindowRatios)>>);
+struct TableCodec(StdMutex<HashMap<String, PaneTree>>);
 
 impl PaneTreeCodec for TableCodec {
-    fn encode_with_ratios(&self, tree: &PaneTree, ratios: &WindowRatios) -> String {
+    fn encode(&self, tree: &PaneTree) -> String {
         let mut table = self.0.lock().unwrap();
         let key = format!("tree-{}", table.len());
-        table.insert(key.clone(), (tree.clone(), ratios.clone()));
+        table.insert(key.clone(), tree.clone());
         key
     }
 
-    fn decode_with_ratios(&self, text: &str) -> Result<(PaneTree, WindowRatios), String> {
+    fn decode(&self, text: &str) -> Result<PaneTree, String> {
         self.0
             .lock()
             .unwrap()
@@ -98,7 +98,6 @@ fn host(id: &str) -> PaneTree {
 
 fn tab(id: &str, project: &str, tree: PaneTree) -> SavedTab {
     SavedTab {
-        window_ratios: WindowRatios::new(),
         id: id.into(),
         title: format!("Tab {id}"),
         host: HostRef::Local,

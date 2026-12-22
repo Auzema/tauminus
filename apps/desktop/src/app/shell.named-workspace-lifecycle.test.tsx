@@ -5,7 +5,6 @@ import { afterEach, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
 import { fakeSessions } from "@/ipc/fake.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
-import { fakeRuntimeClient, fakeRuntimeControls } from "@/ipc/fake-runtime.ts";
 import { fakeSettings } from "@/ipc/fake-settings.ts";
 import { fakeSnippets } from "@/ipc/fake-snippets.ts";
 import { fakeUpdates } from "@/ipc/fake-updates.ts";
@@ -30,7 +29,6 @@ function makeShell(
     sessions,
     snippets,
     vault: fakeVault(),
-    runtime: fakeRuntimeClient,
     settings: fakeSettings(),
     updates: {
       ...fakeUpdates(undefined),
@@ -97,7 +95,6 @@ it.each(["ssh", "mosh"] as const)(
 );
 
 it("counts retained shells in Quit and update Restart, then removes an exited shell", async () => {
-  fakeRuntimeControls.reset();
   const hosts = fakeHosts();
   const {
     hosts: [host],
@@ -132,13 +129,13 @@ it("counts retained shells in Quit and update Restart, then removes an exited sh
     },
   });
   await vi.waitFor(() => expect(app.activeController()?.getStatus().kind).toBe("running"));
-  await store.saveNamed("Tmux", {
-    activeTab: "tmux",
+  await store.saveNamed("Old session", {
+    activeTab: "old",
     tabs: [
       {
-        id: "tmux",
+        id: "old",
         hostId,
-        title: "Tmux",
+        title: "Old session",
         projectId: "build",
         kind: "terminal",
         tree: {
@@ -146,7 +143,7 @@ it("counts retained shells in Quit and update Restart, then removes an exited sh
           launch: {
             kind: "session",
             hostId,
-            instance: fakeRuntimeControls.instance(hostId),
+            instance: "tmux:4242:1700000000",
             runtimeId: "$0",
             witness: 1_700_000_100,
           },
@@ -156,7 +153,7 @@ it("counts retained shells in Quit and update Restart, then removes an exited sh
   });
   app.savedWorkspaces.setWorkspaceAction("open");
   await view.getByRole("button", { name: "Open", exact: true }).click();
-  await vi.waitFor(() => expect(app.activeController()?.spec.kind).toBe("runtime"));
+  await vi.waitFor(() => expect(app.activeController()?.spec.kind).toBe("unavailable"));
   app.windowLifecycle.openQuitDialog();
   const quit = view.getByRole("dialog", { name: "Quit tauminus?" });
   await expect

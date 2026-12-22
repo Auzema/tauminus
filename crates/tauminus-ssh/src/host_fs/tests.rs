@@ -3,7 +3,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use tauminus_app::host_links::{CheckedSnapshot, HostLinks, LinkFailure, LinkSource};
+use tauminus_app::host_links::{CheckedSignIn, HostLinks, LinkFailure, LinkSource};
 use tauminus_app::ports::{
     ConnectError, Credentials, ForwardHandle, ScriptOutcome, SftpPort, SshConnector,
     TerminalStream, TunnelError,
@@ -103,11 +103,7 @@ impl LinkSource for UnusedLinkSource {
         panic!("retirement must not look up a login")
     }
 
-    fn refresh<'a>(
-        &'a self,
-        _: &'a HostId,
-        _: &'a Arc<dyn SshConnection>,
-    ) -> BoxFuture<'a, Result<CheckedSnapshot, String>> {
+    fn refresh<'a>(&'a self, _: &'a HostId) -> BoxFuture<'a, Result<CheckedSignIn, String>> {
         panic!("retirement must not refresh a snapshot")
     }
 }
@@ -372,13 +368,6 @@ impl SshConnection for Connection {
         _: &'a Forward,
     ) -> BoxFuture<'a, Result<ForwardHandle, TunnelError>> {
         panic!("project files must not open a forward")
-    }
-
-    fn open_control<'a>(
-        &'a self,
-        _: &'a str,
-    ) -> BoxFuture<'a, Result<TerminalStream, ConnectError>> {
-        panic!("project files must not run a control command")
     }
 
     fn open_sftp(&self) -> BoxFuture<'_, Result<Arc<dyn SftpPort>, ConnectError>> {

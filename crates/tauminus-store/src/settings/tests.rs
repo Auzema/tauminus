@@ -54,10 +54,10 @@ async fn plaintext_settings_shape_has_only_reviewed_fields() {
     // dashes or underscores (`TextCheck::HostTag`), and its colour is a fixed
     // choice: neither can hold a credential.
     let reviewed: BTreeSet<_> = "
-        agents.defaultRuntime agents.claudeArgs agents.codexArgs agents.opencodeArgs
+        agents.claudeArgs agents.codexArgs agents.opencodeArgs
         agents.geminiArgs agents.customArgs agents.customExecutable agents.sleepAfter
         notify.input notify.completed notify.failed notify.interrupted notify.transfer
-        notify.connection notify.install notify.sound notify.os notify.quiet notify.mute
+        notify.connection notify.sound notify.os notify.quiet notify.mute
         appearance.theme appearance.language appearance.zoom appearance.uiFont appearance.uiSize appearance.density
         appearance.motion appearance.avatars workspace.onLaunch workspace.railLabels
         workspace.agentsRegion workspace.closeButton workspace.minimizeButton input.keymap
@@ -172,6 +172,40 @@ async fn an_unknown_id_of_any_json_type_round_trips_through_the_file() {
         back["hosts"]["web-1"]["future.host"],
         serde_json::json!({"a": [true]})
     );
+}
+
+/// Version 0.1.0 stored a default runtime, for a host too, and a runtime install notice.
+#[tokio::test]
+async fn the_removed_runtime_settings_are_ignored_without_an_error() {
+    use tauminus_app::settings::SettingsBook;
+    use tauminus_app::state::MemoryStateStore;
+    let dir = Dir::new();
+    std::fs::write(
+        dir.path(),
+        br#"{"version":1,
+             "app":{"agents.defaultRuntime":"tmux","notify.install":false,"appearance.theme":"dark"},
+             "hosts":{"web-1":{"agents.defaultRuntime":"herdr"}}}"#,
+    )
+    .unwrap();
+    let book = SettingsBook::open(
+        Registry::builtin(),
+        Arc::new(dir.store()),
+        Arc::new(MemoryStateStore::new()),
+    )
+    .await
+    .unwrap();
+    // Neither shows among the settings or as an override, and the one stored beside them reads.
+    assert_eq!(book.overrides(), []);
+    let app = book.entries(None);
+    assert!(
+        app.iter()
+            .all(|row| !["agents.defaultRuntime", "notify.install"].contains(&row.def.id))
+    );
+    let (theme, _) = book.get("appearance.theme", None).unwrap();
+    assert_eq!(theme, Value::Text("dark".into()));
+    book.write(&Scope::App, "appearance.theme", Value::Text("light".into()))
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
