@@ -1007,8 +1007,10 @@ pub enum UnsupportedReason {
 /// One read of one root, in five states the observer treats differently.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ForegroundRead {
-    /// Nothing runs in front of the root: the shell waits at its prompt. A
-    /// verified end of the run the pane had, if any.
+    /// Nothing runs in front of the root and no job in the root's session is
+    /// stopped: the shell waits at its prompt. A verified end of the run the
+    /// pane had, if any. A prompt with a stopped job is
+    /// [`Unavailable::Suspended`] instead, since the stopped process lives.
     NoForeground,
     /// Something runs in front of the root that is no agent CLI the adapter
     /// verified: another program, a helper, a one-shot command, a generic
@@ -1046,7 +1048,11 @@ pub enum Unavailable {
     RootUnknown,
     /// The connection to the host is down. Not an exit.
     Disconnected,
-    /// The host or session is suspended. Not an exit.
+    /// The host or session is suspended, or a job in the root's session is
+    /// stopped: on Linux or macOS, Ctrl+Z returns the shell to its prompt
+    /// while the agent process stays alive. Not an exit: the run stays,
+    /// stale, and keeps its observation id when `fg` brings the same process
+    /// back. Its exit wait still reports a real exit.
     Suspended,
 }
 

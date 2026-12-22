@@ -441,6 +441,73 @@ fn a_transient_failure_keeps_the_run_stale_and_a_good_read_freshens_it() {
     assert_eq!(drain(&mut stream), []);
 }
 
+/// What a producer does with a read that binds nothing new, as the port
+/// says: a prompt ends the run and starts a new generation; anything
+/// transient keeps the run, stale, under the same generation.
+fn apply_read(
+    p: &FakeProducer,
+    session: u64,
+    generation: RunGeneration,
+    read: &ForegroundRead,
+) -> RunGeneration {
+    match read {
+        ForegroundRead::NoForeground => p
+            .hub
+            .batch(|b| b.advance(sid(session), generation))
+            .unwrap(),
+        ForegroundRead::Unavailable(_) | ForegroundRead::Failed(_) => {
+            p.stale(session, generation).unwrap();
+            generation
+        }
+        ForegroundRead::OtherProcess | ForegroundRead::Candidate(_) => {
+            unreachable!("these tests bind through FakeProducer::found")
+        }
+    }
+}
+
+#[test]
+fn a_stopped_job_keeps_its_run_through_fg_and_a_real_exit_still_ends_it() {
+    let p = FakeProducer::new();
+    let g = p.attach(1);
+    let id = p.found(1, g, "claude-code", 10).unwrap();
+    // Ctrl+Z: the shell is back at its prompt and the agent is stopped.
+    let g = apply_read(
+        &p,
+        1,
+        g,
+        &ForegroundRead::Unavailable(Unavailable::Suspended),
+    );
+    let rows = p.hub.snapshot().rows;
+    assert_eq!(
+        (rows.len(), rows[0].id, rows[0].status.stale),
+        (1, id, true)
+    );
+    // fg: the same process is in front again, under the same id.
+    assert_eq!(p.found(1, g, "claude-code", 10), Ok(id));
+    let rows = p.hub.snapshot().rows;
+    assert_eq!((rows[0].id, rows[0].status.stale), (id, false));
+    // Stopped again, then a real exit: the exit wait still ends the run.
+    let g = apply_read(
+        &p,
+        1,
+        g,
+        &ForegroundRead::Unavailable(Unavailable::Suspended),
+    );
+    p.exited(1, g, 10).unwrap();
+    assert_eq!(p.hub.snapshot().rows, []);
+}
+
+#[test]
+fn a_prompt_without_a_stopped_job_ends_the_run() {
+    let p = FakeProducer::new();
+    let g = p.attach(1);
+    let id = p.found(1, g, "codex", 11).unwrap();
+    let next = apply_read(&p, 1, g, &ForegroundRead::NoForeground);
+    assert_eq!(p.hub.snapshot().rows, []);
+    // Starting the agent again is a new run, never the old one.
+    assert_ne!(p.found(1, next, "codex", 11), Ok(id));
+}
+
 #[test]
 fn a_rebind_to_the_same_stable_pane_keeps_the_run_stale_under_a_new_session() {
     let p = FakeProducer::new();

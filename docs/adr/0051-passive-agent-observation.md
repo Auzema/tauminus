@@ -114,15 +114,23 @@ A read has five states:
 
 | State | Meaning | Observer |
 |---|---|---|
-| `NoForeground` | The shell waits at its prompt | A verified end of the pane's run |
+| `NoForeground` | The shell waits at its prompt with no stopped job in its session | A verified end of the pane's run |
 | `OtherProcess` | Something runs that is no verified agent: a helper, a one-shot command, a generic interpreter, an ambiguous job, a same-name executable | Binds nothing and never ends a run: an agent's own tools run in front of it |
 | `Candidate` | A known CLI with a verified identity | Binds a run under its confirmation rule |
-| `Unavailable(reason)` | Could not look: access denied, root unknown, disconnected, suspended | Keeps the run, stale; retries |
+| `Unavailable(reason)` | Could not look: access denied, root unknown, disconnected, suspended (including a stopped job) | Keeps the run, stale; retries |
 | `Failed(failure)` | The system call failed: snapshot or identity query | As `Unavailable`, counted as an error |
 
 Only `NoForeground`, a verified exit or a candidate with another identity
 ends a run. Reasons and failures are enums with no system text. A transient read never
 makes a backend unsupported, and disconnect or suspension is never an exit.
+
+A stopped job is a suspension. On Linux or macOS, Ctrl+Z in an agent
+returns the shell to its prompt while the agent process stays alive. When a
+job in the root's session is stopped, the adapter reports
+`Unavailable(Suspended)`, not `NoForeground`: the run stays, stale, and
+`fg` brings back the same process under the same observation id. The
+agent's exit wait is unaffected, so a real exit, stopped or not, still ends
+the run.
 
 `CliId` is opaque and shaped (lowercase letters, digits and inner hyphens,
 at most 32 bytes). An adapter makes one only from the catalog id of the
