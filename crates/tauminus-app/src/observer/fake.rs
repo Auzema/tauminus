@@ -5,7 +5,7 @@
 //! contract (ADR 0051), and the scenarios the desktop's sanitized fixtures
 //! are made from.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
@@ -25,7 +25,8 @@ use crate::ports::{
 
 /// A probe whose reads the test sets. Counts batches, so a test can check
 /// that one batch is one pass. Its exit waits behave as the port requires:
-/// dropping a watch waits for its callback when that is running.
+/// dropping a watch waits for its callback when that is running, and a
+/// process that has exited gets `Gone`.
 pub struct FakeProbe {
     capability: ObserverCapability,
     reads: Mutex<HashMap<ProbeRoot, ForegroundRead>>,
@@ -37,6 +38,9 @@ pub struct FakeProbe {
 #[derive(Default)]
 struct Waits {
     map: Mutex<HashMap<u64, Wait>>,
+    /// Processes [`FakeProbe::exit`] ended. Locked only under `map`, so an
+    /// exit and a registration never interleave.
+    exited: Mutex<HashSet<ProcessIdentity>>,
     /// Signalled when a running callback returns.
     done: Condvar,
 }
@@ -66,8 +70,10 @@ impl FakeProbe {
             .insert(root, read);
     }
 
-    /// Ends `process`: runs every wait registered for it, outside the lock,
-    /// as an adapter's wait thread does.
+    /// Ends `process`: records it, so a later [`ForegroundProbe::watch_exit`]
+    /// for it returns [`ExitWatchError::Gone`] whatever a read still finds,
+    /// and runs every wait registered for it, outside the lock, as an
+    /// adapter's wait thread does.
     pub fn exit(&self, process: ProcessIdentity) {
         let fired: Vec<(u64, ExitCallback)> = {
             let mut map = self
@@ -75,6 +81,11 @@ impl FakeProbe {
                 .map
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
+            self.waits
+                .exited
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(process);
             let keys: Vec<u64> = map
                 .iter()
                 .filter(|(_, wait)| matches!(wait, Wait::Armed(p, _) if *p == process))
@@ -180,15 +191,23 @@ impl ForegroundProbe for FakeProbe {
             .unwrap_or_else(PoisonError::into_inner)
             .values()
             .any(|read| matches!(read, ForegroundRead::Candidate(c) if c.process == process));
-        if !alive {
+        let mut map = self
+            .waits
+            .map
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let gone = self
+            .waits
+            .exited
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&process);
+        if !alive || gone {
             return Err(ExitWatchError::Gone);
         }
         let key = self.next_wait.fetch_add(1, Ordering::Relaxed);
-        self.waits
-            .map
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(key, Wait::Armed(process, exited));
+        map.insert(key, Wait::Armed(process, exited));
+        drop(map);
         Ok(Box::new(FakeWatch {
             key,
             waits: Arc::clone(&self.waits),

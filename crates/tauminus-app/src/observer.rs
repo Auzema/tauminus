@@ -282,6 +282,11 @@ pub trait Observations: Send + Sync + 'static {
 
     /// The claim recorded for `session`; `None` before its attach claimed it
     /// or after it ended.
+    ///
+    /// With the switch off ([`ObserverMode::Legacy`]) nothing is recorded
+    /// and every pane is the legacy path's, so this returns
+    /// `Some(DetectorClaim::Legacy(UnsupportedReason::Disabled))` for any
+    /// session id, also one never attached or already ended.
     fn detector(&self, session: SessionId) -> Option<DetectorClaim>;
 
     /// Subscribe before taking the snapshot.

@@ -949,6 +949,13 @@ them as `ObservedAgentView`, whose fields are an allowlist with no process
 detail. `ObserverMode` is the one switch between this path and the legacy
 `ForegroundWatch`, and each pane is claimed by one detector for its life.
 
+Only this contract exists so far: the port, the hub with its fakes, the
+wire views and their fixtures. Nothing drives the hub or reads it yet, and
+every pane still uses `ForegroundWatch`. The observer that schedules reads,
+follows session lifecycles and claims panes arrives with #1046; the
+commands and the store that carry the views to the webview, and retire
+`ForegroundWatch` for claimed panes, arrive with #1047.
+
 ### Concurrency
 
 | Shared state | Protected by |

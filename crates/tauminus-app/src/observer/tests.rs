@@ -126,10 +126,13 @@ fn the_switch_off_gives_every_pane_to_the_legacy_path() {
     let result =
         hub.batch(|b| b.report(sid(1), RunGeneration::new(1), identity(7), status("codex")));
     assert_eq!(result, Err(Rejected::UnknownSession));
-    assert_eq!(
-        hub.detector(sid(1)),
-        Some(DetectorClaim::Legacy(UnsupportedReason::Disabled))
-    );
+    for session in [1, 99] {
+        assert_eq!(
+            hub.detector(sid(session)),
+            Some(DetectorClaim::Legacy(UnsupportedReason::Disabled)),
+            "attached or not, every session is the legacy path's"
+        );
+    }
     assert_eq!(hub.snapshot().rows, []);
     assert_eq!(hub.snapshot().watermark, 0);
     assert_eq!(hub.sizes(), [0; 5], "nothing is kept with the switch off");
@@ -930,6 +933,36 @@ fn an_exit_wait_fires_once_and_never_after_it_is_dropped() {
         probe.watch_exit(identity(99), count(&fired)),
         Err(ExitWatchError::Gone)
     ));
+}
+
+#[test]
+fn an_exit_between_the_read_and_the_registration_gives_gone() {
+    let probe = FakeProbe::new(ObserverCapability::Supported);
+    let p = FakeProducer::new();
+    let root = ProbeRoot::new(1);
+    let candidate = |pid| {
+        ForegroundRead::Candidate(Candidate {
+            cli: CliId::new("codex").unwrap(),
+            process: identity(pid),
+        })
+    };
+    let g = p.attach(1);
+    probe.set(root, candidate(11));
+    // The read verified the process and bound the run; it exits before its
+    // wait is armed, while the probe's reads still hold it as a candidate.
+    p.found(1, g, "codex", 11).unwrap();
+    probe.exit(identity(11));
+    assert!(matches!(
+        probe.watch_exit(identity(11), Box::new(|| {})),
+        Err(ExitWatchError::Gone)
+    ));
+    assert_eq!(probe.waits(), 0);
+    // `Gone` is a verified end: the producer applies the exit.
+    assert!(p.exited(1, g, 11).unwrap() > g);
+    assert_eq!(p.hub.snapshot().rows, []);
+    // Another process of the same pane still gets a wait.
+    probe.set(root, candidate(12));
+    assert!(probe.watch_exit(identity(12), Box::new(|| {})).is_ok());
 }
 
 #[test]

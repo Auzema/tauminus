@@ -81,7 +81,7 @@ runs on its own:
 |---|---|
 | `cargo xtask deps` | The dependency rules between layers (`LAYER_RULES` in `xtask/src/main.rs`) |
 | `cargo xtask rust` | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` |
-| `cargo xtask bindings` | Regenerates `apps/desktop/src/ipc/bindings.ts`; commit the result |
+| `cargo xtask bindings` | Regenerates `apps/desktop/src/ipc/bindings.ts` and `apps/desktop/src/ipc/observed-agent-fixtures.ts`; commit both |
 | `cargo xtask web` | `pnpm format:check`, `pnpm lint`, `pnpm typecheck`, `pnpm test` |
 
 CI also runs `cargo deny`, `reuse lint`, `typos`, and `zizmor`. Run

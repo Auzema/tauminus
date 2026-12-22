@@ -26,7 +26,7 @@ use tauminus_app::observer::{
     ChangeKind, DetectorClaim, Observation, ObservationChange, ObservationId, ObservationSnapshot,
 };
 use tauminus_app::ports::{ObserverCapability, UnsupportedReason};
-use tauminus_domain::agent_status::{Activity, InputKind, Source, TurnResult};
+use tauminus_domain::agent_status::{Activity, InputKind, TurnResult};
 
 use crate::agents::{ActivityView, EvidenceSourceView, InputKindView, TurnResultView};
 use crate::ipc::{CommandError, SessionHandle};
@@ -151,7 +151,7 @@ impl TryFrom<&Observation> for ObservedAgentView {
             activity: activity(status.activity),
             input_kind: status.input_kind.map(input_kind),
             result: status.result.map(turn_result),
-            source: status.source.map(source),
+            source: status.source.map(Into::into),
             stale: status.stale,
             revision: row.revision,
         })
@@ -248,16 +248,6 @@ const fn turn_result(result: TurnResult) -> TurnResultView {
         TurnResult::Cancelled => TurnResultView::Cancelled,
         TurnResult::Interrupted => TurnResultView::Interrupted,
         TurnResult::Unconfirmed => TurnResultView::Unconfirmed,
-    }
-}
-
-const fn source(source: Source) -> EvidenceSourceView {
-    match source {
-        Source::Hook => EvidenceSourceView::Hook,
-        Source::Osc7501 => EvidenceSourceView::Osc7501,
-        Source::Screen => EvidenceSourceView::Screen,
-        Source::Weak => EvidenceSourceView::Weak,
-        Source::Process => EvidenceSourceView::Process,
     }
 }
 
