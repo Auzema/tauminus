@@ -1337,7 +1337,10 @@ another way, the code's way is recorded here.
   `rm`, the `version` run of the partial and of the published file, and the
   SFTP adapter's `uname -s` lookup before its first new file. On a macOS host,
   or for a mode with group or other bits, the adapter also runs a `python3`
-  ACL check of the folder and of the new file over SSH exec. The offer also
+  ACL check of the folder and of the new file over SSH exec. A Linux host
+  without `python3` answers the same check with `getfacl`, read through one
+  descriptor of the checked file; a host with neither refuses the write and
+  says what to install. The offer also
   carries the read-only lookups (`uname -sm`, `id -u`, `realpath`, `lstat`,
   folder lists and the probe's `<path> version`), which the dialog lists as a
   summary. The step lines go into the offer digest and the record's `steps` and

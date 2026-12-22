@@ -183,6 +183,159 @@ except OSError as e:
 }
 
 #[cfg(target_os = "linux")]
+#[tokio::test]
+async fn linux_shell_fallback_reads_the_same_verdicts_without_python() {
+    use super::stage_privacy::{ACL_SCRIPT, acl_probe_command};
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+    use tokio::process::Command;
+
+    if Command::new("getfacl")
+        .arg("--version")
+        .output()
+        .await
+        .is_err()
+    {
+        // CI installs acl, so a green run there shows these assertions ran.
+        assert!(
+            std::env::var_os("TAUMINUS_REQUIRE_ACL").is_none(),
+            "getfacl is required"
+        );
+        eprintln!("skipped: getfacl is not installed");
+        return;
+    }
+    let script = hex(ACL_SCRIPT.as_bytes());
+    let probe = |args: &[&str]| acl_probe_command(&script, args, false);
+    async fn verdict(command: &str) -> String {
+        let output = Command::new("/bin/sh")
+            .args(["-c", command])
+            .output()
+            .await
+            .unwrap();
+        assert!(output.status.success());
+        framed_token(
+            &ExecCapture {
+                stdout: output.stdout,
+                exit_status: output.status.code().and_then(|code| code.try_into().ok()),
+                signaled: false,
+            },
+            "__TAUMINUS_PROBE_BEGIN__",
+            "__TAUMINUS_PROBE_END__",
+        )
+        .unwrap()
+        .into()
+    }
+
+    let mut random = [0_u8; 8];
+    SysRng.try_fill_bytes(&mut random).unwrap();
+    let parent = std::env::temp_dir().join(format!("tauminus-acl-sh-{}", hex(&random)));
+    std::fs::create_dir(&parent).unwrap();
+    let path = parent.join("space ' \" $HOME \\ café !\n\n");
+    let nonce = [0x87; 32];
+    std::fs::write(&path, nonce).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let link = parent.join("link");
+    symlink(&path, &link).unwrap();
+    let hex_of = |path: &std::path::Path| hex(path.as_os_str().as_encoded_bytes());
+    let (parent_hex, path_hex, nonce_hex) = (hex_of(&parent), hex_of(&path), hex(&nonce));
+    let stage = |path: &str, nonce: &str| probe(&["linux", "stage", path, nonce]);
+
+    assert_eq!(
+        verdict(&probe(&["linux", "parent", &parent_hex])).await,
+        "OK_ABSENT"
+    );
+    assert_eq!(
+        verdict(&probe(&["linux", "parent", &path_hex])).await,
+        "ERR_MISMATCH"
+    );
+    assert_eq!(verdict(&stage(&path_hex, &nonce_hex)).await, "OK_ABSENT");
+    assert_probe_shell_quoting(&stage(&path_hex, &nonce_hex)).await;
+    assert_eq!(
+        verdict(&stage(&path_hex, &hex(&[0; 32]))).await,
+        "ERR_MISMATCH"
+    );
+    for missing in [hex_of(&link), hex_of(&parent.join("missing"))] {
+        assert_eq!(verdict(&stage(&missing, &nonce_hex)).await, "ERR_LOOKUP");
+    }
+    assert_eq!(
+        verdict(&probe(&["darwin", "parent", &parent_hex])).await,
+        "ERR_NO_TOOL"
+    );
+    let set = Command::new("setfacl")
+        .args(["-d", "-m", "o::r"])
+        .arg(&parent)
+        .output()
+        .await;
+    let set = set.is_ok_and(|output| output.status.success());
+    assert!(
+        set || std::env::var_os("TAUMINUS_REQUIRE_ACL").is_none(),
+        "setfacl failed"
+    );
+    if set {
+        assert_eq!(
+            verdict(&probe(&["linux", "parent", &parent_hex])).await,
+            "ERR_HAS_ACL"
+        );
+        let set = Command::new("setfacl")
+            .args(["-m", "u:nobody:r,m::-"])
+            .arg(&path)
+            .output()
+            .await
+            .unwrap();
+        assert!(set.status.success());
+        assert_eq!(verdict(&stage(&path_hex, &nonce_hex)).await, "ERR_HAS_ACL");
+    }
+    std::fs::remove_dir_all(parent).unwrap();
+}
+
+#[test]
+fn the_shell_fallback_reaches_sh_unchanged_from_any_login_shell() {
+    use super::stage_privacy::{SHELL_ACL_FALLBACK, acl_probe_command};
+    // A single quote would end the outer quoting; tcsh expands `!` and
+    // rejects a newline inside quotes; fish folds a doubled backslash.
+    for forbidden in ["'", "!", "\\\\", "\n"] {
+        assert!(!SHELL_ACL_FALLBACK.contains(forbidden), "{forbidden:?}");
+    }
+    let command = acl_probe_command("00", &["linux", "parent", "2f"], true);
+    let python = command.find("exec python3").unwrap();
+    let fallback = command.find(SHELL_ACL_FALLBACK).unwrap();
+    assert!(
+        python < fallback,
+        "python3 answers first when the host has it"
+    );
+    assert!(!acl_probe_command("00", &["linux", "parent", "2f"], false).contains("python3"));
+}
+
+#[tokio::test]
+async fn a_host_without_python3_or_getfacl_says_how_to_save() {
+    use super::stage_privacy::{RemoteOs, no_acl_tool};
+    let exec = ScriptedExec::new([
+        (Probe::Os, Ok(os_capture("Darwin"))),
+        (Probe::Parent, Ok(acl_capture("ERR_NO_TOOL"))),
+    ]);
+    let (_fs, files) = acl_project(acl_peer(), Some(&exec)).await;
+    let write = files
+        .write(&scope(), "original", "saved", replace_options())
+        .await;
+    assert!(
+        matches!(&write, Err(ProjectFilesError::Fs(FsError::CannotReplace { reason, .. }))
+        if reason == no_acl_tool(RemoteOs::Darwin)),
+        "{write:?}"
+    );
+    assert_eq!(exec.remaining(), 0);
+    // macOS has no getfacl answer and Save as runs the same check.
+    let mac = no_acl_tool(RemoteOs::Darwin);
+    assert!(
+        !mac.contains("getfacl") && !mac.contains("Save as"),
+        "{mac}"
+    );
+    let linux = no_acl_tool(RemoteOs::Linux);
+    assert!(
+        linux.contains("getfacl") && linux.contains("/usr/bin or /bin"),
+        "{linux}"
+    );
+}
+
+#[cfg(target_os = "linux")]
 async fn assert_probe_shell_quoting(command: &str) {
     use tokio::process::Command;
     for (shell, flags) in [

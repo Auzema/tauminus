@@ -315,8 +315,11 @@ refuses server names ending in `.tauminus-part`. A name with
 - on SFTP, the host or the open stage's privacy cannot be verified before
   sending file contents. All stages require an empty regular file with mode
   0600 on the open handle. macOS stages and Linux stages with group or other
-  permissions at publication also require a remote Python 3 ACL probe, using a random nonce on the open
-  stage to match the file inspected by the probe. The nonce is removed before
+  permissions at publication also require a remote ACL probe, using a random nonce on the open
+  stage to match the file inspected by the probe. The probe runs Python 3 from
+  `/usr/bin` or `/bin`; a Linux host without it answers with `getfacl`, reading
+  the mode, the nonce and the ACL through one descriptor so they come from one
+  file. A host with neither refuses the save and says what to install. The nonce is removed before
   sending file contents. SFTP reads require neither Python nor SSH exec;
 - the pre-commit check detects a change in the destination's kind or access
   restrictions, or Windows cannot perform the extended rename with the
