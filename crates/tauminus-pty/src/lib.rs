@@ -39,7 +39,7 @@ use std::thread;
 use std::time::Duration;
 
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 use tauminus_app::ports::{
     ExitCallback, ExitWatch, ExitWatchError, ForegroundRead, ObserverCapability, ProcessIdentity,
     Unavailable, UnsupportedReason,
@@ -173,14 +173,14 @@ fn spawn(
     let read_ready = readiness.clone();
     let master = Arc::new(Mutex::new(pair.master));
     let guard = Arc::new(process::ProcessGuard::default());
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     let root = observable(shell)
         .then(|| child.process_id())
         .flatten()
-        .and_then(|pid| windows_probe().register(pid));
+        .and_then(register_root);
     let terminator = PtyTerminator {
         guard: Arc::clone(&guard),
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         root,
         killer: Mutex::new(child.clone_killer()),
         #[cfg(unix)]
@@ -254,8 +254,8 @@ struct PtyTerminator {
     #[cfg(windows)]
     shell_pid: Option<u32>,
     /// The passive observer's root for this shell, forgotten with the session.
-    #[cfg(windows)]
-    root: Option<foreground::probe::RootLease>,
+    #[cfg(any(windows, target_os = "linux"))]
+    root: Option<foreground::roots::RootLease>,
     /// Read for the terminal's foreground process group, which only Unix has.
     #[cfg(unix)]
     master: Arc<Mutex<Box<dyn MasterPty + Send>>>,
@@ -320,11 +320,11 @@ impl Terminator for PtyTerminator {
     }
 
     fn probe_root(&self) -> Option<ProbeRoot> {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         {
-            self.root.as_ref().map(foreground::probe::RootLease::root)
+            self.root.as_ref().map(foreground::roots::RootLease::root)
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             None
         }
@@ -332,8 +332,9 @@ impl Terminator for PtyTerminator {
 }
 
 /// Whether a shell's processes are this machine's to observe: a terminal the
-/// user types in, not a transport client (it asks for no shell integration)
-/// and not WSL, whose processes live in another kernel's tree (#1053).
+/// user types in, with Shell integration on or off, not an agent or a
+/// transport client, and not WSL, whose processes live in another kernel's
+/// tree (#1053).
 ///
 /// WSL starts from `wsl.exe`, from the `bash.exe` Windows ships (in
 /// `System32`, `SysWOW64` or `Sysnative`, or the bare name, as
@@ -344,9 +345,9 @@ impl Terminator for PtyTerminator {
 /// identity would need a reader inside the distro, which the observer never
 /// starts, so a WSL pane has no root and stays on the legacy path with
 /// [`UnsupportedReason::Remote`].
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 fn observable(shell: &LocalShell) -> bool {
-    if !shell.integration {
+    if !shell.typed {
         return false;
     }
     let Some(program) = shell.program.as_deref() else {
@@ -359,25 +360,55 @@ fn observable(shell: &LocalShell) -> bool {
         stem,
         "wsl" | "wslhost" | "ssh" | "mosh-client" | "plink" | "telnet"
     );
-    let wsl_bash = stem == "bash" && integration::wsl_bash(&lower);
+    // Elsewhere a bare `bash` is the system's own.
+    let bare = !program.contains(['/', '\\']);
+    let wsl_bash = stem == "bash" && integration::wsl_bash(&lower) && (cfg!(windows) || !bare);
     let alias = lower.contains("\\windowsapps\\") && !matches!(stem, "pwsh" | "powershell");
     !(transport || wsl_bash || alias)
 }
 
 /// The process adapter for This computer's shells (ADR 0051): the one the
-/// observer reads the roots of [`Terminator::probe_root`] with. Windows has
-/// one; elsewhere it reports [`UnsupportedReason::Platform`] until its
-/// native adapter lands.
+/// observer reads the roots of [`Terminator::probe_root`] with. Windows and
+/// Linux have one; elsewhere it reports [`UnsupportedReason::Platform`]
+/// until its native adapter lands.
 #[must_use]
 pub fn local_probe() -> Arc<dyn ForegroundProbe> {
     #[cfg(windows)]
     {
         windows_probe().clone()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        linux_probe().clone()
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         Arc::new(NoProbe)
     }
+}
+
+/// Mints the observer's root for a shell this machine started.
+#[cfg(windows)]
+fn register_root(pid: u32) -> Option<foreground::roots::RootLease> {
+    windows_probe().register(pid)
+}
+
+#[cfg(target_os = "linux")]
+fn register_root(pid: u32) -> Option<foreground::roots::RootLease> {
+    linux_probe().register(pid)
+}
+
+#[cfg(target_os = "linux")]
+type LinuxProbe = foreground::group::GroupProbe<foreground::linux::Procfs>;
+
+#[cfg(target_os = "linux")]
+fn linux_probe() -> &'static Arc<LinuxProbe> {
+    static PROBE: std::sync::OnceLock<Arc<LinuxProbe>> = std::sync::OnceLock::new();
+    PROBE.get_or_init(|| {
+        Arc::new(foreground::group::GroupProbe::new(
+            foreground::linux::Procfs,
+        ))
+    })
 }
 
 #[cfg(windows)]
@@ -394,10 +425,10 @@ fn windows_probe() -> &'static Arc<WindowsProbe> {
 }
 
 /// A platform with no native adapter yet: no root is ever minted.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 struct NoProbe;
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 impl ForegroundProbe for NoProbe {
     fn capability(&self) -> ObserverCapability {
         ObserverCapability::Unsupported(UnsupportedReason::Platform)

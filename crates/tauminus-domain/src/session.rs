@@ -111,6 +111,10 @@ pub struct LocalShell {
     /// terminal the user types in asks for it: an agent or a transport
     /// client never does.
     pub integration: bool,
+    /// A terminal the user types in, with Shell integration on or off: the
+    /// passive observer may read what runs in front of its shell (ADR 0051).
+    /// An agent or a transport client is never typed in.
+    pub typed: bool,
 }
 
 impl fmt::Debug for LocalShell {
@@ -123,6 +127,7 @@ impl fmt::Debug for LocalShell {
             .field("cwd", &self.cwd)
             .field("env", &names)
             .field("integration", &self.integration)
+            .field("typed", &self.typed)
             .finish()
     }
 }

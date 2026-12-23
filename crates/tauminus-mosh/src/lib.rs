@@ -143,6 +143,7 @@ impl MoshClient for NativeMoshClient {
                 cwd: None,
                 env,
                 integration: false,
+                typed: false,
             };
             // A fork of the whole app: not on an async worker.
             tokio::task::spawn_blocking(move || launcher.launch(&shell, size))

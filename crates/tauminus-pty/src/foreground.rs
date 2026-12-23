@@ -6,10 +6,18 @@
 //! foreground group leader's executable and, for known interpreters only,
 //! its script entry point. Only the closed set of badge identifiers leaves here.
 
+#[cfg(any(target_os = "linux", test))]
+pub(crate) mod group;
+#[cfg(any(windows, target_os = "linux", test))]
+pub(crate) mod identity;
+#[cfg(target_os = "linux")]
+pub(crate) mod linux;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
 #[cfg(any(windows, test))]
 pub(crate) mod probe;
+#[cfg(any(windows, target_os = "linux", test))]
+pub(crate) mod roots;
 #[cfg(windows)]
 pub(crate) mod windows;
 

@@ -241,6 +241,7 @@ mod conpty {
                 cwd: Some(dir),
                 env: Vec::new(),
                 integration: true,
+                typed: true,
             };
             let mut stream = NativePtyLauncher
                 .launch(&shell, TerminalSize::default())

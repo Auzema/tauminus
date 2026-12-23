@@ -33,6 +33,10 @@ nix = { version = "0.28", default-features = false, features = ["dir", "fs", "si
 # Safe anonymous mappings fault in reader scratch pages on demand. Maintained by
 # the memmap2 project under MIT OR Apache-2.0.
 memmap2 = "=0.9.12"
+# pidfd_open without unsafe, for the passive observer's exit waits (ADR 0051).
+# Maintained by the Bytecode Alliance under Apache-2.0 WITH LLVM-exception OR
+# Apache-2.0 OR MIT; already in the tree at this version through tauminus-guard.
+rustix = { version = "=1.1.6", default-features = false, features = ["std", "process"] }
 xattr = "1.6.1"
 
 [dev-dependencies]

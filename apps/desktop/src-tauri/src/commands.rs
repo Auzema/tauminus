@@ -59,6 +59,7 @@ pub(crate) async fn session_open<R: tauri::Runtime>(
         None => local_shell(&projects, &project).await?,
     };
     base.integration = shell_integration(&app.state::<crate::settings::Settings>());
+    base.typed = true;
     // bench_mixed.py only sets the desktop process's PATH. portable-pty starts
     // Windows shells from the registry's login environment unless the shell env
     // carries PATH itself, so forward it to reach the benchmark's xtask.

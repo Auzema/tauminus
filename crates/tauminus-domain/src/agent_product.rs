@@ -121,8 +121,8 @@ pub enum EntryKind {
 /// A file a product's install places, as a trailing path with `/`
 /// separators, matched on whole components. A [`VERSION`] component
 /// stands for one release version, as the vendor's own installer names a
-/// file after it; such an entry point implies the product's
-/// [`InstallSource::Vendor`] install.
+/// file after it, and a [`RELEASE`] component for one release folder; such
+/// an entry point implies the product's [`InstallSource::Vendor`] install.
 ///
 /// A match says the file lies where the product's install puts it, no
 /// more: how strong that is depends on the entry (a `bin/hermes` match
@@ -138,6 +138,11 @@ pub struct EntryPoint {
 /// dot-separated numbers, as the native installer of Claude Code names
 /// each release.
 pub const VERSION: &str = "{version}";
+
+/// A path component naming one release folder of a vendor installer,
+/// whatever it holds besides the version: `0.154.0-x86_64-unknown-linux-musl`.
+/// Any name that is not hidden.
+pub const RELEASE: &str = "{release}";
 
 impl EntryPoint {
     /// Whether `path` ends with this entry point on a component boundary.
@@ -163,6 +168,8 @@ impl EntryPoint {
             if want == VERSION {
                 release(part).then_some(())?;
                 version = Some(part);
+            } else if want == RELEASE {
+                (!part.is_empty() && !part.starts_with('.')).then_some(())?;
             } else if part != want {
                 return None;
             }
@@ -668,6 +675,8 @@ static CATALOG: [Profile; 18] = [
             node("node_modules/@anthropic-ai/claude-code/cli.js"),
             native("node_modules/@anthropic-ai/claude-code/bin/claude.exe"),
             native(".local/share/claude/versions/{version}"),
+            // The Linux x64 package's binary (`npm pack`, 2.1.355).
+            native("node_modules/@anthropic-ai/claude-code-linux-x64/claude"),
         ]),
         installs: &[
             vendor(Fact::Known(Channel::SelfUpdate)),
@@ -714,6 +723,12 @@ static CATALOG: [Profile; 18] = [
             ),
             native("node_modules/@openai/codex/vendor/x86_64-pc-windows-msvc/bin/codex.exe"),
             native("node_modules/@openai/codex/vendor/aarch64-pc-windows-msvc/bin/codex.exe"),
+            // The standalone installer's release (Linux, 0.154.0).
+            native(".codex/packages/standalone/releases/{release}/bin/codex"),
+            // The Linux x64 package's binary (`npm pack`, 0.154.0).
+            native(
+                "node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex",
+            ),
         ]),
         installs: &[vendor(Fact::Unknown), npm("@openai/codex"), cask("codex")],
         platforms: ALL_THREE,

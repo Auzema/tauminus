@@ -596,8 +596,10 @@ mod tests {
             env: vec![("A".into(), "1".into())],
             cwd: Some(dir.path().to_owned()),
             integration: true,
+            typed: true,
         };
         let started = integration.apply(&bash).unwrap();
+        assert!(started.typed, "the scripts keep the shell typed in");
         assert_eq!(started.program, bash.program);
         assert_eq!(started.cwd, bash.cwd);
         assert_eq!(started.args[0], "--init-file");

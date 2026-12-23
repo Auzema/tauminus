@@ -114,6 +114,7 @@ fn start_of(
             cwd: folder.map(Into::into),
             env,
             integration: false,
+            typed: false,
         },
         stop,
     ))

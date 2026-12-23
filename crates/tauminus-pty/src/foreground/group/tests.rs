@@ -1,0 +1,536 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use tauminus_domain::agent_product::AgentProduct;
+
+use super::*;
+
+/// The product of an observed agent.
+fn product_of(read: &ForegroundRead) -> Option<AgentProduct> {
+    match read {
+        ForegroundRead::Candidate(candidate) => AgentProduct::from_id(candidate.cli.as_str()),
+        _ => None,
+    }
+}
+
+const BASH: &str = "/usr/bin/bash";
+const CLAUDE: &str = "/home/me/.local/share/claude/versions/2.1.355";
+const CODEX: &str =
+    "/home/me/.codex/packages/standalone/releases/0.154.0-x86_64-unknown-linux-musl/bin/codex";
+const NPM_CODEX: &str = "/home/me/.npm-global/lib/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex";
+const NODE: &str = "/usr/bin/node";
+const CODEX_JS: &str = "/home/me/.npm-global/lib/node_modules/@openai/codex/bin/codex.js";
+const CLAUDE_JS: &str = "/home/me/.npm-global/lib/node_modules/@anthropic-ai/claude-code/cli.js";
+const RG: &str = "/usr/bin/rg";
+const SHELL: u32 = 100;
+const SHELL_GROUP: i32 = 100;
+const TTY: i32 = 34816;
+
+#[derive(Debug, Clone)]
+struct Proc {
+    stat: Stat,
+    executable: Result<String, Refused>,
+    arguments: Vec<String>,
+}
+
+/// A fixed `/proc`: one shell (pid 100) on one terminal, and what the
+/// test adds to its session.
+#[derive(Default)]
+struct Fake {
+    procs: Mutex<HashMap<u32, Proc>>,
+    passes: AtomicUsize,
+    argument_reads: AtomicUsize,
+    /// A process the second read of a stat finds changed, to model a race.
+    changes_on_reread: Mutex<Option<(u32, Stat)>>,
+}
+
+impl Fake {
+    fn new() -> Arc<Self> {
+        let fake = Arc::new(Self::default());
+        fake.put(
+            Stat {
+                pid: SHELL,
+                parent: 1,
+                group: SHELL_GROUP,
+                session: SHELL_GROUP,
+                tty: TTY,
+                foreground: SHELL_GROUP,
+                stopped: false,
+                start: 10,
+            },
+            BASH,
+            "bash",
+        );
+        fake
+    }
+
+    fn put(&self, stat: Stat, executable: &str, arguments: &str) {
+        self.procs.lock().unwrap().insert(
+            stat.pid,
+            Proc {
+                stat,
+                executable: Ok(executable.into()),
+                arguments: arguments.split(' ').map(Into::into).collect(),
+            },
+        );
+    }
+
+    /// A process in the shell's session and on its terminal.
+    fn job(&self, pid: u32, parent: u32, group: u32, executable: &str, arguments: &str) {
+        self.put(
+            Stat {
+                pid,
+                parent,
+                group: group_of(group),
+                session: SHELL_GROUP,
+                tty: TTY,
+                foreground: 0,
+                stopped: false,
+                start: 20 + u64::from(pid),
+            },
+            executable,
+            arguments,
+        );
+    }
+
+    /// Hands the terminal to `group`, as the shell does for a job.
+    fn front(&self, group: u32) {
+        self.edit(SHELL, |stat| stat.foreground = group_of(group));
+    }
+
+    fn edit(&self, pid: u32, change: impl FnOnce(&mut Stat)) {
+        change(&mut self.procs.lock().unwrap().get_mut(&pid).unwrap().stat);
+    }
+
+    fn refuse(&self, pid: u32, reason: Refused) {
+        self.procs.lock().unwrap().get_mut(&pid).unwrap().executable = Err(reason);
+    }
+
+    fn remove(&self, pid: u32) {
+        self.procs.lock().unwrap().remove(&pid);
+    }
+}
+
+impl ProcFs for Arc<Fake> {
+    fn processes(&self) -> Option<Vec<Stat>> {
+        self.passes.fetch_add(1, Ordering::Relaxed);
+        Some(
+            self.procs
+                .lock()
+                .unwrap()
+                .values()
+                .map(|p| p.stat)
+                .collect(),
+        )
+    }
+
+    fn stat(&self, pid: u32) -> Result<Stat, Refused> {
+        if let Some((changed, stat)) = *self.changes_on_reread.lock().unwrap()
+            && changed == pid
+        {
+            return Ok(stat);
+        }
+        self.procs
+            .lock()
+            .unwrap()
+            .get(&pid)
+            .map(|p| p.stat)
+            .ok_or(Refused::Gone)
+    }
+
+    fn executable(&self, pid: u32) -> Result<String, Refused> {
+        self.procs
+            .lock()
+            .unwrap()
+            .get(&pid)
+            .ok_or(Refused::Gone)?
+            .executable
+            .clone()
+    }
+
+    fn arguments(&self, pid: u32) -> Result<Vec<String>, Refused> {
+        self.argument_reads.fetch_add(1, Ordering::Relaxed);
+        self.procs
+            .lock()
+            .unwrap()
+            .get(&pid)
+            .map(|p| p.arguments.clone())
+            .ok_or(Refused::Gone)
+    }
+
+    fn watch(
+        &self,
+        _process: ProcessIdentity,
+        _exited: ExitCallback,
+    ) -> Result<Box<dyn ExitWatch>, ExitWatchError> {
+        // No pidfd: the run stays until a read sees the prompt.
+        Err(ExitWatchError::Failed(ReadFailure::Identity))
+    }
+}
+
+fn group_of(pid: u32) -> i32 {
+    i32::try_from(pid).unwrap()
+}
+
+fn probe(fake: &Arc<Fake>) -> (GroupProbe<Arc<Fake>>, RootLease) {
+    let probe = GroupProbe::new(Arc::clone(fake));
+    let lease = probe.register(SHELL).expect("the shell is readable");
+    (probe, lease)
+}
+
+fn read(probe: &GroupProbe<Arc<Fake>>, lease: &RootLease) -> ForegroundRead {
+    let mut reads = probe.read(&[lease.root()]);
+    assert_eq!(reads.len(), 1);
+    reads.remove(0)
+}
+
+fn candidate(id: &str, pid: u32) -> ForegroundRead {
+    ForegroundRead::Candidate(Candidate {
+        cli: CliId::new(id).unwrap(),
+        process: ProcessIdentity::new(pid, 20 + u64::from(pid)),
+    })
+}
+
+#[test]
+fn stat_lines_parse_past_names_with_spaces_and_parentheses() {
+    let line = "4242 (my (odd) name) S 100 4242 100 34816 4242 4194304 1 2 3 4 5 6 7 8 20 0 1 0 98765 1 2 3";
+    assert_eq!(
+        Stat::parse(line),
+        Some(Stat {
+            pid: 4242,
+            parent: 100,
+            group: 4242,
+            session: 100,
+            tty: 34816,
+            foreground: 4242,
+            stopped: false,
+            start: 98765,
+        })
+    );
+    let stopped = line.replace(") S ", ") T ");
+    assert!(Stat::parse(&stopped).unwrap().stopped);
+    for bad in ["", "4242 (x)", "4242 (x) S 1 2", "x (y) S 1 2 3 4 5"] {
+        assert_eq!(Stat::parse(bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn the_prompt_reads_no_foreground_and_each_install_reads_as_its_product() {
+    let fake = Fake::new();
+    let (probe, lease) = probe(&fake);
+    assert_eq!(read(&probe, &lease), ForegroundRead::NoForeground);
+    for (executable, id) in [
+        (CLAUDE, "claude-code"),
+        (CODEX, "codex"),
+        (NPM_CODEX, "codex"),
+        (
+            "/home/me/.npm-global/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe",
+            "claude-code",
+        ),
+        (
+            "/home/me/.npm-global/lib/node_modules/@anthropic-ai/claude-code-linux-x64/claude",
+            "claude-code",
+        ),
+    ] {
+        fake.job(300, SHELL, 300, executable, "agent");
+        fake.front(300);
+        assert_eq!(read(&probe, &lease), candidate(id, 300), "{executable}");
+        fake.remove(300);
+        fake.front(SHELL);
+        assert_eq!(read(&probe, &lease), ForegroundRead::NoForeground);
+    }
+}
+
+#[test]
+fn lookalikes_help_version_and_one_shot_runs_are_other_processes() {
+    let fake = Fake::new();
+    let (probe, lease) = probe(&fake);
+    for (executable, arguments) in [
+        // Same names, no installer's or catalog's path.
+        ("/usr/local/bin/claude", "claude"),
+        ("/home/me/bin/codex", "codex"),
+        ("/home/me/.local/share/claude/versions/latest", "claude"),
+        // A script named after an agent, run by Python.
+        ("/usr/bin/python3", "python3 claude.py"),
+        // Node running something else.
+        (NODE, "node /home/me/claude/cli.js"),
+        // One-shot commands of the real binaries.
+        (CLAUDE, "claude --version"),
+        (CLAUDE, "claude -p hello"),
+        (CLAUDE, "claude --help"),
+        (CLAUDE, "claude mcp list"),
+        (CODEX, "codex --version"),
+        (CODEX, "codex exec hello"),
+        (CODEX, "codex login"),
+    ] {
+        fake.job(300, SHELL, 300, executable, arguments);
+        fake.front(300);
+        assert_eq!(
+            read(&probe, &lease),
+            ForegroundRead::OtherProcess,
+            "{arguments}"
+        );
+        fake.remove(300);
+    }
+}
+
+#[test]
+fn a_dead_leader_a_wrapper_and_nested_tools_keep_the_agent_in_front() {
+    let fake = Fake::new();
+    let (probe, lease) = probe(&fake);
+    // A script the user ran starts the agent; the agent runs its tools.
+    fake.job(300, SHELL, 300, BASH, "bash ./start.sh");
+    fake.job(301, 300, 300, CLAUDE, "claude");
+    fake.job(302, 301, 300, BASH, "bash -c rg x");
+    fake.job(303, 302, 300, RG, "rg x");
+    fake.front(300);
+    assert_eq!(read(&probe, &lease), candidate("claude-code", 301));
+    // The script, the group's leader, exits; the agent lives on in the
+    // group, reparented.
+    fake.remove(300);
+    fake.edit(301, |stat| stat.parent = 1);
+    assert_eq!(read(&probe, &lease), candidate("claude-code", 301));
+    // Node starting Codex is a wrapper; the native child is the run.
+    fake.remove(301);
+    fake.remove(302);
+    fake.remove(303);
+    fake.job(400, SHELL, 400, NODE, &format!("node {CODEX_JS}"));
+    fake.job(401, 400, 400, NPM_CODEX, "codex");
+    fake.front(400);
+    assert_eq!(read(&probe, &lease), candidate("codex", 401));
+    // Node running Claude's script is the run itself.
+    fake.remove(400);
+    fake.remove(401);
+    fake.job(500, SHELL, 500, NODE, &format!("node {CLAUDE_JS}"));
+    fake.front(500);
+    assert_eq!(read(&probe, &lease), candidate("claude-code", 500));
+}
+
+#[test]
+fn a_pipe_a_second_agent_or_a_sibling_hides_which_one_is_in_front() {
+    let fake = Fake::new();
+    let (probe, lease) = probe(&fake);
+    // `claude | tee log`: both are the shell's children in one group.
+    fake.job(300, SHELL, 300, CLAUDE, "claude");
+    fake.job(301, SHELL, 300, "/usr/bin/tee", "tee log");
+    fake.front(300);
+    assert_eq!(read(&probe, &lease), ForegroundRead::OtherProcess);
+    // Two agents in one group.
+    fake.remove(301);
+    fake.job(301, SHELL, 300, CODEX, "codex");
+    assert_eq!(read(&probe, &lease), ForegroundRead::OtherProcess);
+    // A plain program in front, with no agent at all.
+    fake.remove(300);
+    fake.remove(301);
+    fake.job(300, SHELL, 300, "/usr/bin/vim", "vim");
+    assert_eq!(read(&probe, &lease), ForegroundRead::OtherProcess);
+}
+
+#[test]
+fn only_the_shells_terminal_and_session_count() {
+    let fake = Fake::new();
+    let (probe, lease) = probe(&fake);
+    // An agent in the foreground group's number but on another terminal,
+    // or in another session, is not in front of this shell.
+    fake.job(301, 1, 300, CLAUDE, "claude");
+    fake.edit(301, |stat| stat.tty = TTY + 1);
+    fake.job(302, 1, 300, CODEX, "codex");
+    fake.edit(302, |stat| stat.session = 999);
+    fake.front(300);
+    assert_eq!(read(&probe, &lease), ForegroundRead::OtherProcess);
+    // A background job's agent is not in front of a foreground program.
+    fake.remove(301);
+    fake.remove(302);
+    fake.job(300, SHELL, 300, "/usr/bin/vim", "vim");
+    fake.job(400, SHELL, 400, CLAUDE, "claude");
+    assert_eq!(read(&probe, &lease), ForegroundRead::OtherProcess);
+}
+
+#[test]
+fn a_reused_pid_never_reads_as_the_shell_or_as_a_parent() {
+    let fake = Fake::new();
+    let (probe, lease) = probe(&fake);
+    // The shell exits and its pid names a new process.
+    fake.edit(SHELL, |stat| stat.start = 99);
+    assert_eq!(
+        read(&probe, &lease),
+        ForegroundRead::Unavailable(Unavailable::RootUnknown)
+    );
+    // A dropped lease forgets the root.
+    fake.edit(SHELL, |stat| stat.start = 10);
+    let root = lease.root();
+    drop(lease);
+    assert_eq!(
+        probe.read(&[root]),
+        [ForegroundRead::Unavailable(Unavailable::RootUnknown)]
+    );
+    // A tool whose parent id was reused by a newer process is no child of
+    // the agent: beside it, it hides which one is in front.
+    let lease = probe.register(SHELL).unwrap();
+    fake.job(300, SHELL, 300, CLAUDE, "claude");
+    fake.job(301, 300, 300, RG, "rg x");
+    fake.front(300);
+    assert_eq!(read(&probe, &lease), candidate("claude-code", 300));
+    fake.edit(300, |stat| stat.start = 1_000);
+    fake.edit(301, |stat| stat.start = 500);
+    assert_eq!(read(&probe, &lease), ForegroundRead::OtherProcess);
+}
+
+#[test]
+fn ctrl_z_and_bg_suspend_and_only_a_clean_prompt_is_no_foreground() {
+    let fake = Fake::new();
+    let (probe, lease) = probe(&fake);
+    fake.job(300, SHELL, 300, CLAUDE, "claude");
+    fake.front(300);
+    assert_eq!(read(&probe, &lease), candidate("claude-code", 300));
+    // Ctrl+Z: stopped, and the shell takes the terminal back.
+    fake.edit(300, |stat| stat.stopped = true);
+    fake.front(SHELL);
+    assert_eq!(
+        read(&probe, &lease),
+        ForegroundRead::Unavailable(Unavailable::Suspended)
+    );
+    // `bg`: running again, in the background.
+    fake.edit(300, |stat| stat.stopped = false);
+    assert_eq!(
+        read(&probe, &lease),
+        ForegroundRead::Unavailable(Unavailable::Suspended)
+    );
+    // `fg`: the same process in front again.
+    fake.front(300);
+    assert_eq!(read(&probe, &lease), candidate("claude-code", 300));
+    // A background job that is no agent leaves the prompt clean.
+    fake.front(SHELL);
+    fake.remove(300);
+    fake.job(400, SHELL, 400, "/usr/bin/sleep", "sleep 100");
+    assert_eq!(read(&probe, &lease), ForegroundRead::NoForeground);
+    // A stopped one of any kind suspends.
+    fake.edit(400, |stat| stat.stopped = true);
+    assert_eq!(
+        read(&probe, &lease),
+        ForegroundRead::Unavailable(Unavailable::Suspended)
+    );
+}
+
+#[test]
+fn a_change_between_the_pass_and_the_recheck_is_no_candidate() {
+    let fake = Fake::new();
+    let (probe, lease) = probe(&fake);
+    fake.job(300, SHELL, 300, CLAUDE, "claude");
+    fake.front(300);
+    let mut moved = fake.stat(SHELL).unwrap();
+    // The terminal moved to another group after the pass.
+    moved.foreground = 301;
+    *fake.changes_on_reread.lock().unwrap() = Some((SHELL, moved));
+    assert_eq!(read(&probe, &lease), ForegroundRead::OtherProcess);
+    // The agent exited and its pid was reused after the pass.
+    let mut reused = fake.stat(300).unwrap();
+    reused.start = 9_999;
+    *fake.changes_on_reread.lock().unwrap() = Some((300, reused));
+    assert_eq!(read(&probe, &lease), ForegroundRead::OtherProcess);
+    *fake.changes_on_reread.lock().unwrap() = None;
+    assert_eq!(read(&probe, &lease), candidate("claude-code", 300));
+}
+
+#[test]
+fn refusals_say_why_and_never_read_as_an_exit() {
+    let fake = Fake::new();
+    let (probe, lease) = probe(&fake);
+    fake.job(300, SHELL, 300, CLAUDE, "claude");
+    fake.front(300);
+    fake.refuse(300, Refused::Denied);
+    assert_eq!(
+        read(&probe, &lease),
+        ForegroundRead::Unavailable(Unavailable::AccessDenied)
+    );
+    fake.refuse(300, Refused::Failed);
+    assert_eq!(
+        read(&probe, &lease),
+        ForegroundRead::Failed(ReadFailure::Identity)
+    );
+    // A member gone between the pass and its read is skipped.
+    fake.refuse(300, Refused::Gone);
+    assert_eq!(read(&probe, &lease), ForegroundRead::OtherProcess);
+    // A shell with no terminal.
+    fake.edit(SHELL, |stat| stat.tty = 0);
+    assert_eq!(
+        read(&probe, &lease),
+        ForegroundRead::Failed(ReadFailure::Identity)
+    );
+}
+
+#[test]
+fn one_pass_serves_a_batch_and_arguments_are_read_only_when_needed() {
+    let fake = Fake::new();
+    let probe = GroupProbe::new(Arc::clone(&fake));
+    let lease = probe.register(SHELL).unwrap();
+    // A second shell on another terminal, running Codex.
+    fake.put(
+        Stat {
+            pid: 200,
+            parent: 1,
+            group: 200,
+            session: 200,
+            tty: TTY + 1,
+            foreground: 210,
+            stopped: false,
+            start: 11,
+        },
+        BASH,
+        "bash",
+    );
+    let other = probe.register(200).unwrap();
+    fake.put(
+        Stat {
+            pid: 210,
+            parent: 200,
+            group: 210,
+            session: 200,
+            tty: TTY + 1,
+            foreground: 0,
+            stopped: false,
+            start: 230,
+        },
+        CODEX,
+        "codex",
+    );
+    fake.job(300, SHELL, 300, "/usr/bin/vim", "vim notes");
+    fake.front(300);
+    let before = fake.argument_reads.load(Ordering::Relaxed);
+    assert_eq!(
+        probe.read(&[lease.root(), other.root()]),
+        [
+            ForegroundRead::OtherProcess,
+            ForegroundRead::Candidate(Candidate {
+                cli: CliId::new("codex").unwrap(),
+                process: ProcessIdentity::new(210, 230),
+            }),
+        ]
+    );
+    assert_eq!(fake.passes.load(Ordering::Relaxed), 1);
+    // Vim's arguments were never read; Codex's were, for one-shot checks.
+    assert_eq!(fake.argument_reads.load(Ordering::Relaxed) - before, 1);
+    assert_eq!(
+        product_of(&probe.read(&[other.root()])[0]),
+        Some(AgentProduct::Codex)
+    );
+}
+
+#[test]
+fn without_pidfd_the_watch_fails_and_the_prompt_still_ends_the_run() {
+    let fake = Fake::new();
+    let (probe, lease) = probe(&fake);
+    fake.job(300, SHELL, 300, CLAUDE, "claude");
+    fake.front(300);
+    let ForegroundRead::Candidate(found) = read(&probe, &lease) else {
+        panic!("claude is in front");
+    };
+    assert!(probe.watch_exit(found.process, Box::new(|| {})).is_err());
+    fake.remove(300);
+    fake.front(SHELL);
+    assert_eq!(read(&probe, &lease), ForegroundRead::NoForeground);
+}

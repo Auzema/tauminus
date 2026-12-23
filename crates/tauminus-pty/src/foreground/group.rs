@@ -1,0 +1,380 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The passive observer's process adapter for Linux (ADR 0051, #1051):
+//! which agent CLI runs in front of a local shell, and when it exits.
+//!
+//! The rules here do no I/O. They read the system through [`ProcFs`], which
+//! `super::linux` implements over `/proc` and pidfds, and which tests
+//! replace with a fixed process table.
+//!
+//! # A read
+//!
+//! [`GroupProbe::read`] lists `/proc` once for the whole batch. For each
+//! root it checks that the shell is still the one its session started (the
+//! same start time), then takes the terminal's foreground process group
+//! from the shell's own `stat` (`tpgid`). The shell's group in front is the
+//! prompt. Another group is what runs in front: its members are the
+//! processes in that group, in the shell's session and on its terminal.
+//! Only they are inspected. The group's leader may be gone while a member
+//! lives on, so no member is skipped for not being the leader.
+//!
+//! A member is an agent only by evidence beyond its name: its executable
+//! is where the catalog says a vendor's installer or package puts the
+//! product's native binary, or Node runs a catalog script that is the session. A one-shot
+//! invocation is another process. Exactly one agent, with every other
+//! member running below it (its tools) or a wrapper it runs below (a shell
+//! script, Node starting Codex), is a [`ForegroundRead::Candidate`]. Any
+//! other member beside it (a pipe, a second agent) makes the read
+//! [`ForegroundRead::OtherProcess`], since which of them the user works in
+//! cannot be told. Once chosen, the agent and the shell are read again: the
+//! agent must still be the same process in the same group, and the shell's
+//! foreground group must not have moved.
+//!
+//! At the prompt, a stopped process in the shell's session, or a verified
+//! agent in one of its background jobs, makes the read
+//! [`Unavailable::Suspended`] rather than [`ForegroundRead::NoForeground`]:
+//! Ctrl+Z and `bg` leave the agent alive, and only its exit wait or a later
+//! prompt with no such process ends its run.
+//!
+//! Command lines are read only for interpreters and agents, checked here
+//! and then dropped: no path, argument or process id leaves this module
+//! except as the opaque [`ProcessIdentity`] of a verified agent.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use tauminus_app::ports::{
+    Candidate, CliId, ExitCallback, ExitWatch, ExitWatchError, ForegroundProbe, ForegroundRead,
+    ObserverCapability, ProbeRoot, ProcessIdentity, ReadFailure, Unavailable,
+};
+use tauminus_domain::agent_product::{EntryKind, by_entry_point};
+
+use super::identity::{Kind, agent, node, observed};
+use super::roots::{RootLease, Roots, Shell};
+
+/// How many processes one root's read may inspect.
+const MAX_INSPECTED: usize = 32;
+
+/// One process's `/proc/<pid>/stat`, the fields a read uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Stat {
+    pub pid: u32,
+    pub parent: u32,
+    /// Its process group.
+    pub group: i32,
+    pub session: i32,
+    /// Its controlling terminal's device number, 0 for none.
+    pub tty: i32,
+    /// The foreground process group of its controlling terminal, or -1.
+    pub foreground: i32,
+    /// State `T` or `t`: stopped by a signal or a tracer.
+    pub stopped: bool,
+    /// Its start time after boot, in clock ticks: with the pid, it
+    /// survives pid reuse.
+    pub start: u64,
+}
+
+impl Stat {
+    /// Parses a `/proc/<pid>/stat` line. The command name may hold spaces
+    /// and parentheses, so the fields start after the last `)`.
+    pub(crate) fn parse(line: &str) -> Option<Self> {
+        let (head, rest) = line.rsplit_once(") ")?;
+        let pid = head.split_once(" (")?.0.trim().parse().ok()?;
+        // Field 3 (state) is the first after the name; start time is 22.
+        let fields: Vec<&str> = rest.split_ascii_whitespace().collect();
+        let field = |n: usize| fields.get(n - 3).copied();
+        let state = field(3)?;
+        Some(Self {
+            pid,
+            parent: field(4)?.parse().ok()?,
+            group: field(5)?.parse().ok()?,
+            session: field(6)?.parse().ok()?,
+            tty: field(7)?.parse().ok()?,
+            foreground: field(8)?.parse().ok()?,
+            stopped: matches!(state, "T" | "t"),
+            start: field(22)?.parse().ok()?,
+        })
+    }
+
+    fn identity(&self) -> ProcessIdentity {
+        ProcessIdentity::new(self.pid, self.start)
+    }
+}
+
+/// Why a process could not be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Refused {
+    /// It exited, or its id names no process.
+    Gone,
+    /// The system denied access to it.
+    Denied,
+    /// The read failed for another reason.
+    Failed,
+}
+
+/// The system calls a read needs. One `/proc` pass per batch.
+pub(crate) trait ProcFs: Send + Sync + 'static {
+    /// Every process's stat, from one pass. `None` when `/proc` could not
+    /// be listed.
+    fn processes(&self) -> Option<Vec<Stat>>;
+
+    /// One process's stat, read now.
+    fn stat(&self, pid: u32) -> Result<Stat, Refused>;
+
+    /// The path of its executable, as the kernel resolved it.
+    fn executable(&self, pid: u32) -> Result<String, Refused>;
+
+    /// Its arguments, `arguments[0]` the program.
+    fn arguments(&self, pid: u32) -> Result<Vec<String>, Refused>;
+
+    /// Registers a one-shot wait for `process` to exit.
+    fn watch(
+        &self,
+        process: ProcessIdentity,
+        exited: ExitCallback,
+    ) -> Result<Box<dyn ExitWatch>, ExitWatchError>;
+}
+
+/// The adapter: the roots it minted and the system it reads.
+pub(crate) struct GroupProbe<P> {
+    fs: P,
+    roots: Arc<Roots>,
+}
+
+impl<P: ProcFs> GroupProbe<P> {
+    pub(crate) fn new(fs: P) -> Self {
+        Self {
+            fs,
+            roots: Arc::default(),
+        }
+    }
+
+    /// Mints a root for the shell `pid` a session just started, bound to
+    /// its start time. `None` when the shell cannot be read.
+    pub(crate) fn register(&self, pid: u32) -> Option<RootLease> {
+        let start = self.fs.stat(pid).ok()?.start;
+        Some(self.roots.mint(Shell {
+            pid,
+            created: start,
+        }))
+    }
+
+    fn read_shell(&self, table: &Table, shell: Shell) -> ForegroundRead {
+        let Some(me) = table.by_pid.get(&shell.pid) else {
+            return ForegroundRead::Unavailable(Unavailable::RootUnknown);
+        };
+        if me.start != shell.created {
+            // The id now names another process: the shell ended.
+            return ForegroundRead::Unavailable(Unavailable::RootUnknown);
+        }
+        if me.tty == 0 || me.foreground <= 0 {
+            // No controlling terminal: nothing can be in front of it.
+            return ForegroundRead::Failed(ReadFailure::Identity);
+        }
+        if me.foreground == me.group {
+            return self.at_prompt(table, me);
+        }
+        let members: Vec<&Stat> = table
+            .on_terminal(me)
+            .filter(|p| p.group == me.foreground)
+            .collect();
+        if members.is_empty() || members.len() > MAX_INSPECTED {
+            // The group is being torn down, or too large to tell.
+            return ForegroundRead::OtherProcess;
+        }
+        let mut agents = Vec::new();
+        let mut wrappers = Vec::new();
+        let mut refused = None;
+        for member in &members {
+            match self.kind(member.pid) {
+                Ok(Kind::Agent(product)) => agents.push((**member, product)),
+                Ok(Kind::Wrapper) => wrappers.push(member.pid),
+                // Exited since the pass: no longer a member.
+                Ok(Kind::Other) | Err(Refused::Gone) => {}
+                Err(reason) => refused = Some(worse(refused, reason)),
+            }
+        }
+        let [(found, product)] = agents[..] else {
+            return match (agents.is_empty(), refused) {
+                (true, Some(reason)) => refusal(reason),
+                _ => ForegroundRead::OtherProcess,
+            };
+        };
+        let above = table.ancestors(found.pid);
+        let alone = members.iter().all(|member| {
+            member.pid == found.pid
+                || table.ancestors(member.pid).contains(&found.pid)
+                || (wrappers.contains(&member.pid) && above.contains(&member.pid))
+        });
+        if !alone {
+            return ForegroundRead::OtherProcess;
+        }
+        // Read both again: the agent is still that process in that group,
+        // and the terminal's foreground did not move meanwhile.
+        let still = self
+            .fs
+            .stat(found.pid)
+            .is_ok_and(|now| now.start == found.start && now.group == me.foreground);
+        let unmoved = self
+            .fs
+            .stat(shell.pid)
+            .is_ok_and(|now| now.start == shell.created && now.foreground == me.foreground);
+        if !(still && unmoved) {
+            return ForegroundRead::OtherProcess;
+        }
+        match CliId::new(product.id()) {
+            Some(cli) => ForegroundRead::Candidate(Candidate {
+                cli,
+                process: found.identity(),
+            }),
+            None => ForegroundRead::OtherProcess,
+        }
+    }
+
+    /// The shell's own group is in front. A stopped process in its session,
+    /// or a verified agent in a background job, still lives: suspended.
+    fn at_prompt(&self, table: &Table, me: &Stat) -> ForegroundRead {
+        let jobs: Vec<&Stat> = table
+            .on_terminal(me)
+            .filter(|p| p.group != me.group)
+            .collect();
+        if jobs.iter().any(|p| p.stopped) {
+            return ForegroundRead::Unavailable(Unavailable::Suspended);
+        }
+        let agent_alive = jobs
+            .iter()
+            .take(MAX_INSPECTED)
+            .any(|p| matches!(self.kind(p.pid), Ok(Kind::Agent(_))));
+        if agent_alive {
+            ForegroundRead::Unavailable(Unavailable::Suspended)
+        } else {
+            ForegroundRead::NoForeground
+        }
+    }
+
+    fn kind(&self, pid: u32) -> Result<Kind, Refused> {
+        let executable = self.fs.executable(pid)?;
+        identify(&executable, || self.fs.arguments(pid))
+    }
+}
+
+impl<P: ProcFs> ForegroundProbe for GroupProbe<P> {
+    fn capability(&self) -> ObserverCapability {
+        ObserverCapability::Supported
+    }
+
+    fn read(&self, roots: &[ProbeRoot]) -> Vec<ForegroundRead> {
+        let shells: Vec<Option<Shell>> = roots.iter().map(|&root| self.roots.get(root)).collect();
+        if shells.iter().all(Option::is_none) {
+            return vec![ForegroundRead::Unavailable(Unavailable::RootUnknown); roots.len()];
+        }
+        let Some(list) = self.fs.processes() else {
+            return shells
+                .iter()
+                .map(|shell| match shell {
+                    Some(_) => ForegroundRead::Failed(ReadFailure::Snapshot),
+                    None => ForegroundRead::Unavailable(Unavailable::RootUnknown),
+                })
+                .collect();
+        };
+        let table = Table::new(list);
+        shells
+            .into_iter()
+            .map(|shell| match shell {
+                Some(shell) => self.read_shell(&table, shell),
+                None => ForegroundRead::Unavailable(Unavailable::RootUnknown),
+            })
+            .collect()
+    }
+
+    fn watch_exit(
+        &self,
+        process: ProcessIdentity,
+        exited: ExitCallback,
+    ) -> Result<Box<dyn ExitWatch>, ExitWatchError> {
+        self.fs.watch(process, exited)
+    }
+}
+
+/// One `/proc` pass, indexed by pid once per batch.
+struct Table {
+    by_pid: HashMap<u32, Stat>,
+}
+
+impl Table {
+    fn new(list: Vec<Stat>) -> Self {
+        Self {
+            by_pid: list.into_iter().map(|stat| (stat.pid, stat)).collect(),
+        }
+    }
+
+    /// The other processes in `me`'s session on its terminal, by pid.
+    fn on_terminal<'a>(&'a self, me: &'a Stat) -> impl Iterator<Item = &'a Stat> + 'a {
+        let mut found: Vec<&Stat> = self
+            .by_pid
+            .values()
+            .filter(move |p| p.pid != me.pid && p.session == me.session && p.tty == me.tty)
+            .collect();
+        found.sort_unstable_by_key(|p| p.pid);
+        found.into_iter()
+    }
+
+    /// `pid`'s parents, nearest first, as far as the table goes. A parent
+    /// that started after its child is a reused id, where the chain stops.
+    fn ancestors(&self, pid: u32) -> Vec<u32> {
+        let mut chain = Vec::new();
+        let mut at = self.by_pid.get(&pid);
+        while let Some(child) = at {
+            let Some(parent) = self.by_pid.get(&child.parent) else {
+                break;
+            };
+            if parent.start > child.start || chain.contains(&parent.pid) {
+                break;
+            }
+            chain.push(parent.pid);
+            at = Some(parent);
+        }
+        chain
+    }
+}
+
+/// What a process is, from its executable path and, only when needed, its
+/// arguments.
+fn identify(
+    executable: &str,
+    arguments: impl FnOnce() -> Result<Vec<String>, Refused>,
+) -> Result<Kind, Refused> {
+    let name = executable.rsplit('/').next().unwrap_or_default();
+    // A catalog native entry point: a vendor installer's release or a
+    // package's binary.
+    let native = observed(by_entry_point(executable, EntryKind::Native));
+    if let Some((product, _)) = native {
+        let arguments = arguments()?;
+        return Ok(agent(product, arguments.get(1..).unwrap_or_default()));
+    }
+    Ok(match name {
+        // A script the user ran, which an agent may run below.
+        "sh" | "bash" | "dash" | "zsh" | "fish" | "ksh" => Kind::Wrapper,
+        "node" | "nodejs" => node(arguments()?.get(1..).unwrap_or_default()),
+        _ => Kind::Other,
+    })
+}
+
+/// Denied outranks any other refusal.
+fn worse(had: Option<Refused>, now: Refused) -> Refused {
+    match (had, now) {
+        (Some(Refused::Denied), _) | (_, Refused::Denied) => Refused::Denied,
+        _ => now,
+    }
+}
+
+fn refusal(reason: Refused) -> ForegroundRead {
+    match reason {
+        Refused::Denied => ForegroundRead::Unavailable(Unavailable::AccessDenied),
+        Refused::Gone | Refused::Failed => ForegroundRead::Failed(ReadFailure::Identity),
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -109,6 +109,7 @@ fn shell(program: &str, args: &[&str]) -> LocalShell {
         cwd: None,
         env: Vec::new(),
         integration: false,
+        typed: false,
     }
 }
 
@@ -214,6 +215,7 @@ fn only_typed_in_local_shells_are_observable() {
         cwd: None,
         env: Vec::new(),
         integration: true,
+        typed: true,
     };
     for program in [
         None,
@@ -234,9 +236,6 @@ fn only_typed_in_local_shells_are_observable() {
         r"C:\Windows\System32\bash.exe",
         "C:/Windows/Sysnative/bash.exe",
         r"C:\Windows\SysWOW64\bash.exe",
-        // `PATH` finds the bash Windows ships.
-        "bash",
-        "bash.exe",
         // App execution aliases: WSL's bash and wsl, and distro launchers.
         r"C:\Users\me\AppData\Local\Microsoft\WindowsApps\bash.exe",
         r"C:\Users\me\AppData\Local\Microsoft\WindowsApps\wsl.exe",
@@ -250,8 +249,26 @@ fn only_typed_in_local_shells_are_observable() {
     ] {
         assert!(!observable(&typed(Some(program))), "{program}");
     }
-    // A transport client or an agent asks for no shell integration.
+    // On Windows `PATH` finds the bash Windows ships; elsewhere it is the
+    // system's own.
+    for bare in ["bash", "bash.exe"] {
+        assert_eq!(observable(&typed(Some(bare))), !cfg!(windows), "{bare}");
+    }
+    // With Shell integration off, a typed-in shell is still observed.
+    assert!(observable(&LocalShell {
+        integration: false,
+        ..typed(Some("/usr/bin/bash"))
+    }));
+    assert!(observable(&LocalShell {
+        integration: false,
+        ..typed(Some("powershell.exe"))
+    }));
+    // A transport client or an agent is never typed in, whatever it asks.
     assert!(!observable(&shell("powershell.exe", &[])));
+    assert!(!observable(&LocalShell {
+        integration: true,
+        ..shell("powershell.exe", &[])
+    }));
 }
 
 #[cfg(unix)]

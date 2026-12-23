@@ -593,6 +593,46 @@ fn every_product_has_an_install_source_and_npm_names_are_valid() {
     }
 }
 
+/// The Linux installs the passive observer verified on 2026-12-23: each
+/// vendor installer's release and each x64 npm package's binary, and
+/// nothing beside them.
+#[test]
+fn linux_vendor_layouts_identify_their_product() {
+    let native = |path: &str| by_entry_point(path, EntryKind::Native).collect::<Vec<_>>();
+    for (path, product) in [
+        (
+            "/home/me/.local/share/claude/versions/2.1.355",
+            AgentProduct::ClaudeCode,
+        ),
+        (
+            "/home/me/.codex/packages/standalone/releases/0.154.0-x86_64-unknown-linux-musl/bin/codex",
+            AgentProduct::Codex,
+        ),
+        (
+            "/usr/lib/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex",
+            AgentProduct::Codex,
+        ),
+        (
+            "/usr/lib/node_modules/@anthropic-ai/claude-code-linux-x64/claude",
+            AgentProduct::ClaudeCode,
+        ),
+    ] {
+        assert_eq!(native(path), [product], "{path}");
+    }
+    for path in [
+        "/home/me/.local/share/claude/versions/latest",
+        "/home/me/.local/share/claude/versions/2.1.355/claude",
+        "/home/me/.local/bin/claude",
+        "/home/me/.codex/packages/standalone/releases/.staging/bin/codex",
+        "/home/me/.codex/packages/standalone/releases/x/bin/codex-code-mode-host",
+        "/home/me/.codex/packages/standalone/current/bin/codex",
+        "/home/me/.codex/packages/standalone/releases/bin/codex",
+        "/usr/local/bin/codex",
+    ] {
+        assert_eq!(native(path).len(), 0, "{path}");
+    }
+}
+
 /// The Windows install scripts put each product in a folder of its own, as
 /// they were seen on 2026-12-23; the same file name in a shared folder, or a
 /// folder of another name, is only a command name.

@@ -39,15 +39,19 @@
 //! [`ProcessIdentity`] of a verified agent.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use tauminus_app::ports::{
     Candidate, CliId, ExitCallback, ExitWatch, ExitWatchError, ForegroundProbe, ForegroundRead,
     ObserverCapability, ProbeRoot, ProcessIdentity, ReadFailure, Unavailable,
 };
-use tauminus_domain::agent_product::evidence::{self, NodeRole, Presence};
+use tauminus_domain::agent_product::evidence;
 use tauminus_domain::agent_product::{AgentProduct, EntryKind, by_entry_point};
+
+use super::identity::{Kind, agent, node, observed};
+pub(crate) use super::roots::RootLease;
+use super::roots::{Roots, Shell};
 
 /// How deep a chain of shells, shims and interpreters may go below the root.
 const MAX_DEPTH: usize = 6;
@@ -106,56 +110,6 @@ pub(crate) trait System: Send + Sync + 'static {
     ) -> Result<Box<dyn ExitWatch>, ExitWatchError>;
 }
 
-/// The shell a root stands for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Shell {
-    pid: u32,
-    created: u64,
-}
-
-/// The roots this adapter minted, by number.
-#[derive(Debug, Default)]
-struct Roots {
-    next: AtomicU64,
-    shells: Mutex<HashMap<u64, Shell>>,
-}
-
-impl Roots {
-    fn get(&self, root: ProbeRoot) -> Option<Shell> {
-        self.shells
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&root.get())
-            .copied()
-    }
-}
-
-/// A root a session holds. Dropping it, when the session ends, forgets it:
-/// later reads of it are [`Unavailable::RootUnknown`].
-#[derive(Debug)]
-pub(crate) struct RootLease {
-    id: u64,
-    roots: Weak<Roots>,
-}
-
-impl RootLease {
-    pub(crate) fn root(&self) -> ProbeRoot {
-        ProbeRoot::new(self.id)
-    }
-}
-
-impl Drop for RootLease {
-    fn drop(&mut self) {
-        if let Some(roots) = self.roots.upgrade() {
-            roots
-                .shells
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .remove(&self.id);
-        }
-    }
-}
-
 /// The adapter: the roots it minted and the system it reads.
 pub(crate) struct Probe<S> {
     system: S,
@@ -177,16 +131,7 @@ impl<S: System> Probe<S> {
     /// creation time. `None` when the shell cannot be inspected.
     pub(crate) fn register(&self, pid: u32) -> Option<RootLease> {
         let created = self.system.inspect(pid, false).ok()?.created;
-        let id = self.roots.next.fetch_add(1, Ordering::Relaxed) + 1;
-        self.roots
-            .shells
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(id, Shell { pid, created });
-        Some(RootLease {
-            id,
-            roots: Arc::downgrade(&self.roots),
-        })
+        Some(self.roots.mint(Shell { pid, created }))
     }
 
     #[cfg(test)]
@@ -304,16 +249,6 @@ enum Found {
     Agent(AgentProduct, ProcessIdentity),
     Other,
     Refused(Refused),
-}
-
-/// What a process is, by its own evidence.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    Agent(AgentProduct),
-    /// Something an agent may run below: a shell, a shim's `cmd.exe`, or
-    /// Node running Codex's script, whose native child is the agent.
-    Wrapper,
-    Other,
 }
 
 struct Walk<'a, S> {
@@ -488,48 +423,6 @@ fn identify(
         "cmd.exe" | "powershell.exe" | "pwsh.exe" => Kind::Wrapper,
         "node.exe" => node(rest),
         _ => Kind::Other,
-    }
-}
-
-/// Node with its arguments after the program: the script is the first
-/// argument that is not an option.
-fn node(arguments: &[String]) -> Kind {
-    let Some(at) = arguments.iter().position(|a| !a.starts_with('-')) else {
-        return Kind::Other;
-    };
-    let script = arguments[at].to_ascii_lowercase();
-    match observed(by_entry_point(&script, EntryKind::Script)) {
-        Some((product, presence)) => match presence.node {
-            // The script is the interactive session.
-            NodeRole::Agent => agent(product, &arguments[at + 1..]),
-            // It starts a native child, which is the session.
-            NodeRole::Launcher => Kind::Wrapper,
-            NodeRole::None => Kind::Other,
-        },
-        None => Kind::Other,
-    }
-}
-
-/// The first of `products` an evidence slot verifies, with its presence.
-fn observed(
-    mut products: impl Iterator<Item = AgentProduct>,
-) -> Option<(AgentProduct, &'static Presence)> {
-    products.find_map(|product| {
-        evidence::observed().find_map(|(p, presence)| (p == product).then_some((p, presence)))
-    })
-}
-
-/// A run of `product`, unless its arguments run a one-shot command from
-/// its slot. What is not listed is taken as interactive, and the observer
-/// still needs a run's own interactive evidence.
-fn agent(product: AgentProduct, arguments: &[String]) -> Kind {
-    let one_shot = evidence::of(product)
-        .and_then(|e| e.presence)
-        .is_some_and(|presence| presence.one_shot.matches(arguments));
-    if one_shot {
-        Kind::Other
-    } else {
-        Kind::Agent(product)
     }
 }
 
