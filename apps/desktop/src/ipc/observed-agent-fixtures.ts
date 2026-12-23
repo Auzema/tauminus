@@ -11,7 +11,7 @@ interface ObservedAgentFixture {
   readonly end: ObservedAgentSnapshotView;
 }
 
-/** Sanitized streams for run replacement, stale state, managed takeover and reconnect (ADR 0051). */
+/** Sanitized streams for run replacement, stale state, managed takeover, reconnect and a badge (ADR 0051). */
 export const OBSERVED_AGENT_FIXTURES: readonly ObservedAgentFixture[] = [
   {
     "name": "replacement",
@@ -69,7 +69,8 @@ export const OBSERVED_AGENT_FIXTURES: readonly ObservedAgentFixture[] = [
           "stale": false,
           "revision": 1
         }
-      ]
+      ],
+      "badges": []
     }
   },
   {
@@ -155,7 +156,8 @@ export const OBSERVED_AGENT_FIXTURES: readonly ObservedAgentFixture[] = [
           "stale": false,
           "revision": 4
         }
-      ]
+      ],
+      "badges": []
     }
   },
   {
@@ -185,7 +187,8 @@ export const OBSERVED_AGENT_FIXTURES: readonly ObservedAgentFixture[] = [
     ],
     "end": {
       "watermark": 2,
-      "rows": []
+      "rows": [],
+      "badges": []
     }
   },
   {
@@ -270,6 +273,61 @@ export const OBSERVED_AGENT_FIXTURES: readonly ObservedAgentFixture[] = [
           "source": null,
           "stale": false,
           "revision": 4
+        }
+      ],
+      "badges": []
+    }
+  },
+  {
+    "name": "badge",
+    "changes": [
+      {
+        "kind": "badge",
+        "seq": 1,
+        "sessionId": 6,
+        "cliId": "gemini-cli"
+      },
+      {
+        "kind": "badge",
+        "seq": 2,
+        "sessionId": 6,
+        "cliId": null
+      },
+      {
+        "kind": "upsert",
+        "seq": 3,
+        "row": {
+          "observationId": "o1",
+          "sessionId": 6,
+          "generation": 1,
+          "cliId": "claude-code",
+          "activity": "unknown",
+          "inputKind": null,
+          "result": null,
+          "source": null,
+          "stale": false,
+          "revision": 1
+        }
+      },
+      {
+        "kind": "removed",
+        "seq": 4,
+        "observationId": "o1"
+      },
+      {
+        "kind": "badge",
+        "seq": 5,
+        "sessionId": 6,
+        "cliId": "opencode"
+      }
+    ],
+    "end": {
+      "watermark": 5,
+      "rows": [],
+      "badges": [
+        {
+          "sessionId": 6,
+          "cliId": "opencode"
         }
       ]
     }

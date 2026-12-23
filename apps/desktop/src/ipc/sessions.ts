@@ -19,6 +19,12 @@ import {
   type ForegroundView,
   type GridSize,
   type LocalShellView,
+  type ObservedAgentChangeView,
+  type ObservedAgentEventView,
+  type ObservedAgentSnapshotView,
+  type ObservedAgentView,
+  type ObserverCapabilityView,
+  type PaneDetectorView,
   type PaneLaunchSpec,
   type PromptKind,
   type PromptRequest,
@@ -36,6 +42,12 @@ export type {
   ForegroundView,
   GridSize,
   LocalShellView,
+  ObservedAgentChangeView,
+  ObservedAgentEventView,
+  ObservedAgentSnapshotView,
+  ObservedAgentView,
+  ObserverCapabilityView,
+  PaneDetectorView,
   PromptKind,
 };
 
@@ -447,4 +459,35 @@ export const tauriSessions: SessionClient = {
     };
   },
   localShells: () => unwrap(commands.localShells()),
+};
+
+/**
+ * Agent runs the passive observer found in ordinary terminals (ADR 0051).
+ * Read only: an observed run reaches no managed action, control or grant.
+ */
+export interface ObservedSessionsClient {
+  /**
+   * Subscribes to numbered changes; resolves with the subscription's
+   * number once it is live, so a snapshot taken after includes nothing the
+   * subscription will not send.
+   */
+  watch(onEvent: (event: ObservedAgentEventView) => void): Promise<number>;
+  snapshot(): Promise<ObservedAgentSnapshotView>;
+  release(subscription: number): Promise<void>;
+  /** Whether a host's runs can be observed; `null` is This computer. */
+  capability(hostId: string | null): Promise<ObserverCapabilityView>;
+  /** Which detector owns a session's pane; `null` before it attaches or after it ends. */
+  detector(sessionId: number): Promise<PaneDetectorView | null>;
+}
+
+export const tauriObservedSessions: ObservedSessionsClient = {
+  async watch(onEvent) {
+    const channel = new Channel<ObservedAgentEventView>();
+    channel.onmessage = onEvent;
+    return unwrap(commands.observedAgentsWatch(channel));
+  },
+  snapshot: () => unwrap(commands.observedAgentsSnapshot()),
+  release: (subscription) => commands.observedAgentsRelease(subscription),
+  capability: (hostId) => unwrap(commands.observedAgentsCapability(hostId)),
+  detector: (sessionId) => commands.observedAgentsDetector(sessionId),
 };

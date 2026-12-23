@@ -39,6 +39,7 @@ const rowsOf = (changes: readonly ObservedAgentChangeView[]) =>
 function replay(changes: readonly ObservedAgentChangeView[]) {
   let watermark = 0;
   const rows = new Map<string, ObservedAgentView>();
+  const badges = new Map<number, string>();
   for (const change of changes) {
     if (change.seq <= watermark) continue;
     if (change.seq !== watermark + 1) throw new Error(`hole before ${change.seq}`);
@@ -47,20 +48,29 @@ function replay(changes: readonly ObservedAgentChangeView[]) {
       const old = rows.get(change.row.observationId);
       if (!old || old.revision < change.row.revision)
         rows.set(change.row.observationId, change.row);
-    } else {
+    } else if (change.kind === "removed") {
       rows.delete(change.observationId);
+    } else if (change.cliId === null) {
+      badges.delete(change.sessionId);
+    } else {
+      badges.set(change.sessionId, change.cliId);
     }
   }
-  return { watermark, rows: [...rows.values()] };
+  return {
+    watermark,
+    rows: [...rows.values()],
+    badges: [...badges].map(([sessionId, cliId]) => ({ sessionId, cliId })),
+  };
 }
 
 describe("observed agent fixtures (#1044)", () => {
-  it("cover replacement, stale state, managed takeover and reconnect", () => {
+  it("cover replacement, stale state, managed takeover, reconnect and a badge", () => {
     expect(OBSERVED_AGENT_FIXTURES.map((f) => f.name)).toEqual([
       "replacement",
       "stale",
       "managed-takeover",
       "reconnect",
+      "badge",
     ]);
   });
 
@@ -86,8 +96,18 @@ describe("observed agent fixtures (#1044)", () => {
       const replayed = replay(f.changes);
       expect(replayed.watermark).toBe(f.end.watermark);
       expect(replayed.rows.toSorted(byId)).toEqual(f.end.rows.toSorted(byId));
+      expect(replayed.badges).toEqual(f.end.badges);
     },
   );
+
+  it("show a badge with no run and no observation, and drop it for a verified run", () => {
+    const { changes, end } = fixture("badge");
+    expect(changes.map((c) => c.kind)).toEqual(["badge", "badge", "upsert", "removed", "badge"]);
+    const badges = changes.filter((c) => c.kind === "badge");
+    for (const change of badges)
+      expect(Object.keys(change).toSorted()).toEqual(["cliId", "kind", "seq", "sessionId"]);
+    expect(end).toEqual({ watermark: 5, rows: [], badges: [{ sessionId: 6, cliId: "opencode" }] });
+  });
 
   it("replace a run with a new observation under a newer generation, removal first", () => {
     const { changes } = fixture("replacement");

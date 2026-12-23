@@ -149,7 +149,7 @@ fn the_switch_off_gives_every_pane_to_the_legacy_path() {
     }
     assert_eq!(hub.snapshot().rows, []);
     assert_eq!(hub.snapshot().watermark, 0);
-    assert_eq!(hub.sizes(), [0; 5], "nothing is kept with the switch off");
+    assert_eq!(hub.sizes(), [0; 6], "nothing is kept with the switch off");
 }
 
 #[test]
@@ -244,7 +244,7 @@ fn a_managed_launch_is_claimed_managed_before_any_read() {
     );
     assert_eq!(drain(&mut stream), [], "no row comes and goes");
     p.hub.release(sid(1));
-    assert_eq!(p.hub.sizes(), [0; 5]);
+    assert_eq!(p.hub.sizes(), [0; 6]);
 }
 
 #[test]
@@ -790,6 +790,7 @@ fn the_mirror_ignores_duplicates_and_asks_for_a_snapshot_on_a_hole() {
     mirror.load(ObservationSnapshot {
         watermark: 0,
         rows: Vec::new(),
+        badges: Vec::new(),
     });
     assert_eq!(
         mirror.apply(StreamItem::Change(got[0].clone())),
@@ -819,6 +820,142 @@ fn the_mirror_ignores_duplicates_and_asks_for_a_snapshot_on_a_hole() {
     older.seq = 4;
     assert_eq!(mirror.apply(StreamItem::Change(older)), Applied::Ignored);
     assert_eq!(mirror.watermark(), Some(4));
+}
+
+/// A badge is a recognized product with no run: it takes no observation id,
+/// grants nothing, and a pane shows a run or a badge, never both. Every way a
+/// pane leaves its generation or ends drops it, and badges come after
+/// removals and before upserts in a batch.
+#[test]
+fn a_badge_shows_only_where_no_run_does() {
+    let p = FakeProducer::new();
+    let mut stream = p.hub.subscribe();
+    let g = p.attach(1);
+    let gemini = CliId::new("gemini-cli").unwrap();
+    p.recognize(1, g, Some("gemini-cli")).unwrap();
+    // The same badge again is no change.
+    p.recognize(1, g, Some("gemini-cli")).unwrap();
+    assert_eq!(
+        changes(&mut stream)
+            .into_iter()
+            .map(|c| (c.seq, c.kind))
+            .collect::<Vec<_>>(),
+        [(
+            1,
+            ChangeKind::Badge {
+                session: sid(1),
+                cli: Some(gemini.clone())
+            }
+        )]
+    );
+    assert_eq!(p.hub.snapshot().rows, []);
+    assert_eq!(
+        p.hub.snapshot().badges,
+        [PaneBadge {
+            session: sid(1),
+            cli: gemini.clone()
+        }]
+    );
+    // A verified run replaces the badge in one batch: the badge goes first.
+    let id = p.found(1, g, "claude-code", 7).unwrap();
+    let got = changes(&mut stream);
+    assert_eq!(
+        got[0].kind,
+        ChangeKind::Badge {
+            session: sid(1),
+            cli: None
+        }
+    );
+    assert!(matches!(&got[1].kind, ChangeKind::Upsert(row) if row.id == id));
+    assert_eq!(
+        p.recognize(1, g, Some("gemini-cli")),
+        Err(Rejected::HasRun),
+        "a badge never sits beside a run"
+    );
+    // Back at the prompt the run goes; a badge can follow.
+    let next = p.exited(1, g, 7).unwrap();
+    p.recognize(1, next, Some("opencode")).unwrap();
+    let got = changes(&mut stream);
+    assert_eq!(got[0].kind, ChangeKind::Removed(id));
+    assert!(
+        matches!(&got[1].kind, ChangeKind::Badge { cli: Some(cli), .. } if cli.as_str() == "opencode")
+    );
+    // A badge under an old generation is refused, as a report is.
+    assert_eq!(
+        p.recognize(1, g, Some("gemini-cli")),
+        Err(Rejected::StaleGeneration)
+    );
+    // A new generation, a managed takeover, a rebind and the end each drop it.
+    let third = p.hub.batch(|b| b.advance(sid(1), next)).unwrap();
+    assert_eq!(p.hub.snapshot().badges, []);
+    p.recognize(1, third, Some("pi")).unwrap();
+    p.managed(1);
+    assert_eq!(p.hub.snapshot().badges, []);
+    assert_eq!(p.recognize(1, third, Some("pi")), Err(Rejected::Managed));
+    let g2 = p.attach_as(in_pane(2, 9));
+    p.recognize(2, g2, Some("hermes")).unwrap();
+    let rebound = p.rebind_to(2, in_pane(3, 9)).unwrap();
+    assert_eq!(p.hub.snapshot().badges, []);
+    p.recognize(3, rebound, Some("hermes")).unwrap();
+    p.hub.release(sid(3));
+    p.hub.release(sid(1));
+    assert_eq!(p.hub.snapshot().badges, []);
+    assert_eq!(p.hub.sizes(), [0; 6]);
+}
+
+/// The mirror ignores an upsert whose generation its pane has left, also
+/// after the row's removal, and keeps one run per pane and the badges.
+#[test]
+fn the_mirror_ignores_older_generations_and_follows_badges() {
+    let p = FakeProducer::new();
+    let mut stream = p.hub.subscribe();
+    let mut mirror = ObservationMirror::default();
+    mirror.load(p.hub.snapshot());
+    let g = p.attach(1);
+    p.found(1, g, "claude-code", 7).unwrap();
+    let next = p.exited(1, g, 7).unwrap();
+    p.found(1, next, "codex", 8).unwrap();
+    let got = changes(&mut stream);
+    for change in &got {
+        assert_eq!(
+            mirror.apply(StreamItem::Change(change.clone())),
+            Applied::Applied
+        );
+    }
+    let ChangeKind::Upsert(old) = &got[0].kind else {
+        panic!("{got:?}")
+    };
+    // A late upsert of the run the pane left, under a fresh number and a higher
+    // revision, does not come back.
+    let late = ObservationChange {
+        seq: mirror.watermark().unwrap() + 1,
+        kind: ChangeKind::Upsert(Observation {
+            revision: 9,
+            ..old.clone()
+        }),
+    };
+    assert_eq!(mirror.apply(StreamItem::Change(late)), Applied::Ignored);
+    let rows: Vec<_> = mirror.rows().map(|row| row.status.cli.as_str()).collect();
+    assert_eq!(rows, ["codex"]);
+    // Badges follow the stream and the snapshot. The made-up change above took a
+    // number the hub has not used, so start again from a snapshot.
+    mirror.load(p.hub.snapshot());
+    let other = p.attach(2);
+    p.recognize(2, other, Some("cursor")).unwrap();
+    for item in drain(&mut stream) {
+        assert_eq!(mirror.apply(item), Applied::Applied);
+    }
+    let badges: Vec<_> = mirror.badges().map(|(s, cli)| (s, cli.as_str())).collect();
+    assert_eq!(badges, [(sid(2), "cursor")]);
+    let mut fresh = ObservationMirror::default();
+    fresh.load(p.hub.snapshot());
+    assert_eq!(
+        fresh
+            .badges()
+            .map(|(s, cli)| (s, cli.as_str()))
+            .collect::<Vec<_>>(),
+        badges
+    );
 }
 
 #[test]
@@ -1039,7 +1176,7 @@ fn a_hundred_open_and_close_cycles_leave_nothing_behind() {
         }
         p.hub.release(sid(session));
     }
-    assert_eq!(p.hub.sizes(), [0; 5]);
+    assert_eq!(p.hub.sizes(), [0; 6]);
     assert_eq!(p.hub.snapshot().rows, []);
 }
 
@@ -1048,13 +1185,20 @@ fn the_fixture_scenarios_hold_the_contract_and_carry_no_process_id() {
     let all = scenarios();
     assert_eq!(
         all.iter().map(|s| s.name).collect::<Vec<_>>(),
-        ["replacement", "stale", "managed-takeover", "reconnect"]
+        [
+            "replacement",
+            "stale",
+            "managed-takeover",
+            "reconnect",
+            "badge"
+        ]
     );
     for scenario in &all {
         let mut mirror = ObservationMirror::default();
         mirror.load(ObservationSnapshot {
             watermark: 0,
             rows: Vec::new(),
+            badges: Vec::new(),
         });
         for change in &scenario.changes {
             assert_eq!(
@@ -1073,6 +1217,18 @@ fn the_fixture_scenarios_hold_the_contract_and_carry_no_process_id() {
         assert_eq!(
             mirror.rows().cloned().collect::<Vec<_>>(),
             scenario.end.rows,
+            "{}",
+            scenario.name
+        );
+        assert_eq!(
+            mirror
+                .badges()
+                .map(|(session, cli)| PaneBadge {
+                    session,
+                    cli: cli.clone()
+                })
+                .collect::<Vec<_>>(),
+            scenario.end.badges,
             "{}",
             scenario.name
         );

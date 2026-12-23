@@ -15,6 +15,18 @@ const AGENT_NAMES: Record<ForegroundAgentView, string> = {
   cursor: "Cursor",
 };
 
+/**
+ * The display name of a badge identifier, or of a catalog id the observer
+ * reports when it is one of them; `undefined` for any other.
+ */
+export function agentName(id: string): string | undefined {
+  return isForegroundAgent(id) ? AGENT_NAMES[id] : undefined;
+}
+
+function isForegroundAgent(id: string): id is ForegroundAgentView {
+  return Object.hasOwn(AGENT_NAMES, id);
+}
+
 /** Reads soon after Enter, so a CLI that just started is in the process list. */
 export const FIRST_LOOK_MS = 800;
 /** Reads again while something runs, so the mark goes once the CLI exits. */

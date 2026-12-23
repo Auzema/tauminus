@@ -52,7 +52,9 @@ import { CommandRecorder, type RecordedCommand } from "./recorder.ts";
 import type { ZmodemHub, ZmodemState } from "./zmodem.ts";
 import { TaskPortDiagnostics, type TaskPortChecker } from "./task-port-diagnostic.ts";
 import { sanitizeTitle } from "./title.ts";
-import { ForegroundWatch } from "./foreground.ts";
+import { ForegroundWatch, agentName } from "./foreground.ts";
+import type { ObservedPane } from "@/features/agents/observed-store.ts";
+import type { PaneDetectorView } from "@/ipc/sessions.ts";
 import {
   BlockTracker,
   type CommandBlock,
@@ -417,6 +419,19 @@ function plainModes(terminal: Terminal): string {
   return `\u0018\u001b]8;;\u0007${alternate}\u001b[!p\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[?1006l\u001b[?1l\u001b[?2004l`;
 }
 
+/**
+ * The passive observer's view of the panes (ADR 0051), as the desktop's
+ * `ObservedAgentsStore` gives it: which detector owns a session's pane, and
+ * the run or badge the pane shows. Read only.
+ */
+interface PaneObserver {
+  /** False once stopped: a rollback to the legacy path. */
+  readonly active: boolean;
+  detector(sessionId: number): Promise<PaneDetectorView | null>;
+  pane(sessionId: number): ObservedPane | undefined;
+  subscribe(listener: () => void): () => void;
+}
+
 export class TerminalController {
   readonly terminal: Terminal;
   /** Set only on the quiet pane while the terminal benchmark measures a probe. */
@@ -632,8 +647,22 @@ export class TerminalController {
   #completionPrompt: ShellMarks["promptMarker"];
   #status: TerminalStatus = { kind: "starting" };
   #title = "";
-  /** An agent CLI typed in a plain local shell, for its tab's mark. */
+  /**
+   * An agent CLI typed in a plain local shell, for its tab's mark: the
+   * legacy detector, which the pane keeps unless the observer or the
+   * managed path owns its session.
+   */
   #foreground: ForegroundWatch | undefined;
+  /** The passive observer's runs and badges (ADR 0051), when the window has them. */
+  #paneObserver: PaneObserver | undefined;
+  /**
+   * Which detector owns the current session's pane: exactly one at a time.
+   * `pending` while the claim is read, when the legacy watch waits.
+   */
+  #owner: "legacy" | "pending" | "observer" | "managed" = "legacy";
+  /** Enter was sent while the claim was read: the legacy watch looks once it owns the pane. */
+  #pokedWhilePending = false;
+  #stopObserving: (() => void) | undefined;
   #session: TerminalSession | undefined;
   #watchSize: GridSize | undefined;
   #desktopControl:
@@ -799,18 +828,16 @@ export class TerminalController {
       findRunner?: MakeRunner;
       /** Called after a per-host clipboard allow persists updated host settings. */
       onClipboardHostAllowed?: (hostId: string, settings: readonly SettingView[]) => void;
+      /** The passive observer's runs and badges; without it every pane keeps the legacy path. */
+      observer?: PaneObserver;
     } = {},
   ) {
     this.#sessions = sessions;
     this.#zmodem = options.zmodem;
     this.#stopZmodem = options.zmodem?.subscribe(() => this.#notify());
     this.#spec = options.spec ?? LOCAL;
-    if (this.#spec.kind === "local") {
-      this.#foreground = new ForegroundWatch(
-        () => this.#session?.foreground?.() ?? Promise.resolve({ running: false, agent: null }),
-        () => this.#notify(),
-      );
-    }
+    this.#paneObserver = options.observer;
+    if (this.#spec.kind === "local") this.#foreground = this.#legacyWatch();
     this.#savedLinkHost = this.#spec.kind === "host" ? this.#spec.hostId : undefined;
     this.#hostLinks = options.hostLinks;
     this.openFresh = options.openFresh;
@@ -918,7 +945,7 @@ export class TerminalController {
         writeText: (data) =>
           this.#withWritable(async (session) => {
             await session.write(data);
-            if (session === this.#session && data.includes("\r")) this.#foreground?.poke();
+            if (session === this.#session && data.includes("\r")) this.#poke();
           }),
         writeBytes: (data) => this.#withWritable((session) => session.writeBytes(data)),
         fillPassword: (seen) =>
@@ -3475,7 +3502,90 @@ export class TerminalController {
    * list's name (`Claude Code`), for the tab's mark; `undefined` for none.
    */
   get foregroundAgent(): string | undefined {
-    return this.#foreground?.agent;
+    if (this.#owner !== "observer") return this.#foreground?.agent;
+    const pane = this.#session && this.#paneObserver?.pane(this.#session.id);
+    if (!pane) return undefined;
+    return agentName(pane.kind === "run" ? pane.row.cliId : pane.cliId);
+  }
+
+  /** Which detector owns the pane now, for tests and diagnostics. */
+  get detector(): "legacy" | "pending" | "observer" | "managed" {
+    return this.#owner;
+  }
+
+  /**
+   * Follows the observer's changes for the mark. An observer that stops
+   * (a rollback) hands the pane back to the legacy path.
+   */
+  #followObserver(): (() => void) | undefined {
+    return this.#paneObserver?.subscribe(() => {
+      if (this.#owner === "observer" && !this.#paneObserver?.active) this.#own(null);
+      else this.#notify();
+    });
+  }
+
+  #legacyWatch(): ForegroundWatch {
+    return new ForegroundWatch(
+      () => this.#session?.foreground?.() ?? Promise.resolve({ running: false, agent: null }),
+      () => this.#notify(),
+    );
+  }
+
+  #poke(): void {
+    if (this.#owner === "pending") this.#pokedWhilePending = true;
+    else this.#foreground?.poke();
+  }
+
+  /**
+   * Reads which detector owns a new session's pane. The backend decided it
+   * in the attach path; until the answer comes the legacy watch waits, so
+   * no two detectors read one pane.
+   */
+  #claim(session: TerminalSession): void {
+    const observer = this.#paneObserver;
+    // Only a local shell has the legacy watch, and only This computer's
+    // processes are the observer's to read.
+    if (!observer?.active || this.#spec.kind !== "local") return;
+    this.#owner = "pending";
+    void observer
+      .detector(session.id)
+      .catch(() => null)
+      .then((claim) => {
+        if (!this.#disposed && this.#session === session) this.#own(claim);
+      });
+  }
+
+  /**
+   * Hands the pane to the detector that owns its session. The observer and
+   * the managed path dispose the legacy watch; a session no detector claims
+   * keeps the legacy path. A pane the observer owned that goes back to the
+   * legacy path (a rollback) stops reading the observer's rows and gets the
+   * legacy watch back, once.
+   */
+  #own(claim: PaneDetectorView | null): void {
+    // A claim answered after the store stopped (a rollback while it was
+    // pending) is stale: the stopped store sends nothing more, so the pane
+    // keeps the legacy watch and replays a held submit once.
+    const owner = this.#paneObserver?.active ? (claim?.detector ?? "legacy") : "legacy";
+    const poked = this.#pokedWhilePending;
+    this.#pokedWhilePending = false;
+    if (owner === "legacy") {
+      this.#stopObserving?.();
+      this.#stopObserving = undefined;
+      this.#foreground ??= this.#legacyWatch();
+      this.#owner = "legacy";
+      if (poked) this.#foreground.poke();
+    } else {
+      this.#foreground?.dispose();
+      this.#foreground = undefined;
+      if (owner === "observer") this.#stopObserving ??= this.#followObserver();
+      else {
+        this.#stopObserving?.();
+        this.#stopObserving = undefined;
+      }
+      this.#owner = owner;
+    }
+    this.#notify();
   }
 
   /**
@@ -3638,6 +3748,8 @@ export class TerminalController {
     this.#disposed = true;
     this.#taskPorts.reset();
     this.#foreground?.dispose();
+    this.#stopObserving?.();
+    this.#stopObserving = undefined;
     this.#checkPathEcho?.();
     this.#accepting = undefined;
     this.#stopSuggestions?.();
@@ -3900,6 +4012,7 @@ export class TerminalController {
           this.#specChanged?.();
         }
         this.#session = opened;
+        this.#claim(opened);
         if (this.#screenGap && !this.#screenReplay) this.#requestScreen();
         if (OUTPUT_KINDS.has(this.#spec.kind)) {
           const size = this.#sentSize ?? { cols: this.terminal.cols, rows: this.terminal.rows };

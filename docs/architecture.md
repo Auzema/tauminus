@@ -1029,12 +1029,13 @@ them as `ObservedAgentView`, whose fields are an allowlist with no process
 detail. `ObserverMode` is the one switch between this path and the legacy
 `ForegroundWatch`, and each pane is claimed by one detector for its life.
 
-Only this contract exists so far: the port, the hub with its fakes, the
-wire views and their fixtures. Nothing drives the hub or reads it yet, and
-every pane still uses `ForegroundWatch`. The observer that schedules reads,
-follows session lifecycles and claims panes arrives with #1046; the
-commands and the store that carry the views to the webview, and retire
-`ForegroundWatch` for claimed panes, arrive with #1047.
+The port, the hub with its fakes, the wire views and their fixtures exist,
+and so do the five `observed_agents_*` commands and the desktop's
+ephemeral store that carry the views to the webview (#1047, described in
+ADR 0051). Nothing drives the hub yet: production runs
+`ObserverMode::Legacy`, so the store reads an idle hub and every pane keeps
+`ForegroundWatch`. The observer that schedules reads, follows session
+lifecycles and claims panes arrives with #1046.
 
 ### Concurrency
 

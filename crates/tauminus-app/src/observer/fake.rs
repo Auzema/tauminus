@@ -260,7 +260,7 @@ impl FakeConsumer {
 /// process identities. Each method is one batch.
 #[derive(Debug)]
 pub struct FakeProducer {
-    pub hub: ObservationHub,
+    pub hub: Arc<ObservationHub>,
 }
 
 impl FakeProducer {
@@ -268,6 +268,12 @@ impl FakeProducer {
     pub fn new() -> Self {
         let hub = ObservationHub::new(ObserverMode::Passive);
         hub.register_backend(HostRef::Local, ObserverCapability::Supported);
+        Self { hub: Arc::new(hub) }
+    }
+
+    /// A producer over a hub another part shares, such as the desktop's
+    /// managed state in an IPC test.
+    pub const fn over(hub: Arc<ObservationHub>) -> Self {
         Self { hub }
     }
 
@@ -313,6 +319,25 @@ impl FakeProducer {
     ) -> Result<ObservationId, Rejected> {
         self.hub
             .batch(|b| b.report(SessionId::new(session), generation, identity(pid), status))
+    }
+
+    /// The probe recognized `cli`, a product whose adapter is not verified,
+    /// in the pane: a badge only. `None` clears it.
+    ///
+    /// # Errors
+    /// What the hub rejected.
+    ///
+    /// # Panics
+    /// When `cli` is not an id.
+    pub fn recognize(
+        &self,
+        session: u64,
+        generation: RunGeneration,
+        cli: Option<&str>,
+    ) -> Result<(), Rejected> {
+        let cli = cli.map(|cli| CliId::new(cli).expect("a catalog id"));
+        self.hub
+            .batch(|b| b.recognize(SessionId::new(session), generation, cli))
     }
 
     /// # Errors
@@ -410,7 +435,7 @@ pub struct Scenario {
 pub const SCENARIO_PIDS: [u32; 4] = [48_213, 48_377, 51_902, 52_640];
 
 /// The scenarios behind the desktop's sanitized fixtures: run replacement,
-/// stale state, managed takeover and reconnect. Each runs on a hub of its
+/// stale state, managed takeover, reconnect and a badge. Each runs on a hub of its
 /// own, so its changes are numbered from 1.
 ///
 /// # Panics
@@ -461,6 +486,20 @@ pub fn scenarios() -> Vec<Scenario> {
                 Err(Rejected::UnknownSession)
             );
             p.found(5, rebound, "claude-code", claude_pid).unwrap();
+        }),
+        record("badge", |p| {
+            // Gemini CLI, whose adapter is not verified, shows a badge only.
+            // Claude Code then runs in the same shell, exits, and OpenCode is
+            // recognized at the next read.
+            let generation = p.attach(6);
+            p.recognize(6, generation, Some("gemini-cli")).unwrap();
+            p.found(6, generation, "claude-code", claude_pid).unwrap();
+            assert_eq!(
+                p.recognize(6, generation, Some("gemini-cli")),
+                Err(Rejected::HasRun)
+            );
+            let next = p.exited(6, generation, claude_pid).unwrap();
+            p.recognize(6, next, Some("opencode")).unwrap();
         }),
     ]
 }

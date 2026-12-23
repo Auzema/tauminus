@@ -60,6 +60,16 @@
 //!
 //! [`ObservationMirror`] is the reference consumer.
 //!
+//! # Badges
+//!
+//! A product whose adapter is not verified yet is recognized only:
+//! [`Batch::recognize`] gives its pane a badge, a [`CliId`] with no run, no
+//! observation id, no activity and no grant. A pane shows a run or a badge,
+//! never both: a report clears the badge, and a new generation, a rebind or
+//! the session's end drops it. Badges travel in the same numbered stream
+//! ([`ChangeKind::Badge`]), after removals and before upserts, and in the
+//! snapshot.
+//!
 //! # Managed precedence
 //!
 //! A pane that runs a managed agent (a New Agent launch, ADR 0036) belongs
@@ -233,14 +243,30 @@ pub struct ObservationChange {
 pub enum ChangeKind {
     Upsert(Observation),
     Removed(ObservationId),
+    /// The pane's badge is now `cli`; `None` removes it.
+    Badge {
+        session: SessionId,
+        cli: Option<CliId>,
+    },
 }
 
-/// Every live row, and the number of the last change they include.
+/// A product recognized in a pane whose adapter is not verified: a badge,
+/// never a run (see the module documentation).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaneBadge {
+    pub session: SessionId,
+    pub cli: CliId,
+}
+
+/// Every live row and badge, and the number of the last change they
+/// include.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObservationSnapshot {
     pub watermark: u64,
     /// Ordered by observation id.
     pub rows: Vec<Observation>,
+    /// Ordered by session.
+    pub badges: Vec<PaneBadge>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -296,6 +322,25 @@ pub trait Observations: Send + Sync + 'static {
     fn snapshot(&self) -> ObservationSnapshot;
 }
 
+/// A shared hub is read the same way.
+impl<T: Observations + ?Sized> Observations for std::sync::Arc<T> {
+    fn capability(&self, host: &HostRef) -> ObserverCapability {
+        (**self).capability(host)
+    }
+
+    fn detector(&self, session: SessionId) -> Option<DetectorClaim> {
+        (**self).detector(session)
+    }
+
+    fn subscribe(&self) -> ObservationStream {
+        (**self).subscribe()
+    }
+
+    fn snapshot(&self) -> ObservationSnapshot {
+        (**self).snapshot()
+    }
+}
+
 /// Why the hub refused a producer's change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rejected {
@@ -313,6 +358,8 @@ pub enum Rejected {
     OtherHost,
     /// A rebind's target session has no probe root.
     Unobservable,
+    /// The pane has a run: a badge shows only where no run does.
+    HasRun,
 }
 
 /// What a [`Batch::rebind`] left the pane with.
@@ -344,12 +391,14 @@ struct HubState {
     /// Which session holds each live run.
     runs: HashMap<ObservationId, SessionId>,
     published: BTreeMap<ObservationId, Observation>,
+    published_badges: BTreeMap<SessionId, CliId>,
 }
 
 struct Pane {
     binding: PaneBinding,
     generation: RunGeneration,
     run: Option<Run>,
+    badge: Option<CliId>,
 }
 
 struct Run {
@@ -438,6 +487,7 @@ impl ObservationHub {
                 binding,
                 generation,
                 run: None,
+                badge: None,
             },
         );
         DetectorClaim::Observer { generation }
@@ -461,15 +511,16 @@ impl ObservationHub {
             mode: self.mode,
             state: &mut state,
             touched: BTreeSet::new(),
+            badges: BTreeSet::new(),
             changes: &self.changes,
         };
         f(&mut batch)
     }
 
-    /// Panes, legacy claims, managed marks, live runs and published rows:
-    /// all zero once every session has been released.
+    /// Panes, legacy claims, managed marks, live runs, published rows and
+    /// published badges: all zero once every session has been released.
     #[cfg(test)]
-    fn sizes(&self) -> [usize; 5] {
+    fn sizes(&self) -> [usize; 6] {
         let state = self.lock();
         [
             state.panes.len(),
@@ -477,7 +528,14 @@ impl ObservationHub {
             state.managed.len(),
             state.runs.len(),
             state.published.len(),
+            state.published_badges.len(),
         ]
+    }
+
+    /// Live subscriptions, for tests of their cleanup.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn subscribers(&self) -> usize {
+        self.changes.receiver_count()
     }
 
     fn lock(&self) -> MutexGuard<'_, HubState> {
@@ -553,6 +611,14 @@ impl Observations for ObservationHub {
         ObservationSnapshot {
             watermark: state.seq,
             rows: state.published.values().cloned().collect(),
+            badges: state
+                .published_badges
+                .iter()
+                .map(|(&session, cli)| PaneBadge {
+                    session,
+                    cli: cli.clone(),
+                })
+                .collect(),
         }
     }
 }
@@ -562,12 +628,14 @@ pub struct Batch<'a> {
     mode: ObserverMode,
     state: &'a mut HubState,
     touched: BTreeSet<ObservationId>,
+    /// Sessions whose badge may have changed.
+    badges: BTreeSet<SessionId>,
     changes: &'a broadcast::Sender<ObservationChange>,
 }
 
 impl Drop for Batch<'_> {
     fn drop(&mut self) {
-        publish(self.state, &self.touched, self.changes);
+        publish(self.state, &self.touched, &self.badges, self.changes);
     }
 }
 
@@ -595,6 +663,9 @@ impl Batch<'_> {
     ) -> Result<ObservationId, Rejected> {
         let state = &mut *self.state;
         let pane = current(&mut state.panes, &state.managed, session, generation)?;
+        if pane.badge.take().is_some() {
+            self.badges.insert(session);
+        }
         let id = match &mut pane.run {
             Some(run) if run.process == process => {
                 run.status = status;
@@ -615,6 +686,30 @@ impl Batch<'_> {
         };
         self.touched.insert(id);
         Ok(id)
+    }
+
+    /// Recognizes `cli` in the pane without a run: a product whose adapter
+    /// is not verified shows a badge only, which grants nothing and starts
+    /// no observation. `None` clears it. A badge equal to the pane's is no
+    /// change.
+    ///
+    /// # Errors
+    /// [`Rejected`] as for [`Batch::report`], and [`Rejected::HasRun`] when
+    /// the pane has a run.
+    pub fn recognize(
+        &mut self,
+        session: SessionId,
+        generation: RunGeneration,
+        cli: Option<CliId>,
+    ) -> Result<(), Rejected> {
+        let state = &mut *self.state;
+        let pane = current(&mut state.panes, &state.managed, session, generation)?;
+        if pane.run.is_some() {
+            return Err(Rejected::HasRun);
+        }
+        pane.badge = cli;
+        self.badges.insert(session);
+        Ok(())
     }
 
     /// Marks the pane's run stale: a transient read failure, a failed exit
@@ -678,6 +773,9 @@ impl Batch<'_> {
         if let Some(run) = pane.run.take() {
             state.runs.remove(&run.id);
             self.touched.insert(run.id);
+        }
+        if pane.badge.take().is_some() {
+            self.badges.insert(session);
         }
         state.last_generation += 1;
         pane.generation = RunGeneration::new(state.last_generation);
@@ -753,6 +851,10 @@ impl Batch<'_> {
         };
         state.last_generation += 1;
         pane.generation = RunGeneration::new(state.last_generation);
+        // A badge is a read of the old session; the producer reads the new one.
+        if pane.badge.take().is_some() {
+            self.badges.insert(session);
+        }
         let same_pane = pane.binding.instance == to.instance
             && pane.binding.pane.is_some()
             && pane.binding.pane == to.pane;
@@ -796,7 +898,13 @@ impl Batch<'_> {
     }
 
     fn drop_pane(&mut self, session: SessionId) {
-        if let Some(run) = self.state.panes.remove(&session).and_then(|pane| pane.run) {
+        let Some(pane) = self.state.panes.remove(&session) else {
+            return;
+        };
+        if pane.badge.is_some() {
+            self.badges.insert(session);
+        }
+        if let Some(run) = pane.run {
             self.state.runs.remove(&run.id);
             self.touched.insert(run.id);
         }
@@ -821,11 +929,13 @@ fn current<'a>(
     }
 }
 
-/// Numbers and sends the net change of each touched run, removals first.
-/// O(t log n) for t touched runs and n live runs.
+/// Numbers and sends the net change of each touched run and badge:
+/// removals, then badges, then upserts. O((t + b) log n) for t touched runs,
+/// b touched badges and n live runs.
 fn publish(
     state: &mut HubState,
     touched: &BTreeSet<ObservationId>,
+    badges: &BTreeSet<SessionId>,
     changes: &broadcast::Sender<ObservationChange>,
 ) {
     let mut removals = Vec::new();
@@ -863,9 +973,21 @@ fn publish(
             (None, None) => {}
         }
     }
+    let badge_changes: Vec<_> = badges
+        .iter()
+        .filter_map(|&session| {
+            let live = state
+                .panes
+                .get(&session)
+                .and_then(|pane| pane.badge.clone());
+            (state.published_badges.get(&session) != live.as_ref())
+                .then_some(ChangeKind::Badge { session, cli: live })
+        })
+        .collect();
     let kinds = removals
         .into_iter()
         .map(ChangeKind::Removed)
+        .chain(badge_changes)
         .chain(upserts.into_iter().map(ChangeKind::Upsert));
     for kind in kinds {
         match &kind {
@@ -875,6 +997,14 @@ fn publish(
             ChangeKind::Upsert(row) => {
                 state.published.insert(row.id, row.clone());
             }
+            ChangeKind::Badge { session, cli } => match cli {
+                Some(cli) => {
+                    state.published_badges.insert(*session, cli.clone());
+                }
+                None => {
+                    state.published_badges.remove(session);
+                }
+            },
         }
         state.seq += 1;
         // No subscriber is not an error: a later one starts from a snapshot.
@@ -895,17 +1025,31 @@ pub enum Applied {
     NeedsSnapshot,
 }
 
-/// The reference consumer: rows rebuilt from a snapshot and the stream, as
-/// the desktop store does (#1047).
+/// The reference consumer: rows and badges rebuilt from a snapshot and the
+/// stream, as the desktop store does (#1047).
 #[derive(Debug, Default)]
 pub struct ObservationMirror {
     watermark: Option<u64>,
     rows: BTreeMap<ObservationId, Observation>,
+    badges: BTreeMap<SessionId, CliId>,
+    /// The newest generation seen per session. Kept past a row's removal, so
+    /// an upsert of a generation the pane has left never brings a run back.
+    generations: HashMap<SessionId, RunGeneration>,
 }
 
 impl ObservationMirror {
     pub fn load(&mut self, snapshot: ObservationSnapshot) {
+        self.generations = snapshot
+            .rows
+            .iter()
+            .map(|row| (row.session, row.generation))
+            .collect();
         self.rows = snapshot.rows.into_iter().map(|row| (row.id, row)).collect();
+        self.badges = snapshot
+            .badges
+            .into_iter()
+            .map(|badge| (badge.session, badge.cli))
+            .collect();
         self.watermark = Some(snapshot.watermark);
     }
 
@@ -931,18 +1075,34 @@ impl ObservationMirror {
         self.watermark = Some(change.seq);
         match change.kind {
             ChangeKind::Upsert(row) => {
-                if self
+                let older = self
                     .rows
                     .get(&row.id)
                     .is_some_and(|old| old.revision >= row.revision)
-                {
+                    || self
+                        .generations
+                        .get(&row.session)
+                        .is_some_and(|&seen| seen > row.generation);
+                if older {
                     return Applied::Ignored;
                 }
+                self.generations.insert(row.session, row.generation);
+                // A pane shows one run: a newer one replaces any other there.
+                self.rows
+                    .retain(|id, old| *id == row.id || old.session != row.session);
                 self.rows.insert(row.id, row);
             }
             ChangeKind::Removed(id) => {
                 self.rows.remove(&id);
             }
+            ChangeKind::Badge { session, cli } => match cli {
+                Some(cli) => {
+                    self.badges.insert(session, cli);
+                }
+                None => {
+                    self.badges.remove(&session);
+                }
+            },
         }
         Applied::Applied
     }
@@ -955,5 +1115,10 @@ impl ObservationMirror {
     /// Ordered by observation id.
     pub fn rows(&self) -> impl Iterator<Item = &Observation> {
         self.rows.values()
+    }
+
+    /// The badge each pane shows, ordered by session.
+    pub fn badges(&self) -> impl Iterator<Item = (SessionId, &CliId)> {
+        self.badges.iter().map(|(&session, cli)| (session, cli))
     }
 }

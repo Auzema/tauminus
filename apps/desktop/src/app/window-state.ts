@@ -4,6 +4,7 @@
 import type { TaskCheckoutSelection } from "@/ipc/projects.ts";
 import type { PathSource } from "@/features/complete/path-suggestions.ts";
 import type { CloudMachinesClient } from "@/ipc/cloud-machines.ts";
+import type { ObservedSessionsClient } from "@/ipc/sessions.ts";
 import type {
   AgentKeyView,
   AgentsClient,
@@ -238,6 +239,8 @@ export interface WorkbenchOptions {
   hostLinks?: HostLinkClient;
   /** The agent sessions store's client; without it the Agents region is hidden. */
   agentSessions?: AgentsClient;
+  /** The passive observer's client (ADR 0051); without it every pane keeps the legacy path. */
+  observedSessions?: ObservedSessionsClient;
   vault: VaultClient;
   links?: LinkOpener;
   userAgent: string;

@@ -36,7 +36,7 @@ import type { LinkOpener } from "./links.ts";
 import type { ZmodemClient } from "./zmodem.ts";
 import type { RecordingsClient } from "./recordings.ts";
 import type { MigrationNoticeClient } from "./migration-notice.ts";
-import type { SessionClient } from "./sessions.ts";
+import type { ObservedSessionsClient, SessionClient } from "./sessions.ts";
 
 export async function cloudMachinesClient(): Promise<CloudMachinesClient | undefined> {
   if (import.meta.env.MODE === "e2e") return undefined;
@@ -214,6 +214,12 @@ export {
   type LocalShellView,
   type PromptHandler,
   type PromptKind,
+  type ForegroundAgentView,
+  type ForegroundView,
+  type ObservedAgentChangeView,
+  type ObservedAgentEventView,
+  type ObservedAgentSnapshotView,
+  type ObservedAgentView,
   type SessionClient,
   SessionCommandError,
   type SessionEvents,
@@ -241,6 +247,17 @@ export async function sessionClient(): Promise<SessionClient> {
 
 function wakeHostLinks(): void {
   void import("./bindings.ts").then(({ commands }) => commands.linkWake()).catch(() => undefined);
+}
+
+/**
+ * The passive observer's client for this build; the `e2e` build has an
+ * in-memory one, off as the shipped switch is.
+ */
+export async function observedSessionsClient(): Promise<ObservedSessionsClient> {
+  if (import.meta.env.MODE === "e2e") {
+    return new (await import("./fake-observed-sessions.ts")).FakeObservedSessions();
+  }
+  return (await import("./sessions.ts")).tauriObservedSessions;
 }
 
 /** The agents client for this build; the `e2e` build keeps agent sessions in memory. */

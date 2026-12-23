@@ -225,16 +225,74 @@ exactly these keys, checked by a serialization test against an allowlist:
 | `stale` | Boolean |
 | `revision` | Number |
 
-`ObservedAgentChangeView` (`upsert` with a row, `removed` with an id) and
-`ObservedAgentSnapshotView` (watermark and rows) carry the stream.
+`ObservedAgentChangeView` (`upsert` with a row, `removed` with an id,
+`badge` with a session and a catalog id or `null`) and
+`ObservedAgentSnapshotView` (watermark, rows and badges) carry the stream.
 `ObserverCapabilityView` and `PaneDetectorView` carry capability and claims;
 an unsupported backend appears there, never as a row. The views are
-desktop-local: not synced, not sent to a paired phone, not stored. The
-bindings export them now; #1047 adds the commands that carry them.
+desktop-local: not synced, not sent to a paired phone, not stored.
+
+### Badges
+
+A product whose adapter is not verified yet (Gemini CLI, OpenCode, Hermes,
+Pi, OMP and Cursor today) is recognized by name only. The producer records
+it with `Batch::recognize(session, generation, cli)`; `None` clears it. A
+badge is not a run: it has no observation id, activity, revision or row,
+so it reaches no list, control, grant or notification, and nothing can
+start an observed session from it. A pane shows a run or a badge, never
+both: `recognize` is refused with `Rejected::HasRun` while the pane has a
+run, a report replaces the badge with the run, and `advance`, `rebind` and
+the session's end drop it. Badges share the change numbering; a batch
+publishes removals, then badges, then upserts.
+
+### Commands
+
+Five desktop commands carry the views (#1047):
+
+| Command | Returns |
+|---|---|
+| `observed_agents_watch(onEvent)` | A subscription id; `ObservedAgentEventView` events follow on the channel |
+| `observed_agents_snapshot()` | `ObservedAgentSnapshotView` |
+| `observed_agents_release(subscription)` | Nothing; ends that subscription |
+| `observed_agents_capability(host)` | `ObserverCapabilityView` for a host, `null` for This computer |
+| `observed_agents_detector(session)` | `PaneDetectorView`, or `null` for a session with no claim |
+
+`watch` subscribes before it returns, so a snapshot taken after it misses
+nothing the channel will not send. Each wake of the forwarding task sends
+what waits, up to the stream's capacity, as one `changes` event; a lagged
+stream or a change that cannot be converted sends `gap`. A window holds at
+most eight subscriptions, and a page reload ends them all. The production
+build composes the hub with `ObserverMode::Legacy`, so until #1046 every
+snapshot is empty and every claim reads `legacy` with `disabled`.
+
+### Desktop store and pane ownership
+
+`ObservedAgentsStore` (`features/agents/observed-store.ts`) follows
+`ObservationMirror`: it subscribes, then loads a snapshot; buffers the
+changes that arrive meanwhile and reconciles them against the watermark;
+drops older revisions, a generation its pane has left (also after the
+run's removal) and duplicates; and loads one snapshot again, single-flight,
+on a gap, a hole in the numbers, a reconnect or more than 1024 buffered
+changes. Its read state (`live`, `loading`, `failed`, `off`) is apart from
+the capability and from the rows: a failed read keeps the last rows and
+reads again at the next change the backend sends. It sets no timer and
+keeps nothing past the page.
+
+`TerminalController` asks the store which detector owns a local pane once
+its session is open, and caches the capability so a disabled switch costs
+one IPC call per window. Until the answer arrives the legacy watch waits:
+a submit meanwhile is held and pokes it only if the answer is `legacy`, so
+no two detectors read one pane. `observer` disposes the pane's `ForegroundWatch` and reads the store's run
+or badge; `managed` stops both; `legacy` keeps the watch. When the store
+stops (a rollback), every observer-owned pane drops its observed state and
+starts one legacy watch again; a claim answered after the store stopped
+counts as `legacy`, so a submit held meanwhile pokes that watch once. While
+the store's subscription has failed it answers `legacy` for every pane, as
+no stream would mark one.
 
 `apps/desktop/src/ipc/observed-agent-fixtures.ts` is generated from the fake
 producer's scenarios through these views (run replacement, stale state,
-managed takeover, reconnect). `cargo xtask bindings` regenerates it with the
+managed takeover, reconnect, and a badge). `cargo xtask bindings` regenerates it with the
 bindings, and CI fails when either is stale.
 
 ### One switch and one detector per pane
@@ -242,7 +300,8 @@ bindings, and CI fails when either is stale.
 `ObserverMode` is the one internal composition switch: a constant in the
 desktop's composition root, never a user setting. The backend claims each
 pane in the session's attach path (`ObservationHub::claim`), before the
-session's handle reaches the view, and returns the claim with the handle.
+session's handle reaches the view; the view reads the claim with
+`observed_agents_detector`.
 The claim takes the pane's binding, the stream's probe root and whether
 the session is managed (`PaneAttach`):
 
@@ -400,9 +459,10 @@ either.
   paths. It tests the same scenarios as `foreground-traces.ts` in Rust.
 - #1047 adds the commands that carry these views, a store that follows
   `ObservationMirror`, and retires `ForegroundWatch` for panes claimed by
-  the observer. Its integration tests replay `foreground-traces.ts` through
-  a fake backend and must meet every checkpoint; the characterization tests
-  in `foreground.test.ts` then go with the legacy watch.
+  the observer. Replaying `foreground-traces.ts` needs the probe schedule,
+  so the test that meets every checkpoint through the desktop store lands
+  with #1046; until then the characterization tests in
+  `foreground.test.ts` keep the legacy watch.
 - Evidence reaches the producer from the pump and the input writer as a
   non-blocking per-session signal; neither ever takes the hub's lock or
   waits for the producer, so observation adds nothing measurable to input

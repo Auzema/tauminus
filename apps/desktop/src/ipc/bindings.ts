@@ -290,6 +290,23 @@ export const commands = {
 	 */
 	agentList: (onEvent: Channel<AgentListEventView_Deserialize>) => typedError<null, CommandError>(__TAURI_INVOKE("agent_list", { onEvent })),
 	/**
+	 *  Subscribes the view to observed runs and badges; returns the
+	 *  subscription's number for [`observed_agents_release`]. Load
+	 *  [`observed_agents_snapshot`] after this returns.
+	 */
+	observedAgentsWatch: (onEvent: Channel<ObservedAgentEventView>) => typedError<number, CommandError>(__TAURI_INVOKE("observed_agents_watch", { onEvent })),
+	/**  Every observed run and badge, and the watermark. */
+	observedAgentsSnapshot: () => typedError<ObservedAgentSnapshotView, CommandError>(__TAURI_INVOKE("observed_agents_snapshot")),
+	/**  Ends a subscription; an unknown number is no error. */
+	observedAgentsRelease: (subscription: number) => __TAURI_INVOKE<void>("observed_agents_release", { subscription }),
+	/**  Whether runs on a host can be observed; `null` is This computer. */
+	observedAgentsCapability: (host: string | null) => typedError<ObserverCapabilityView, CommandError>(__TAURI_INVOKE("observed_agents_capability", { host })),
+	/**
+	 *  Which detector owns a pane; `null` before its session attaches or after
+	 *  it ends.
+	 */
+	observedAgentsDetector: (session: SessionHandle) => __TAURI_INVOKE<{ detector: "observer" } | { detector: "legacy"; reason: UnsupportedReasonView } | { detector: "managed" } | null>("observed_agents_detector", { session }),
+	/**
 	 *  Sends the agent CLI's cancel key to the session: the user asked to stop
 	 *  the turn.
 	 */
@@ -3268,16 +3285,26 @@ export type NoticeView = {
  *  One numbered change of the observed runs. Apply in order; see
  *  [`ObservedAgentSnapshotView`].
  */
-export type ObservedAgentChangeView = { kind: "upsert"; seq: number; row: ObservedAgentView } | { kind: "removed"; seq: number; observationId: string };
+export type ObservedAgentChangeView = { kind: "upsert"; seq: number; row: ObservedAgentView } | { kind: "removed"; seq: number; observationId: string } | 
+/**  The pane's badge is now `cliId`; `null` removes it. */
+{ kind: "badge"; seq: number; sessionId: SessionHandle; cliId: string | null };
+
+/**  What one wake of a subscription sends. */
+export type ObservedAgentEventView = 
+/**  Numbered changes, in order. */
+{ kind: "changes"; changes: ObservedAgentChangeView[] } | 
+/**  Changes were lost: load a new snapshot. */
+{ kind: "gap" };
 
 /**
- *  Every observed run, and the number of the last change included. Subscribe
- *  first, then load this; drop changes at or below the watermark, apply the
- *  next, and load a new snapshot on a gap or a hole.
+ *  Every observed run and badge, and the number of the last change
+ *  included. Subscribe first, then load this; drop changes at or below the
+ *  watermark, apply the next, and load a new snapshot on a gap or a hole.
  */
 export type ObservedAgentSnapshotView = {
 	watermark: number,
 	rows: ObservedAgentView[],
+	badges: ObservedBadgeView[],
 };
 
 /**
@@ -3303,6 +3330,16 @@ export type ObservedAgentView = {
 	stale: boolean,
 	/**  Counts this observation's upserts, from 1. */
 	revision: number,
+};
+
+/**
+ *  A product recognized in a pane whose adapter is not verified: a name for
+ *  the pane's badge, never a run. It has no observation id, activity or
+ *  grant.
+ */
+export type ObservedBadgeView = {
+	sessionId: SessionHandle,
+	cliId: string,
 };
 
 /**  Whether a backend can observe runs; never part of a row. */

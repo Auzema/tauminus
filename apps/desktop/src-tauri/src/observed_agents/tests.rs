@@ -3,12 +3,17 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::{Value, json};
-use tauminus_app::observer::DetectorClaim;
-use tauminus_app::observer::fake::{SCENARIO_PIDS, Scenario, identity, scenarios};
+use tauminus_app::observer::fake::{
+    FakeProducer, SCENARIO_PIDS, Scenario, identity, local, scenarios,
+};
+use tauminus_app::observer::{DetectorClaim, ObservationHub};
 use tauminus_app::ports::{ObserverCapability, RunGeneration, UnsupportedReason};
+use tauminus_domain::HostRef;
 
 use super::*;
 
@@ -115,7 +120,13 @@ fn the_fixtures_cover_the_four_cases_in_order() {
         .collect();
     assert_eq!(
         names,
-        ["replacement", "stale", "managed-takeover", "reconnect"]
+        [
+            "replacement",
+            "stale",
+            "managed-takeover",
+            "reconnect",
+            "badge"
+        ]
     );
     for fixture in rendered.as_array().unwrap() {
         let seqs: Vec<u64> = fixture["changes"]
@@ -128,14 +139,45 @@ fn the_fixtures_cover_the_four_cases_in_order() {
         assert_eq!(seqs, expected, "{}", fixture["name"]);
         assert_eq!(fixture["end"]["watermark"].as_u64(), seqs.last().copied());
     }
-    // Managed takeover ends with no observed row; the others with one.
-    let ends: Vec<usize> = rendered
+    // Managed takeover ends with no observed row, the badge with a badge
+    // and no row; the others with one row.
+    let ends: Vec<(usize, usize)> = rendered
         .as_array()
         .unwrap()
         .iter()
-        .map(|f| f["end"]["rows"].as_array().unwrap().len())
+        .map(|f| {
+            (
+                f["end"]["rows"].as_array().unwrap().len(),
+                f["end"]["badges"].as_array().unwrap().len(),
+            )
+        })
         .collect();
-    assert_eq!(ends, [1, 1, 0, 1]);
+    assert_eq!(ends, [(1, 0), (1, 0), (0, 0), (1, 0), (0, 1)]);
+}
+
+#[test]
+fn a_badge_carries_a_session_and_a_product_only() {
+    let all = fixtures();
+    let badge = serde_json::to_value(&all[4]).unwrap();
+    let kinds: Vec<&str> = badge["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["badge", "badge", "upsert", "removed", "badge"]);
+    assert_eq!(
+        badge["changes"][0],
+        json!({ "kind": "badge", "seq": 1, "sessionId": 6, "cliId": "gemini-cli" })
+    );
+    assert_eq!(
+        badge["changes"][1],
+        json!({ "kind": "badge", "seq": 2, "sessionId": 6, "cliId": null })
+    );
+    assert_eq!(
+        badge["end"]["badges"],
+        json!([{ "sessionId": 6, "cliId": "opencode" }])
+    );
 }
 
 #[test]
@@ -194,9 +236,186 @@ fn export_observed_agent_fixtures() {
          \x20 readonly end: ObservedAgentSnapshotView;\n\
          }}\n\
          \n\
-         /** Sanitized streams for run replacement, stale state, managed takeover and reconnect (ADR 0051). */\n\
+         /** Sanitized streams for run replacement, stale state, managed takeover, reconnect and a badge (ADR 0051). */\n\
          export const OBSERVED_AGENT_FIXTURES: readonly ObservedAgentFixture[] = {body};\n"
     );
     // REUSE-IgnoreEnd
     std::fs::write(&target, text).expect("write the fixtures");
+}
+
+fn passive() -> (Arc<ObservationHub>, FakeProducer) {
+    let producer = FakeProducer::new();
+    (Arc::clone(&producer.hub), producer)
+}
+
+fn kinds(events: &[ObservedAgentEventView]) -> Vec<String> {
+    events
+        .iter()
+        .map(|event| match event {
+            ObservedAgentEventView::Gap => "gap".to_owned(),
+            ObservedAgentEventView::Changes { changes } => changes
+                .iter()
+                .map(|change| {
+                    serde_json::to_value(change).unwrap()["seq"]
+                        .as_u64()
+                        .unwrap()
+                        .to_string()
+                })
+                .collect::<Vec<_>>()
+                .join(","),
+        })
+        .collect()
+}
+
+/// One wake sends every waiting change as one event, a gap where the
+/// stream lost changes, and the changes after it.
+#[test]
+fn each_wake_sends_what_waits_as_one_event_and_marks_gaps() {
+    let hub = ObservationHub::with_capacity(ObserverMode::Passive, 2);
+    hub.register_backend(HostRef::Local, ObserverCapability::Supported);
+    let p = FakeProducer::over(Arc::new(hub));
+    let mut stream = p.hub.subscribe();
+    let g = p.attach(1);
+    p.found(1, g, "codex", 10).unwrap();
+    p.stale(1, g).unwrap();
+    let first = stream.try_next().unwrap();
+    assert_eq!(kinds(&events(first, &mut stream)), ["1,2"]);
+    // Four changes into a queue of two: the stream reports the loss.
+    for _ in 0..2 {
+        p.report(1, g, 10, tauminus_app::observer::fake::status("codex"))
+            .unwrap();
+        p.stale(1, g).unwrap();
+    }
+    let first = stream.try_next().unwrap();
+    assert_eq!(kinds(&events(first, &mut stream)), ["gap", "5,6"]);
+    assert!(stream.try_next().is_none());
+}
+
+/// A wake sends at most `MAX_BATCH` changes; the rest follow on the next.
+#[test]
+fn one_wake_sends_a_bounded_event() {
+    // A queue longer than one wake, so nothing is lost.
+    let hub = ObservationHub::with_capacity(ObserverMode::Passive, MAX_BATCH * 2);
+    hub.register_backend(HostRef::Local, ObserverCapability::Supported);
+    let p = FakeProducer::over(Arc::new(hub));
+    let mut stream = p.hub.subscribe();
+    let g = p.attach(1);
+    p.found(1, g, "codex", 10).unwrap();
+    for round in 0..MAX_BATCH {
+        if round % 2 == 0 {
+            p.stale(1, g).unwrap();
+        } else {
+            p.report(1, g, 10, tauminus_app::observer::fake::status("codex"))
+                .unwrap();
+        }
+    }
+    let first = stream.try_next().unwrap();
+    let sent = events(first, &mut stream);
+    let [ObservedAgentEventView::Changes { changes }] = &sent[..] else {
+        panic!("{sent:?}")
+    };
+    assert_eq!(changes.len(), MAX_BATCH);
+    let rest = stream.try_next().unwrap();
+    assert_eq!(
+        kinds(&events(rest, &mut stream)),
+        [format!("{}", MAX_BATCH + 1)]
+    );
+}
+
+fn receive(events: &mpsc::Receiver<ObservedAgentEventView>) -> ObservedAgentEventView {
+    events
+        .recv_timeout(Duration::from_secs(5))
+        .expect("an event")
+}
+
+fn wait_until(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !done() {
+        assert!(Instant::now() < deadline, "{what}");
+        std::thread::yield_now();
+    }
+}
+
+/// A subscription forwards the hub's changes until it is released; a
+/// release, a reload and a closed channel each end it and unsubscribe.
+#[test]
+fn subscriptions_forward_until_released_and_leave_nothing_behind() {
+    let (hub, p) = passive();
+    let observed = ObservedAgents::new(hub.clone());
+    let (send, received) = mpsc::channel();
+    let id = observed
+        .watch(move |event| send.send(event).is_ok())
+        .unwrap();
+    let g = p.attach(1);
+    p.found(1, g, "claude-code", 7).unwrap();
+    let ObservedAgentEventView::Changes { changes } = receive(&received) else {
+        panic!("changes")
+    };
+    assert_eq!(
+        serde_json::to_value(&changes[0]).unwrap()["row"]["cliId"],
+        "claude-code"
+    );
+    assert_eq!(hub.subscribers(), 1);
+    observed.release(id);
+    wait_until("the release unsubscribes", || hub.subscribers() == 0);
+    assert_eq!(observed.live_streams(), 0);
+    // A release of an unknown or released number is no error.
+    observed.release(id);
+    observed.release(999);
+
+    // A closed channel ends the forwarding at the next change.
+    let closed = observed.watch(|_| false).unwrap();
+    assert_ne!(closed, id, "numbers are never reused");
+    p.stale(1, g).unwrap();
+    wait_until("a closed view unsubscribes", || hub.subscribers() == 0);
+
+    // A reload ends every subscription.
+    for _ in 0..3 {
+        observed.watch(|_| true).unwrap();
+    }
+    assert_eq!(hub.subscribers(), 3);
+    observed.clear_streams();
+    wait_until("a reload unsubscribes", || hub.subscribers() == 0);
+    assert_eq!(observed.live_streams(), 0);
+}
+
+#[test]
+fn the_view_holds_a_bounded_number_of_subscriptions() {
+    let (hub, _p) = passive();
+    let observed = ObservedAgents::new(hub);
+    let ids: Vec<u32> = (0..MAX_STREAMS)
+        .map(|_| observed.watch(|_| true).unwrap())
+        .collect();
+    let refused = observed.watch(|_| true).unwrap_err();
+    assert_eq!(refused.code, ErrorCode::LimitReached);
+    observed.release(ids[0]);
+    observed.watch(|_| true).unwrap();
+    observed.clear_streams();
+}
+
+/// The production switch keeps every pane on the foreground path: nothing
+/// is claimed, every snapshot is empty and the stream stays silent.
+#[test]
+fn the_legacy_switch_observes_nothing() {
+    assert_eq!(OBSERVER_MODE, ObserverMode::Legacy);
+    let hub = Arc::new(ObservationHub::new(OBSERVER_MODE));
+    let observed = ObservedAgents::new(hub.clone());
+    let (send, received) = mpsc::channel();
+    observed
+        .watch(move |event| send.send(event).is_ok())
+        .unwrap();
+    assert_eq!(
+        hub.claim(local(1)),
+        DetectorClaim::Legacy(UnsupportedReason::Disabled)
+    );
+    hub.release(tauminus_domain::SessionId::new(1));
+    let snapshot =
+        serde_json::to_value(ObservedAgentSnapshotView::try_from(&hub.snapshot()).unwrap())
+            .unwrap();
+    assert_eq!(
+        snapshot,
+        json!({ "watermark": 0, "rows": [], "badges": [] })
+    );
+    assert!(received.recv_timeout(Duration::from_millis(50)).is_err());
+    observed.clear_streams();
 }

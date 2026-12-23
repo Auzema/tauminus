@@ -496,7 +496,7 @@ impl TryFrom<AgentKeyView> for SessionKey {
     }
 }
 
-fn host_ref(id: Option<&str>) -> Result<HostRef, CommandError> {
+pub(crate) fn host_ref(id: Option<&str>) -> Result<HostRef, CommandError> {
     id.map_or(Ok(HostRef::Local), |id| {
         HostId::parse(id)
             .map(HostRef::Saved)

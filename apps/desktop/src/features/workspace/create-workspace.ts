@@ -125,6 +125,7 @@ export function createWorkspace(
           if (owner) notifyGitRefresh(owner.project, "commandEnded");
         },
         ...(app.hostLinks ? { hostLinks: app.hostLinks } : {}),
+        ...(app.observedAgents ? { observer: app.observedAgents } : {}),
         ...(saved && {
           openFresh: () => {
             const host = app.hosts

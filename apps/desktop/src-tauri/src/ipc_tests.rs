@@ -29,6 +29,7 @@ mod identity_delete;
 mod identity_install;
 mod inspector_reads;
 mod local_transfer;
+mod observed_agents;
 pub(crate) mod oversized_inputs;
 mod password_fill;
 mod path_confinement;
