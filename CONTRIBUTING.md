@@ -34,7 +34,7 @@ pkg-config --atleast-version=2.40 webkit2gtk-4.1
 that WebKitGTK is 2.40 or newer. Building the AppImage also needs `libfuse2`
 (`libfuse2t64` on Ubuntu 24.04).
 
-Some integration tests use OpenSSH's server, BusyBox, socat, tmux, Mosh, zsh
+Some integration tests use OpenSSH's server, BusyBox, socat, Mosh, zsh
 and fish. The "Install Linux system libraries" step of
 [ci.yml](.github/workflows/ci.yml) lists them.
 

@@ -1,5 +1,7 @@
 # Tauminus delivery plan: the workspace rebuild
 
+> History: the tmux and Herdr parts below no longer apply. See [ADR 0052](../adr/0052-remove-tmux-and-herdr.md).
+
 This plan follows `docs/spec.md` and the ADRs at commit `0ac58f0` and the UI reference at commit `9760bbc`. It was written after a full review of the documents, the existing code and the UI reference.
 
 The pinned prototype below is historical. The [desktop design standard](../design.md)

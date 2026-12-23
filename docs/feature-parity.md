@@ -38,7 +38,7 @@ does is in
    versions. Agent status reads only what each tool writes
    ([ADR 0037](adr/0037-agent-status-from-events.md)). The capability matrix
    of M5 (`M5-03`) lists what each tool supports.
-8. **Herdr status reporting.** Herdr Core 0.1.22 is Apache-2.0 and carries
-   the OSC 7501 `permission`, `question` and `auth` kinds. When no source
-   reports a kind, Needs input shows the status alone. Earlier core versions
-   and Windows hosts still lack verification. [ADR 0044](adr/0044-runtimes-and-herdr.md#the-herdr-adapter)
+8. **OSC 7501 status kinds.** Which agent CLIs send `permission`, `question`
+   and `auth` is checked per agent. When no source reports a kind, Needs input
+   shows the status alone. The risk of Herdr status reporting ended with
+   [ADR 0052](adr/0052-remove-tmux-and-herdr.md).

@@ -1,6 +1,6 @@
 # ADR 0043: Installing tmux and Herdr Core on a host
 
-- Status: accepted, amended 2026-12-04 (the Homebrew path is manual only, accepted by the repository owner on 2026-12-04) and 2026-12-05 (Alpine, multicall layouts and FreeBSD are manual only, accepted by the repository owner on 2026-12-05) and 2026-12-11 (the typed host name on a `prod` host is deferred to #814), see the last sections
+- Status: accepted, amended 2026-12-04 (the Homebrew path is manual only, accepted by the repository owner on 2026-12-04) and 2026-12-05 (Alpine, multicall layouts and FreeBSD are manual only, accepted by the repository owner on 2026-12-05) and 2026-12-11 (the typed host name on a `prod` host is deferred to #814), see the last sections; superseded by [ADR 0052](0052-remove-tmux-and-herdr.md) on 2026-12-22
 - Date: 2026-12-01
 
 ## Context

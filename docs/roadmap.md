@@ -1,5 +1,7 @@
 # Roadmap
 
+> History: the tmux and Herdr parts below no longer apply. See [ADR 0052](adr/0052-remove-tmux-and-herdr.md).
+
 Two parts. The first is the plan for the rebuild, eleven milestones in
 [EPIC #91](https://github.com/KKloudTarus/tauminus/issues/91). The second is
 the record of v0.1 to v0.5, which shipped the terminal and SSH client the

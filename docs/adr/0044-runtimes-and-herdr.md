@@ -1,6 +1,6 @@
 # ADR 0044: Runtimes, session keys and the Herdr adapter
 
-- Status: accepted, amended 2026-12-02 (items 1, 2 and 7 settled by the `M5-01` spike, [ADR 0037](0037-agent-status-from-events.md); agent keys), amended 2026-12-03 (the `hosts.json` migration targets version 16), amended 2026-12-04 (the form of the tmux scan, `M4-03`), amended 2026-12-04 (attach, create, rename and end as built, `M4-04`), amended 2026-12-11 (End process on a `prod` host asks no typed host name until #814)
+- Status: accepted, amended 2026-12-02 (items 1, 2 and 7 settled by the `M5-01` spike, [ADR 0037](0037-agent-status-from-events.md); agent keys), amended 2026-12-03 (the `hosts.json` migration targets version 16), amended 2026-12-04 (the form of the tmux scan, `M4-03`), amended 2026-12-04 (attach, create, rename and end as built, `M4-04`), amended 2026-12-11 (End process on a `prod` host asks no typed host name until #814); superseded by [ADR 0052](0052-remove-tmux-and-herdr.md) on 2026-12-22, except that Send path, Paste path and Send notes write nothing unless the agent pane has bracketed paste on
 - Date: 2026-12-01
 
 ## Context

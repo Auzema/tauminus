@@ -1,5 +1,7 @@
 # Issue index
 
+> History: the tmux and Herdr parts below no longer apply. See [ADR 0052](../adr/0052-remove-tmux-and-herdr.md).
+
 Plan ids and their GitHub issues for the EPIC [#91](https://github.com/KKloudTarus/tauminus/issues/91). The plan is in [epic.md](epic.md).
 
 ## M1 Clear the ground

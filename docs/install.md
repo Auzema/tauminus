@@ -75,8 +75,10 @@ accepts Codex 0.175.0 only. On a saved host, agents run in supervised mode only.
 Full access is available on This computer only, after you confirm it in a
 system dialog.
 
-tmux and Herdr Core on a host are optional. Tauminus finds their sessions, and
-it can install either one on a host after you review the plan.
+A host needs no session manager. Tauminus does not find, attach to or install tmux
+or Herdr ([ADR 0052](adr/0052-remove-tmux-and-herdr.md)). An SSH terminal or
+remote agent ends with its connection. To keep work running, start tmux yourself
+in a terminal and use `tmux attach` after you reconnect.
 
 ## Install
 
@@ -198,7 +200,7 @@ checking a first download by hand.
 - To turn off the check at start, run "Check for updates at start: turn on or
   off" from the command palette.
 
-Updates to tmux and Herdr Core on a host are separate. Check them per host in
+Updates to the agent CLIs on a host are separate. Check them per host in
 Settings, Updates & dependencies; they install only when you ask.
 
 ## Uninstall

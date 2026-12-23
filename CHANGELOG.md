@@ -8,6 +8,20 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Removed
+
+- The tmux and Herdr integrations
+  ([#1079](https://github.com/KKloudTarus/tauminus/issues/1079),
+  [ADR 0052](docs/adr/0052-remove-tmux-and-herdr.md)).
+  - Tauminus no longer finds, attaches to, creates or installs tmux or Herdr
+    sessions. An SSH terminal or remote agent now ends with its connection.
+  - Agents can no longer create worktrees or start workers. Task worktrees you
+    create stay.
+  - Sessions already on your hosts keep running. Open a terminal on the host and
+    run `tmux attach` to reach a tmux session.
+  - A saved tab that showed such a session stays, says so and offers a new
+    terminal on that host.
+
 ### Fixed
 
 - Command-block copy waits for the clipboard write and reports a copy that
@@ -28,8 +42,6 @@ and this project adheres to
   Launches from Windows network folders that cannot be listed work, and
   reviewed pushes to a `git://` remote no longer stall on Windows
   ([#909](https://github.com/KKloudTarus/tauminus/pull/909)).
-- tmux keeps the full detach grace period when you switch away from a window a
-  second time ([#917](https://github.com/KKloudTarus/tauminus/pull/917)).
 - Saved workspaces restore the pane names set with Rename Pane
   ([#918](https://github.com/KKloudTarus/tauminus/pull/918)).
 - The Broadcast paused badge stays readable beside the pane controls

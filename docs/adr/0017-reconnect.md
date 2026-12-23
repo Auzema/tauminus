@@ -1,6 +1,6 @@
 # ADR 0017: Reconnecting, and tmux
 
-- Status: accepted, amended 2026-11-30 (timings from spec 4.6, persistent-session reconnect from spec 10), amended 2026-12-01 (a backend link per host), amended 2026-12-01 (named-session shortcut removed by ADR 0044), amended 2026-12-14 (the prod guard is deferred to #814)
+- Status: accepted, amended 2026-11-30 (timings from spec 4.6, persistent-session reconnect from spec 10), amended 2026-12-01 (a backend link per host), amended 2026-12-01 (named-session shortcut removed by ADR 0044), amended 2026-12-14 (the prod guard is deferred to #814); amended 2026-12-22 by [ADR 0052](0052-remove-tmux-and-herdr.md) (no session outlives its connection; the reconnect to a runtime session is removed)
 - Date: 2026-10-23
 
 ## Context

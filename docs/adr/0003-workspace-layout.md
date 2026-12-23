@@ -1,6 +1,6 @@
 # ADR 0003: Workspace layout and project tooling
 
-- Status: accepted, amended 2026-11-30, 2026-12-03, 2026-12-04, 2026-12-11 (the guard rules and the helper's broker and check modes are deferred to #814), 2026-12-12 and 2026-12-13
+- Status: accepted, amended 2026-11-30, 2026-12-03, 2026-12-04, 2026-12-11 (the guard rules and the helper's broker and check modes are deferred to #814), 2026-12-12 and 2026-12-13; amended 2026-12-22 by [ADR 0052](0052-remove-tmux-and-herdr.md) (`tauminus-runtime` loses the tmux scan)
 - Date: 2026-10-21
 
 ## Context

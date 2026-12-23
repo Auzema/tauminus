@@ -29,7 +29,7 @@ crates/
   tauminus-mosh/           adapter: the upstream mosh-client on a PTY
   tauminus-presence/       adapter: Touch ID, Windows Hello, polkit before the keychain unlocks
   tauminus-pty/            adapter: local shells over portable-pty
-  tauminus-runtime/        adapter: the tmux inventory scan and its listing parser
+  tauminus-runtime/        adapter: the read-only session watch over TLS for a host with provisioned peer certificates
   tauminus-secrets/        adapter: secrets from 1Password, Bitwarden and HashiCorp Vault CLIs
   tauminus-serial/         adapter: serial ports over serialport
   tauminus-ssh/            adapter: SSH over russh, known_hosts, auth, proxies, SFTP, forwards, ssh_config import
@@ -533,8 +533,8 @@ against the regenerated file.
 Terminal output uses a `Channel<OutputChunk>` that delivers raw `ArrayBuffer`
 bytes ([ADR 0003](adr/0003-workspace-layout.md#typed-ipc-with-tauri-specta)).
 CI checks for retired commands from the AI assistant, external editor,
-ad hoc SSH connection and tmux flows. The runtime adapter attaches to tmux
-sessions by verified key. [ADR 0044](adr/0044-runtimes-and-herdr.md)
+ad hoc SSH connection, tmux and Herdr flows
+([ADR 0052](adr/0052-remove-tmux-and-herdr.md)).
 
 ## State storage
 
@@ -545,7 +545,7 @@ On disk today, in the app's config directory, all written by the backend:
 | `hosts.json` | hosts, groups, forwards |
 | `projects.json` | projects and their order, shared through sync |
 | `settings.json` | shared app settings and per-host overrides |
-| `state.db` | device-local workspaces, pane trees, layout, session records, seen marks, mappings, cached inventory and recents |
+| `state.db` | device-local workspaces, pane trees, layout, seen marks, cached inventory and recents; session records and mappings of earlier versions are kept and not read |
 | `snippets-v2.json`, `triggers.json` | snippets, triggers |
 | `vault.json` | identities, encrypted (see Vault) |
 | `history.db`, `history.pending` | encrypted history and entries recorded while locked (see History) |
@@ -629,6 +629,10 @@ Bounds, with F = 64 KiB the flush size and C = 64 KiB the largest PTY read:
   flight (H + F + C). That is 832 KiB, or 52 MiB for 64 sessions.
 
 ### Native session load
+
+This benchmark was removed with the tmux and Herdr runtimes
+([ADR 0052](adr/0052-remove-tmux-and-herdr.md)): its detached records stood for
+sessions Tauminus no longer lists. The method and results stay as history.
 
 The Linux Bench job opens 64 local PTY tabs in the release desktop. Each has
 an agent screen tap and an xterm.js instance. A private loopback OpenSSH
@@ -1038,8 +1042,10 @@ restore. A connection entered by hand comes back as an unavailable pane.
 
 `SavedWorkspaces` restores tabs at launch or holds them for **Restore session**
 when the user chooses to start with a new terminal. A missing host or folder
-leaves an error in the saved tab. Restoring a runtime session attaches by
-its saved key and never creates a replacement.
+leaves an error in the saved tab. A pane saved with a tmux or Herdr session
+stays as a legacy record: it says that Tauminus no longer attaches to it, offers
+a new terminal on the host and is written back unchanged
+([ADR 0052](adr/0052-remove-tmux-and-herdr.md)).
 
 App shortcuts avoid keys the shell needs, with one table per platform in
 [ADR 0040](adr/0040-shortcuts-leave-shell-keys.md): Ctrl+Shift on Linux and
