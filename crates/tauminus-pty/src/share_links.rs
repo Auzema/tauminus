@@ -22,11 +22,18 @@
 //! written: a plain path would lose a trailing dot or space (`foo.` read as
 //! `foo`), while the link the kernel follows keeps it.
 //!
+//! The walk is also the open. The reader on Windows opens every name
+//! relative to the handle of the folder it read before, never following a
+//! link (`OBJ_DONT_REPARSE` and `FILE_OPEN_REPARSE_POINT`), reads each link
+//! from its own open handle, and hands back the handle the walk ended on.
+//! Nothing is opened again by name, so a folder swapped for a link to a
+//! share after the walk read it changes nothing: the walk holds the folder
+//! it checked, not its name.
+//!
 //! Not covered: a drive letter mapped to a share (`net use Z:`) or a
 //! `subst` drive over one reads as a local drive here, as it does to every
-//! path check. A link swapped between this walk and the open needs write
-//! access to the disk, which the forged terminal output this guards against
-//! does not have.
+//! path check, because a root is opened by its name. So is a caller that
+//! later opens the resolved path again by name instead of through handles.
 //!
 //! Wherever the walk and the kernel could read a name differently, the walk
 //! refuses: a name it cannot find is an error, not "no share" (the open that
@@ -36,7 +43,8 @@
 //! `mklink` makes stores and the object manager would not remove by text.
 //!
 //! The walk itself is plain text over [`Links`], so it is tested on every
-//! system with a table of links; only [`DiskLinks`] reads a disk.
+//! system with a table of links, and so is [`reparse_target`], which reads
+//! a link's stored target; only the reader in `local_fs` touches a disk.
 
 use std::collections::VecDeque;
 use std::io;
@@ -46,37 +54,99 @@ const MAX_HOPS: usize = 63;
 
 /// What the walk reads from the disk.
 pub trait Links {
-    /// The target of `path` when it is a symbolic link or a junction, as
-    /// stored (relative or absolute); `None` for anything else.
+    /// The target of the entry `names` below `root`, a symbolic link or a
+    /// junction, as stored (relative or absolute); `None` for anything else.
+    /// [`joined`] spells the two as one verbatim path. Every shorter run of
+    /// `names` was read before, and was not a link.
     ///
     /// # Errors
     /// What reading the entry fails with; `NotFound` ends the walk.
-    fn target(&self, path: &str) -> io::Result<Option<String>>;
+    fn target(&self, root: &str, names: &[String]) -> io::Result<Option<String>>;
 }
 
-/// The local disk, read without following the last name.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct DiskLinks;
+/// Where a path leads once its links are followed.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Place {
+    /// A network share, or a place the walk cannot vouch for: refused.
+    Network,
+    /// A root such as `C:` or `\\?\Volume{…}` (or the share a project lies
+    /// on) and the names below it, none of them a link.
+    Local {
+        /// The root, as [`joined`] takes it.
+        root: String,
+        /// The names below the root.
+        names: Vec<String>,
+    },
+}
 
-impl Links for DiskLinks {
-    fn target(&self, path: &str) -> io::Result<Option<String>> {
-        // On Windows `is_symlink` holds for name-surrogate reparse points:
-        // symbolic links and junctions (mount points), and `read_link` reads
-        // both, turning the NT `\??\` prefix into `\\?\`. Other reparse
-        // points, such as cloud-file placeholders, do not redirect a path.
-        if !std::fs::symlink_metadata(path)?.file_type().is_symlink() {
-            return Ok(None);
+const SYMLINK_TAG: u32 = 0xA000_000C;
+const MOUNT_POINT_TAG: u32 = 0xA000_0003;
+const NAME_SURROGATE: u32 = 0x2000_0000;
+const SYMLINK_FLAG_RELATIVE: u32 = 1;
+
+fn invalid(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message.to_owned())
+}
+
+/// The target a reparse buffer (`FSCTL_GET_REPARSE_POINT`) stores, as the
+/// kernel follows it: the substitute name of a symbolic link or a junction.
+/// `None` for a reparse point that does not redirect a path, such as a
+/// cloud-file placeholder.
+///
+/// # Errors
+/// A buffer too short for what it claims, a name that is not valid
+/// Unicode, another kind of link (a name surrogate the walk cannot read),
+/// and an absolute symbolic link whose target is not an NT path: each may
+/// lead the kernel somewhere the walk does not go.
+pub fn reparse_target(buffer: &[u8]) -> io::Result<Option<String>> {
+    let u16_at = |at: usize| {
+        buffer
+            .get(at..at + 2)
+            .map(|b| usize::from(u16::from_le_bytes([b[0], b[1]])))
+            .ok_or_else(|| invalid("a link's reparse data is cut short"))
+    };
+    let tag = buffer
+        .get(..4)
+        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        .ok_or_else(|| invalid("a link's reparse data is cut short"))?;
+    // The header is 8 bytes; a symbolic link's names follow 12 more bytes
+    // (four lengths and offsets, then its flags), a junction's 8.
+    let (names_at, relative) = match tag {
+        SYMLINK_TAG => {
+            let flags = buffer
+                .get(16..20)
+                .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                .ok_or_else(|| invalid("a link's reparse data is cut short"))?;
+            (20, flags & SYMLINK_FLAG_RELATIVE != 0)
         }
-        // A target that is not valid Unicode is refused, never read lossily:
-        // the walk would check a name other than the one the kernel follows.
-        let target = std::fs::read_link(path)?.into_os_string();
-        target.into_string().map(Some).map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                "a link target is not valid Unicode",
-            )
-        })
+        MOUNT_POINT_TAG => (16, false),
+        tag if tag & NAME_SURROGATE != 0 => {
+            return Err(invalid("a link of a kind that cannot be checked"));
+        }
+        _ => return Ok(None),
+    };
+    let offset = u16_at(8)?;
+    let length = u16_at(10)?;
+    let start = names_at + offset;
+    let (units, odd) = buffer
+        .get(start..start + length)
+        .ok_or_else(|| invalid("a link's reparse data is cut short"))?
+        .as_chunks::<2>();
+    if !odd.is_empty() {
+        return Err(invalid("a link's reparse data is cut short"));
     }
+    let wide: Vec<u16> = units.iter().copied().map(u16::from_le_bytes).collect();
+    // Never read lossily: the walk would check a name other than the one
+    // the kernel follows.
+    let target =
+        String::from_utf16(&wide).map_err(|_| invalid("a link target is not valid Unicode"))?;
+    // An absolute target is an NT path, which starts at `\`; text such as
+    // `foo` stored without the relative flag is not a name the walk reads
+    // as the kernel does.
+    if !relative && !target.starts_with('\\') {
+        return Err(invalid("a link's absolute target is not an NT path"));
+    }
+    Ok(Some(target))
 }
 
 /// Where a Windows path starts.
@@ -203,7 +273,8 @@ fn share_root(text: &str) -> Option<(String, Vec<String>)> {
 }
 
 /// `root` and `done` in the verbatim form, which Windows reads as written.
-fn joined(root: &str, done: &[String]) -> String {
+#[must_use]
+pub fn joined(root: &str, done: &[String]) -> String {
     let root = if root.starts_with("\\\\?\\") {
         root.to_owned()
     } else {
@@ -216,16 +287,16 @@ fn joined(root: &str, done: &[String]) -> String {
     }
 }
 
-/// Whether `path`, an absolute Windows path, is or lies below a network
-/// share once its links are followed.
+/// Where `path`, an absolute Windows path, leads once its links are
+/// followed: [`Place::Network`] when it is or lies below a network share.
 ///
 /// # Errors
 /// A relative `path`, a loop of links, or what reading an entry fails with,
 /// `NotFound` for a name that does not exist included.
-pub fn reaches_network(path: &str, links: &dyn Links) -> io::Result<bool> {
+pub fn resolve(path: &str, links: &dyn Links) -> io::Result<Place> {
     match start(path) {
         Start::Local(root, names) => walk(root, Vec::new(), collapse(names), links),
-        Start::Network => Ok(true),
+        Start::Network => Ok(Place::Network),
         Start::Relative(_) => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "the folder is not an absolute path",
@@ -233,22 +304,19 @@ pub fn reaches_network(path: &str, links: &dyn Links) -> io::Result<bool> {
     }
 }
 
-/// Whether the names in `relative`, below `base`, reach a network share
-/// that `base` is not on, checked before anything follows them. `base` is a
-/// folder whose own links are already resolved, such as a project root as
-/// its open resolved it, so its names are not read again. A `base` that is
-/// itself on a share, which the user chose, may hold relative links; a link
-/// in it that names a share is refused all the same.
+/// Where the names in `relative`, below `base`, lead, checked before
+/// anything follows them: [`Place::Network`] when they reach a network
+/// share that `base` is not on. `base` is a folder whose own links are
+/// already resolved, such as a project root as its open resolved it, so
+/// its names are not followed again. A `base` that is itself on a share,
+/// which the user chose, may hold relative links; a link in it that names
+/// a share is refused all the same.
 ///
 /// # Errors
 /// A relative `base`, a name in `relative` that is empty, `.`, `..` or holds
 /// a separator or `:`, a loop of links, or what reading an entry fails with,
 /// `NotFound` included.
-pub fn reaches_network_below(
-    base: &str,
-    relative: &[String],
-    links: &dyn Links,
-) -> io::Result<bool> {
+pub fn resolve_below(base: &str, relative: &[String], links: &dyn Links) -> io::Result<Place> {
     if relative.iter().any(|name| {
         name.is_empty() || name == "." || name == ".." || name.contains(['\\', '/', ':'])
     }) {
@@ -261,7 +329,7 @@ pub fn reaches_network_below(
         Start::Local(root, names) => (root, collapse(names)),
         Start::Network => match share_root(base) {
             Some((root, names)) => (root, collapse(names)),
-            None => return Ok(true),
+            None => return Ok(Place::Network),
         },
         Start::Relative(_) => {
             return Err(io::Error::new(
@@ -280,12 +348,12 @@ fn walk(
     mut done: Vec<String>,
     todo: Vec<String>,
     links: &dyn Links,
-) -> io::Result<bool> {
+) -> io::Result<Place> {
     let mut todo: VecDeque<String> = todo.into();
     let mut hops = 0;
     while let Some(name) = todo.pop_front() {
         done.push(name);
-        let target = match links.target(&joined(&root, &done)) {
+        let target = match links.target(&root, &done) {
             Ok(None) => continue,
             Ok(Some(target)) => target,
             // A name the walk cannot find may still be followed by the
@@ -299,7 +367,7 @@ fn walk(
         // The link's own name gives way to its target.
         done.pop();
         let next = match start(&target) {
-            Start::Network => return Ok(true),
+            Start::Network => return Ok(Place::Network),
             Start::Local(next_root, names) => {
                 root = next_root;
                 done.clear();
@@ -314,15 +382,27 @@ fn walk(
             todo.push_front(name);
         }
     }
-    Ok(false)
+    Ok(Place::Local { root, names: done })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Links, reaches_network, reaches_network_below};
+    use super::{Links, Place, joined, reparse_target, resolve, resolve_below};
     use std::collections::HashMap;
     use std::io;
     use std::sync::Mutex;
+
+    fn reaches_network(path: &str, links: &dyn Links) -> io::Result<bool> {
+        resolve(path, links).map(|place| place == Place::Network)
+    }
+
+    fn reaches_network_below(
+        base: &str,
+        relative: &[String],
+        links: &dyn Links,
+    ) -> io::Result<bool> {
+        resolve_below(base, relative, links).map(|place| place == Place::Network)
+    }
 
     /// A disk of links: every other path exists unless listed as missing.
     #[derive(Default)]
@@ -347,7 +427,8 @@ mod tests {
     }
 
     impl Links for Fake {
-        fn target(&self, path: &str) -> io::Result<Option<String>> {
+        fn target(&self, root: &str, names: &[String]) -> io::Result<Option<String>> {
+            let path = &joined(root, names);
             // Every name is read verbatim, so `foo.` stays apart from `foo`.
             let plain = path
                 .strip_prefix("\\\\?\\")
@@ -561,8 +642,8 @@ mod tests {
         #[derive(Default)]
         struct Share(HashMap<String, String>);
         impl Links for Share {
-            fn target(&self, path: &str) -> io::Result<Option<String>> {
-                Ok(self.0.get(&path.to_lowercase()).cloned())
+            fn target(&self, root: &str, names: &[String]) -> io::Result<Option<String>> {
+                Ok(self.0.get(&joined(root, names).to_lowercase()).cloned())
             }
         }
         let mut share = Share::default();
@@ -595,6 +676,129 @@ mod tests {
         // Any other device path is refused outright.
         assert!(
             reaches_network_below("\\\\.\\pipe\\x", &below(&["a"]), &Share::default()).unwrap()
+        );
+    }
+
+    #[test]
+    fn hands_back_where_the_links_lead() {
+        // The reader on Windows opens this place from the handles the walk
+        // read, so it must be the place the walk checked.
+        let disk = Fake::default()
+            .link("C:\\repo\\link", "D:\\data")
+            .link("D:\\data\\rel", "..\\other");
+        assert_eq!(
+            resolve("C:\\repo\\link\\rel\\x", &disk).unwrap(),
+            Place::Local {
+                root: "D:".into(),
+                names: below(&["other", "x"]),
+            }
+        );
+        assert_eq!(
+            resolve_below("\\\\?\\C:\\repo", &below(&["link"]), &disk).unwrap(),
+            Place::Local {
+                root: "D:".into(),
+                names: below(&["data"]),
+            }
+        );
+        assert_eq!(
+            resolve("C:\\plain", &disk).unwrap(),
+            Place::Local {
+                root: "C:".into(),
+                names: below(&["plain"]),
+            }
+        );
+        assert_eq!(
+            resolve(
+                "C:\\repo\\out",
+                &Fake::default().link("C:\\repo\\out", "\\\\s\\x")
+            )
+            .unwrap(),
+            Place::Network
+        );
+    }
+
+    /// A `REPARSE_DATA_BUFFER` holding `substitute` and a print name.
+    fn reparse(tag: u32, flags: Option<u32>, substitute: &str) -> Vec<u8> {
+        let wide =
+            |text: &str| -> Vec<u8> { text.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+        let name = wide(substitute);
+        let print = wide("shown");
+        let len = |bytes: &[u8]| u16::try_from(bytes.len()).unwrap().to_le_bytes();
+        let mut body = Vec::new();
+        body.extend(0_u16.to_le_bytes());
+        body.extend(len(&name));
+        body.extend(len(&name));
+        body.extend(len(&print));
+        if let Some(flags) = flags {
+            body.extend(flags.to_le_bytes());
+        }
+        body.extend(&name);
+        body.extend(&print);
+        let mut buffer = tag.to_le_bytes().to_vec();
+        buffer.extend(len(&body));
+        buffer.extend(0_u16.to_le_bytes());
+        buffer.extend(body);
+        buffer
+    }
+
+    const SYMLINK: u32 = 0xA000_000C;
+    const JUNCTION: u32 = 0xA000_0003;
+
+    #[test]
+    fn reads_the_target_a_link_stores_as_the_kernel_follows_it() {
+        let absolute = reparse(SYMLINK, Some(0), "\\??\\UNC\\server\\share");
+        assert_eq!(
+            reparse_target(&absolute).unwrap().as_deref(),
+            Some("\\??\\UNC\\server\\share")
+        );
+        let relative = reparse(SYMLINK, Some(1), "..\\lib");
+        assert_eq!(
+            reparse_target(&relative).unwrap().as_deref(),
+            Some("..\\lib")
+        );
+        let junction = reparse(JUNCTION, None, "\\??\\D:\\data");
+        assert_eq!(
+            reparse_target(&junction).unwrap().as_deref(),
+            Some("\\??\\D:\\data")
+        );
+        // A target read from the buffer goes through the same walk.
+        let disk = Fake::default().link(
+            "C:\\repo\\link",
+            &reparse_target(&absolute).unwrap().unwrap(),
+        );
+        assert!(reaches_network("C:\\repo\\link", &disk).unwrap());
+        // A cloud-file placeholder does not redirect a path.
+        assert_eq!(
+            reparse_target(&reparse(0x9000_001A, None, "x")).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn refuses_reparse_data_it_cannot_read_as_the_kernel_does() {
+        // Another kind of name surrogate, such as a WSL symbolic link.
+        assert!(reparse_target(&reparse(0xA000_001D, None, "x")).is_err());
+        // An absolute symbolic link that is not an NT path.
+        assert!(reparse_target(&reparse(SYMLINK, Some(0), "relative")).is_err());
+        // Cut short, and a lone surrogate that is not valid Unicode.
+        let whole = reparse(SYMLINK, Some(1), "abc");
+        for cut in [3, 12, 18, whole.len() - 12] {
+            assert!(
+                reparse_target(&whole[..cut]).is_err(),
+                "{cut} bytes were taken"
+            );
+        }
+        let mut odd = whole.clone();
+        odd[10] = 5;
+        assert!(
+            reparse_target(&odd).is_err(),
+            "an odd name length was taken"
+        );
+        let mut lone = reparse(SYMLINK, Some(1), "ab");
+        lone[20..22].copy_from_slice(&0xD800_u16.to_le_bytes());
+        assert_eq!(
+            reparse_target(&lone).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
         );
     }
 }

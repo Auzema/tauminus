@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io;
@@ -14,6 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use tauminus_app::ports::{EntryKind, FsError, FsStat, PublishTarget, RemoteEntry};
 
 use super::{RenameMode, map_io, meta_to_stat, read_listing, relative_path};
+use crate::share_links::{self, Place};
 
 const FILE_ATTRIBUTE_READONLY: u32 = 1;
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
@@ -62,6 +65,8 @@ const UNPROTECTED_DACL_SECURITY_INFORMATION: u32 = 0x2000_0000;
 const PROTECTED_DACL_SECURITY_INFORMATION: u32 = 0x8000_0000;
 const SE_DACL_PROTECTED: u16 = 0x1000;
 const SDDL_REVISION_1: u32 = 1;
+const FSCTL_GET_REPARSE_POINT: u32 = 0x0009_00A8;
+const MAXIMUM_REPARSE_DATA_BUFFER_SIZE: usize = 16 * 1024;
 static GIT_INDEX_STAGE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[repr(C)]
@@ -153,6 +158,16 @@ unsafe extern "system" {
     fn GetCurrentProcess() -> RawHandle;
     fn CloseHandle(handle: RawHandle) -> i32;
     fn LocalFree(mem: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+    fn DeviceIoControl(
+        device: RawHandle,
+        code: u32,
+        input: *const std::ffi::c_void,
+        input_len: u32,
+        output: *mut std::ffi::c_void,
+        output_len: u32,
+        returned: *mut u32,
+        overlapped: *mut std::ffi::c_void,
+    ) -> i32;
 }
 
 #[allow(
@@ -407,7 +422,13 @@ impl LocalCopyStage {
 
 impl Root {
     pub(super) fn open(original: PathBuf) -> Result<Self, FsError> {
-        let canonical = fs::canonicalize(&original).map_err(|error| map_io(error, &original))?;
+        // Following the folder's links by name could contact a network
+        // share, with the user's credentials, before its final path could
+        // be checked: they are walked through handles instead, unfollowed,
+        // and the folder is the handle the walk ended on.
+        let text = original.to_str().ok_or_else(|| not_unicode(&original))?;
+        let file = open_walked(&original, |links| share_links::resolve(text, links))?;
+        let canonical = final_path(&file).map_err(|error| map_io(error, &original))?;
         let mut current = PathBuf::new();
         let mut ancestry = Vec::new();
         for part in canonical.components() {
@@ -478,18 +499,23 @@ impl Root {
         if relative.as_os_str().is_empty() {
             return Ok(self.canonical.clone());
         }
-        // The open below follows links. One that leads to a network share
-        // would contact that server, with the user's credentials, before the
-        // final path could be checked; so links are walked first, unfollowed.
-        refuse_share_below(&self.canonical, relative)?;
-        // Use a metadata-only handle to resolve in-root symlinks and junctions.
-        // All subsequent I/O goes through locate(), which pins each ancestor.
+        // Resolve in-root symlinks and junctions through handles, one name at
+        // a time and never following a link, so one that leads to a network
+        // share is refused before anything contacts that server. All
+        // subsequent I/O goes through locate(), which pins each ancestor.
         let candidate = self.canonical.join(relative);
-        let file = OpenOptions::new()
-            .access_mode(FILE_READ_ATTRIBUTES)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-            .open(&candidate)
-            .map_err(|error| map_io(error, &candidate))?;
+        let base = self
+            .canonical
+            .to_str()
+            .ok_or_else(|| not_unicode(&candidate))?;
+        let names = relative
+            .components()
+            .map(|part| part.as_os_str().to_str().map(str::to_owned))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| not_unicode(&candidate))?;
+        let file = open_walked(&candidate, |links| {
+            share_links::resolve_below(base, &names, links)
+        })?;
         self.verified_path(&file, &candidate)
     }
 
@@ -1062,30 +1088,142 @@ pub(super) fn is_reparse(metadata: &Metadata) -> bool {
     metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
 }
 
-/// Refuses `relative`, below the resolved root `canonical`, when a link in
-/// it leads to a network share, read before anything follows it.
-fn refuse_share_below(canonical: &Path, relative: &Path) -> Result<(), FsError> {
-    let candidate = canonical.join(relative);
-    let unreadable = || {
-        FsError::PermissionDenied(format!(
-            "{}: name is not valid Unicode",
-            candidate.display()
-        ))
-    };
-    let base = canonical.to_str().ok_or_else(unreadable)?;
-    let names = relative
-        .components()
-        .map(|part| part.as_os_str().to_str().map(str::to_owned))
-        .collect::<Option<Vec<_>>>()
-        .ok_or_else(unreadable)?;
-    match crate::share_links::reaches_network_below(base, &names, &crate::share_links::DiskLinks) {
-        Ok(false) => Ok(()),
-        Ok(true) => Err(FsError::PermissionDenied(format!(
+fn not_unicode(path: &Path) -> FsError {
+    FsError::PermissionDenied(format!("{}: name is not valid Unicode", path.display()))
+}
+
+/// Opens the place `resolve` walks to, with the handles the walk read, and
+/// refuses it when a link on the way leads to a network share.
+fn open_walked(
+    label: &Path,
+    resolve: impl FnOnce(&HandleLinks) -> io::Result<Place>,
+) -> Result<File, FsError> {
+    let links = HandleLinks::default();
+    match resolve(&links) {
+        Ok(Place::Local { root, names }) => links
+            .entry(&root, &names)
+            .map_err(|error| map_io(error, label)),
+        Ok(Place::Network) => Err(FsError::PermissionDenied(format!(
             "{}: a link here leads to a network share, or to a place that could not be checked",
-            candidate.display()
+            label.display()
         ))),
-        Err(error) => Err(map_io(error, &candidate)),
+        Err(error) => Err(map_io(error, label)),
     }
+}
+
+/// Reads links for the share walk through handles. Each name is opened
+/// relative to the handle of the folder before it, never following a link,
+/// and a link is read from its own handle, so the place the walk ends on is
+/// the one it checked, whatever is renamed or swapped meanwhile. Only a
+/// root (`C:\`, `\\?\Volume{…}\`) is opened by its name.
+#[derive(Default)]
+struct HandleLinks {
+    /// Every entry read that was not a link, by its root and names.
+    opened: RefCell<HashMap<(String, Vec<String>), File>>,
+}
+
+impl HandleLinks {
+    /// The entry `names` below `root`, from the handles already read. A
+    /// folder the walk did not read, such as one of a project root's own,
+    /// is opened from the one before it and must not be a link.
+    fn entry(&self, root: &str, names: &[String]) -> io::Result<File> {
+        let key = (root.to_owned(), names.to_vec());
+        if let Some(file) = self.opened.borrow().get(&key) {
+            return file.try_clone();
+        }
+        let file = match names.split_last() {
+            None => OpenOptions::new()
+                .access_mode(FILE_READ_ATTRIBUTES)
+                .share_mode(FILE_SHARE_ALL)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(share_links::joined(root, &[]))?,
+            Some((name, parent)) => {
+                let file = open_unfollowed(&self.entry(root, parent)?, name, root, names)?;
+                if is_reparse(&file.metadata()?) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "a folder on the path is a link",
+                    ));
+                }
+                file
+            }
+        };
+        self.opened.borrow_mut().insert(key, file.try_clone()?);
+        Ok(file)
+    }
+}
+
+impl share_links::Links for HandleLinks {
+    fn target(&self, root: &str, names: &[String]) -> io::Result<Option<String>> {
+        let Some((name, parent)) = names.split_last() else {
+            return Ok(None);
+        };
+        let file = open_unfollowed(&self.entry(root, parent)?, name, root, names)?;
+        if is_reparse(&file.metadata()?) {
+            let target = share_links::reparse_target(&reparse_data(&file)?)?;
+            if target.is_some() {
+                return Ok(target);
+            }
+        }
+        self.opened
+            .borrow_mut()
+            .insert((root.to_owned(), names.to_vec()), file);
+        Ok(None)
+    }
+}
+
+/// `name` in `parent`, a link itself rather than what it leads to.
+fn open_unfollowed(parent: &File, name: &str, root: &str, names: &[String]) -> io::Result<File> {
+    let path = PathBuf::from(share_links::joined(root, names));
+    relative_open(
+        parent,
+        OsStr::new(name),
+        0,
+        FILE_OPEN,
+        0,
+        FILE_SHARE_ALL,
+        &path,
+    )
+    .map_err(|error| match error {
+        FsError::NotFound(_) => io::Error::new(io::ErrorKind::NotFound, error.to_string()),
+        FsError::PermissionDenied(_) => {
+            io::Error::new(io::ErrorKind::PermissionDenied, error.to_string())
+        }
+        FsError::NotADirectory(_) => {
+            io::Error::new(io::ErrorKind::NotADirectory, error.to_string())
+        }
+        error => io::Error::other(error.to_string()),
+    })
+}
+
+/// The reparse buffer of `file`, a reparse point opened without following it.
+fn reparse_data(file: &File) -> io::Result<Vec<u8>> {
+    let mut buffer = vec![0_u8; MAXIMUM_REPARSE_DATA_BUFFER_SIZE];
+    let mut returned = 0;
+    let len = u32::try_from(buffer.len()).map_err(io::Error::other)?;
+    #[allow(
+        unsafe_code,
+        reason = "read a reparse point's data from its open handle"
+    )]
+    // SAFETY: the handle is live, there is no input, and the output buffer
+    // has the stated capacity in bytes.
+    let ok = unsafe {
+        DeviceIoControl(
+            file.as_raw_handle(),
+            FSCTL_GET_REPARSE_POINT,
+            ptr::null(),
+            0,
+            buffer.as_mut_ptr().cast(),
+            len,
+            &raw mut returned,
+            ptr::null_mut(),
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    buffer.truncate(returned as usize);
+    Ok(buffer)
 }
 
 fn lock_directory(path: &Path, list: bool) -> Result<File, FsError> {
@@ -1786,8 +1924,8 @@ fn normal_path(path: &Path) -> PathBuf {
 
 #[cfg(test)]
 thread_local! {
-    static BEFORE_POST_APPLY_VERIFY: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
-        const { std::cell::RefCell::new(None) };
+    static BEFORE_POST_APPLY_VERIFY: RefCell<Option<Box<dyn FnOnce()>>> =
+        const { RefCell::new(None) };
 }
 
 #[cfg(test)]
