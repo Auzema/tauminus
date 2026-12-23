@@ -361,7 +361,9 @@ async fn reject_stale_mutations<R: tauri::Runtime>(
     }
 }
 
-/// Saves the host `saved` and the project `work` on it at `path`.
+/// Saves the host `saved` and the project `work` on it at `path`. Only the
+/// Unix link test uses it.
+#[cfg(unix)]
 fn seed_saved_project(config: &std::path::Path, path: &std::path::Path) {
     let mut hosts = Inventory::default();
     let mut host = Host::new(
