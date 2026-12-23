@@ -406,6 +406,14 @@ async fn a_peer_that_stops_reading_does_not_freeze_the_shell_or_other_forwards()
         .open_shell(size, &SessionOptions::default())
         .await
         .unwrap();
+    // A login shell's startup files can take seconds on their own, so the
+    // timings below start only once it answers, before the flood begins.
+    shell
+        .input
+        .send(TerminalInput::Data(b"echo $((1+1))ready\n".to_vec()))
+        .await
+        .unwrap();
+    wait_for_output(&mut shell, "2ready").await;
     let flood = setup
         .connection
         .start_forward(&Forward::Local {
