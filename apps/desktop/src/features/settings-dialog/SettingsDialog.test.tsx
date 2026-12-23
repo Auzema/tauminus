@@ -1000,6 +1000,15 @@ it("says why found tools are left out of YOLO, with the master off and in review
   await expect
     .element(view.getByRole("switch", { name: "YOLO for OpenCode" }))
     .not.toBeInTheDocument();
+  // Each row's arguments or reason sit on their own line below its name.
+  for (const text of ["--dangerously-bypass-approvals-and-sandbox", "No approval-free mode"]) {
+    const below = view.getByText(text).element();
+    const label = below.closest(".tm-set-text")?.querySelector(".tm-set-label");
+    if (!label) throw new Error("no name beside " + text);
+    expect(below.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+      label.getBoundingClientRect().bottom - 1,
+    );
+  }
   await view.getByRole("button", { name: "Cancel", exact: true }).click();
   expect(agents.policy.enabled).toBe(false);
 });

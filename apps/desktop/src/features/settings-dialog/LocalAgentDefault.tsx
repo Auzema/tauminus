@@ -208,7 +208,7 @@ export function useLocalModes(
           <div key={left.id} className="tm-set-row">
             <div className="tm-set-text">
               <span className="tm-set-label">{name}</span>
-              <span className="tm-set-desc">{exclusion(left)}</span>
+              <p className="tm-set-desc">{exclusion(left)}</p>
             </div>
           </div>
         );
@@ -219,7 +219,9 @@ export function useLocalModes(
         <div key={tool.id} className="tm-set-row">
           <div className="tm-set-text">
             <span className="tm-set-label">{name}</span>
-            <code className="tm-set-desc wrap-anywhere">{checked ? flags : <s>{flags}</s>}</code>
+            <p className="tm-set-desc">
+              <code className="wrap-anywhere">{checked ? flags : <s>{flags}</s>}</code>
+            </p>
           </div>
           <Switch
             aria-label={"YOLO for " + name}
