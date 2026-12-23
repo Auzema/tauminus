@@ -4,7 +4,8 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use tauminus_domain::agent_status::{Activity, InputKind, Source};
+use tauminus_domain::agent_status::{Activity, InputKind, Source, TurnResult};
+use tauminus_domain::osc_status::{OscScanner, OscSignal, StatusReport, StatusState};
 use tauminus_domain::{HostId, HostRef, SessionId};
 
 use super::fake::{
@@ -1372,4 +1373,204 @@ fn ssh_panes_hold_no_rows_and_focus_never_crosses_channels() {
         [(run, sid(4), 1)]
     );
     assert_eq!(changes(&mut stream).len(), 1);
+}
+
+/// A root report naming `app`.
+fn report(app: &str, state: StatusState) -> StatusReport {
+    StatusReport {
+        state,
+        question: None,
+        app: Some(app.to_owned()),
+        id: None,
+    }
+}
+
+fn row(hub: &ObservationHub) -> RunStatus {
+    let rows = hub.snapshot().rows;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    rows[0].status.clone()
+}
+
+/// A found run takes the pane's OSC 7501 reports through the status
+/// machine: activity, the kind of a request and how a turn ended, each
+/// from the report and kept apart (#1049).
+#[test]
+fn a_found_runs_status_reports_set_its_activity_kind_and_result() {
+    let producer = FakeProducer::new();
+    let generation = producer.attach(1);
+    producer.found(1, generation, "codex", 7).unwrap();
+    assert_eq!(row(&producer.hub).activity, Activity::Unknown);
+
+    let blocked = |kind| StatusState::Blocked(Some(kind));
+    let completed = Some(TurnResult::Completed);
+    let failed = Some(TurnResult::Failed);
+    let steps = [
+        (StatusState::Working, Activity::Working, None, None),
+        (
+            blocked(InputKind::Permission),
+            Activity::NeedsInput,
+            Some(InputKind::Permission),
+            None,
+        ),
+        (
+            blocked(InputKind::Question),
+            Activity::NeedsInput,
+            Some(InputKind::Question),
+            None,
+        ),
+        (
+            blocked(InputKind::SignIn),
+            Activity::NeedsInput,
+            Some(InputKind::SignIn),
+            None,
+        ),
+        (StatusState::Working, Activity::Working, None, None),
+        (StatusState::Done, Activity::Idle, None, completed),
+        (StatusState::Working, Activity::Working, None, completed),
+        (StatusState::Error, Activity::Idle, None, failed),
+        (StatusState::Clear, Activity::Unknown, None, failed),
+    ];
+    for (seq, (state, activity, kind, result)) in (1..).zip(steps) {
+        let changed = producer.status_report(1, generation, 7, &report("codex", state), seq);
+        assert_eq!(changed, Ok(true), "{state:?}");
+        let status = row(&producer.hub);
+        assert_eq!(
+            (status.activity, status.input_kind, status.result),
+            (activity, kind, result),
+            "after {state:?}"
+        );
+        assert_eq!(status.source, Some(Source::Osc7501), "after {state:?}");
+        assert_eq!(status.cli.as_str(), "codex");
+    }
+}
+
+/// A repeated or older report number changes nothing and publishes nothing.
+#[test]
+fn a_repeated_status_report_changes_nothing() {
+    let producer = FakeProducer::new();
+    let generation = producer.attach(1);
+    producer.found(1, generation, "claude-code", 7).unwrap();
+    let mut stream = producer.hub.subscribe();
+    let working = report("claude-code", StatusState::Working);
+    assert_eq!(
+        producer.status_report(1, generation, 7, &working, 5),
+        Ok(true)
+    );
+    assert_eq!(changes(&mut stream).len(), 1);
+    let idle = report("claude-code", StatusState::Idle);
+    for seq in [5, 4] {
+        assert_eq!(
+            producer.status_report(1, generation, 7, &idle, seq),
+            Ok(false)
+        );
+    }
+    assert_eq!(changes(&mut stream), []);
+    assert_eq!(row(&producer.hub).activity, Activity::Working);
+}
+
+/// A report read before the run was found, under a generation the pane has
+/// left, for another process, in a managed pane, of a child record or
+/// naming another app or none binds nothing.
+#[test]
+fn an_unbound_status_report_is_rejected() {
+    let producer = FakeProducer::new();
+    let generation = producer.attach(1);
+    let working = report("codex", StatusState::Working);
+    assert_eq!(
+        producer.status_report(1, generation, 7, &working, 1),
+        Err(Rejected::NoRun)
+    );
+
+    producer.found(1, generation, "codex", 7).unwrap();
+    assert_eq!(
+        producer.status_report(1, generation, 8, &working, 1),
+        Err(Rejected::IdentityChanged)
+    );
+    let unbound = [
+        report("claude-code", StatusState::Working),
+        StatusReport {
+            app: None,
+            ..working.clone()
+        },
+        StatusReport {
+            id: Some("worker.1".to_owned()),
+            ..working.clone()
+        },
+    ];
+    for other in &unbound {
+        assert_eq!(
+            producer.status_report(1, generation, 7, other, 1),
+            Err(Rejected::Unbound),
+            "{other:?}"
+        );
+    }
+    assert_eq!(row(&producer.hub), status("codex"));
+
+    let next = producer.exited(1, generation, 7).unwrap();
+    let done = report("codex", StatusState::Done);
+    assert_eq!(
+        producer.status_report(1, generation, 7, &done, 2),
+        Err(Rejected::StaleGeneration)
+    );
+    producer.found(1, next, "codex", 9).unwrap();
+    assert_eq!(row(&producer.hub), status("codex"));
+
+    let other = producer.attach(2);
+    producer.managed(2);
+    assert_eq!(
+        producer.status_report(2, other, 7, &working, 1),
+        Err(Rejected::Managed)
+    );
+    assert_eq!(
+        producer.status_report(3, generation, 7, &working, 1),
+        Err(Rejected::UnknownSession)
+    );
+}
+
+/// From raw output, whole or split: a query, a child record, another app's
+/// report, a malformed one, a title, OSC 9, OSC 777 and a bell give the run
+/// nothing; the root report naming its product does.
+#[test]
+fn only_a_root_report_for_the_product_reaches_the_run_from_raw_output() {
+    let noise: &[&[u8]] = &[
+        b"\x1b]7501;?\x1b\\",
+        b"\x1b]7501;state=working:app=codex:id=worker.1\x1b\\",
+        b"\x1b]7501;state=working:app=claude-code\x1b\\",
+        b"\x1b]7501;state=working:app=codex:title=\x01\x1b\\",
+        b"\x1b]7501;state=busy:app=codex\x1b\\",
+        b"\x1b]0;codex is working\x07",
+        b"\x1b]9;Approve?\x07",
+        b"\x1b]777;notify;codex;Approve?\x07",
+        b"\x07",
+    ];
+    let genuine: &[u8] = b"\x1b]7501;state=blocked:kind=question:app=codex\x1b\\";
+    for chunk in [1, 2, 5, 4096] {
+        let producer = FakeProducer::new();
+        let generation = producer.attach(1);
+        producer.found(1, generation, "codex", 7).unwrap();
+        let mut scanner = OscScanner::new();
+        let mut seq = 0;
+        let mut outcomes = Vec::new();
+        for bytes in noise.iter().chain([&genuine]) {
+            for part in bytes.chunks(chunk) {
+                for signal in scanner.feed(part) {
+                    if let OscSignal::Status(status) = signal {
+                        seq += 1;
+                        outcomes.push(producer.status_report(1, generation, 7, &status, seq));
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            outcomes,
+            [Err(Rejected::Unbound), Err(Rejected::Unbound), Ok(true)],
+            "{chunk}-byte chunks"
+        );
+        let status = row(&producer.hub);
+        assert_eq!(
+            (status.activity, status.input_kind),
+            (Activity::NeedsInput, Some(InputKind::Question)),
+            "{chunk}-byte chunks"
+        );
+    }
 }

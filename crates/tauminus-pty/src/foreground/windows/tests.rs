@@ -550,4 +550,67 @@ mod conpty {
             );
         }
     }
+
+    /// What each installed agent CLI writes to its terminal from start to
+    /// Ctrl+C with no prompt sent (#1049): every OSC by number, and what the
+    /// status scanner reads from it. Writes the raw bytes to
+    /// `TAUMINUS_CAPTURE_DIR/<id>.bin` when set.
+    #[tokio::test]
+    #[ignore = "needs the agent CLIs installed; run on Windows with --ignored"]
+    #[expect(
+        clippy::print_stdout,
+        reason = "the captures are the output, read with --nocapture"
+    )]
+    async fn agent_output_with_no_prompt_carries_no_status_report() {
+        use tauminus_domain::osc_status::{OscScanner, OscSignal};
+        const CLIS: [(&str, &str); 2] = [("claude", "claude-code"), ("codex.cmd", "codex")];
+        let dir = std::env::var_os("TAUMINUS_CAPTURE_DIR").map(std::path::PathBuf::from);
+        for (command, cli) in CLIS {
+            let pane = Pane::open().await;
+            let before = pane.output.lock().unwrap().len();
+            pane.type_line(command).await;
+            pane.until(cli, |r| matches!(r, ForegroundRead::Candidate(_)))
+                .await;
+            tokio::time::sleep(Duration::from_secs(8)).await;
+            let start = Instant::now();
+            while pane.read() != ForegroundRead::NoForeground {
+                assert!(start.elapsed() < WAIT, "{cli} did not leave");
+                pane.send("\x03").await;
+                tokio::time::sleep(Duration::from_millis(600)).await;
+            }
+            let bytes = pane.output.lock().unwrap()[before..].to_vec();
+            if let Some(dir) = &dir {
+                std::fs::write(dir.join(format!("{cli}.bin")), &bytes).unwrap();
+            }
+            let mut numbers: Vec<String> = Vec::new();
+            for at in memchr_osc(&bytes) {
+                let rest = &bytes[at + 2..];
+                let end = rest.iter().position(|b| !b.is_ascii_digit()).unwrap_or(0);
+                let number = String::from_utf8_lossy(&rest[..end]).into_owned();
+                if !numbers.contains(&number) {
+                    numbers.push(number);
+                }
+            }
+            let signals = OscScanner::new().feed(&bytes);
+            let reports = signals
+                .iter()
+                .filter(|s| matches!(s, OscSignal::Status(_)))
+                .count();
+            println!(
+                "CAPTURE {cli}: {} bytes; OSC numbers {numbers:?}; signals {signals:?}",
+                bytes.len()
+            );
+            assert_eq!(reports, 0, "{cli}: a status report with no prompt sent");
+        }
+    }
+
+    /// Where each `ESC ]` starts in `bytes`.
+    fn memchr_osc(bytes: &[u8]) -> Vec<usize> {
+        bytes
+            .windows(2)
+            .enumerate()
+            .filter(|(_, w)| *w == b"\x1b]")
+            .map(|(at, _)| at)
+            .collect()
+    }
 }

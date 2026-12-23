@@ -127,7 +127,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use tauminus_domain::agent_status::{Activity, InputKind, Source, TurnResult};
+use tauminus_domain::agent_status::{
+    Activity, AgentState, Evidence, InputKind, Source, Stamp, TurnResult,
+};
+use tauminus_domain::osc_status::StatusReport;
 use tauminus_domain::{HostRef, SessionId};
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
@@ -360,6 +363,11 @@ pub enum Rejected {
     Unobservable,
     /// The pane has a run: a badge shows only where no run does.
     HasRun,
+    /// The pane has no run: a report before one is found binds nothing.
+    NoRun,
+    /// A status report of a child record, or one whose `app` is missing or
+    /// is not the run's product.
+    Unbound,
 }
 
 /// What a [`Batch::rebind`] left the pane with.
@@ -405,6 +413,9 @@ struct Run {
     id: ObservationId,
     process: ProcessIdentity,
     status: RunStatus,
+    /// The status machine its activity evidence went through; `None` until
+    /// the first report.
+    state: Option<AgentState>,
 }
 
 impl ObservationHub {
@@ -679,6 +690,7 @@ impl Batch<'_> {
                     id,
                     process,
                     status,
+                    state: None,
                 });
                 state.runs.insert(id, session);
                 id
@@ -710,6 +722,60 @@ impl Batch<'_> {
         pane.badge = cli;
         self.badges.insert(session);
         Ok(())
+    }
+
+    /// Applies an OSC 7501 report read from the pane's output to its run
+    /// (#1049), through [`AgentState::apply`], so numbering, precedence and
+    /// the `clear` release hold as for a managed launch. `stamp` numbers the
+    /// pane's reports.
+    ///
+    /// Only a report of the root record that names the run's product in
+    /// `app` counts; the scanner never makes one of a query. Nothing else
+    /// sets an observed run's activity: a hook needs a launch key the run
+    /// never has, and screen rules, OSC 9, OSC 777, BEL, the title, silence,
+    /// output volume, process presence and exit codes are not proven on
+    /// observed runs. A report read before the run was found, under an
+    /// older generation or for another process is rejected, so output of an
+    /// earlier command never reaches a run. Returns whether the row changed.
+    ///
+    /// # Errors
+    /// [`Rejected`] as for [`Batch::report`], [`Rejected::NoRun`] without a
+    /// run and [`Rejected::Unbound`] for a child record or another app.
+    pub fn status_report(
+        &mut self,
+        session: SessionId,
+        generation: RunGeneration,
+        process: ProcessIdentity,
+        report: &StatusReport,
+        stamp: Stamp,
+    ) -> Result<bool, Rejected> {
+        let state = &mut *self.state;
+        let pane = current(&mut state.panes, &state.managed, session, generation)?;
+        let run = pane.run.as_mut().ok_or(Rejected::NoRun)?;
+        if run.process != process {
+            return Err(Rejected::IdentityChanged);
+        }
+        if report.id.is_some() || report.app.as_deref() != Some(run.status.cli.as_str()) {
+            return Err(Rejected::Unbound);
+        }
+        let next = run
+            .state
+            .unwrap_or_else(|| AgentState::discovered(stamp.at))
+            .apply(Evidence::Osc7501(stamp, report.state));
+        run.state = Some(next);
+        let status = RunStatus {
+            activity: next.activity(),
+            input_kind: next.input_kind(),
+            result: next.result(),
+            source: next.source(),
+            ..run.status.clone()
+        };
+        if status == run.status {
+            return Ok(false);
+        }
+        run.status = status;
+        self.touched.insert(run.id);
+        Ok(true)
     }
 
     /// Marks the pane's run stale: a transient read failure, a failed exit

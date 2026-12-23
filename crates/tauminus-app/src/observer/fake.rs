@@ -9,7 +9,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
-use tauminus_domain::agent_status::{Activity, Source};
+use tauminus_domain::agent_status::{Activity, HostTime, Source, Stamp};
+use tauminus_domain::osc_status::StatusReport;
 use tauminus_domain::{HostRef, SessionId};
 
 use super::{
@@ -338,6 +339,34 @@ impl FakeProducer {
         let cli = cli.map(|cli| CliId::new(cli).expect("a catalog id"));
         self.hub
             .batch(|b| b.recognize(SessionId::new(session), generation, cli))
+    }
+
+    /// An OSC 7501 report read from the pane's output for process `pid`,
+    /// numbered `seq`.
+    ///
+    /// # Errors
+    /// What the hub rejected.
+    pub fn status_report(
+        &self,
+        session: u64,
+        generation: RunGeneration,
+        pid: u32,
+        report: &StatusReport,
+        seq: u64,
+    ) -> Result<bool, Rejected> {
+        let stamp = Stamp {
+            seq,
+            at: HostTime(seq),
+        };
+        self.hub.batch(|b| {
+            b.status_report(
+                SessionId::new(session),
+                generation,
+                identity(pid),
+                report,
+                stamp,
+            )
+        })
     }
 
     /// # Errors

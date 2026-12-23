@@ -175,6 +175,10 @@ pub(super) static EVIDENCE: Evidence = Evidence {
         presence: Verdict::Native(
             "found in real PowerShell panes on ConPTY through codex.cmd; never for --help, --version or app-server; exit seen on Ctrl+C (#1114)",
         ),
-        activity: Verdict::Blocked("activity evidence is #1049's; Unknown until then"),
+        activity: Verdict::Unsupported(
+            "Unknown: no status report from start to Ctrl+C on Windows (0.179.0) or Linux \
+             (0.154.0), only titles and colour queries; screen rules are not taken for observed \
+             runs (#1049)",
+        ),
     }],
 };

@@ -150,6 +150,7 @@ inside `ObservationHub::batch`:
 | Producer call | When | Effect |
 |---|---|---|
 | `report(session, generation, process, status)` | A confirmed candidate, or new activity | Starts or updates the run |
+| `status_report(session, generation, process, report, stamp)` | An OSC 7501 report in the pane's output | Sets the run's activity (see Activity of an observed run) |
 | `mark_stale(session, generation)` | A transient read failure, a failed exit registration, a disconnect | The run stays, stale |
 | `advance(session, generation)` | A reset, a run replacement, a verified prompt return | Removes the run; new generation |
 | `exited(session, generation, process)` | An exit wait fired, or a read verified the end | As `advance`, if that process is the run or the pane has none yet |
@@ -397,8 +398,28 @@ brings its cases with its slot.
 `docs/agent-results.md` is assembled from the slots by `cargo xtask
 bindings` and checked like the bindings. Inventory, presence and activity
 are recorded separately, and each outcome is a native pass, fixtures only,
-failed, blocked or unsupported, with its reason. Activity stays blocked
-until #1049 measures it.
+failed, blocked or unsupported, with its reason.
+
+### Activity of an observed run
+
+An observed run starts with Unknown activity, and one kind of evidence can
+change it: an OSC 7501 report the pane's output carries, of the root record,
+naming the run's product in `app` (#1049). The producer hands each report to
+`status_report(session, generation, process, report, stamp)`, which runs it
+through the status machine of ADR 0037, so report numbering, precedence and
+the `clear` release hold as for a managed launch, and a request's kind and a
+turn's result stay apart from its activity. A report read before the run was
+found (`NoRun`), under a generation the pane has left, for another process,
+of a child record or naming another product or none (`Unbound`) is refused.
+
+Nothing else sets it. A hook needs the launch key an observed run never has.
+Screen rules are not taken: they were measured on managed launches, and an
+observed run gives no held-out trace that they add requests without false
+ones. OSC 9, OSC 777, BEL, the title, silence, output volume, process
+presence and exit codes prove no work and no result. The app answers no
+query: Claude Code 2.1.355 asks `OSC 7501 ; ?` at start on Windows and Linux
+and then sends no report, and Codex sends none, so both stay Unknown
+(`tests/fixtures/*/no-prompt-*.bin` in `tauminus-agents`).
 
 The sixteen expansion products (#1062 to #1077) needed three more things a
 slot can say, each still read from the product's own `--help`:

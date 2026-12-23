@@ -16,12 +16,14 @@ use std::time::{Duration, Instant};
 use tauminus_agents::pane::{PaneScreen, Sequence};
 use tauminus_agents::rules::{MAX_ROWS, Verdict};
 use tauminus_agents::{RuleBook, Screen, Tail};
+use tauminus_app::observer::Observations;
+use tauminus_app::observer::fake::{FakeProducer, status};
 use tauminus_app::ports::PaneSignal;
 use tauminus_domain::agent_gate::{Refusal, check};
 use tauminus_domain::agent_status::{
     Activity, AgentState, Evidence, HostTime, InputKind, ScreenReport,
 };
-use tauminus_domain::osc_status::StatusState;
+use tauminus_domain::osc_status::{OscScanner, OscSignal, StatusState};
 use tauminus_domain::{HostRef, TerminalSize};
 
 const PERMISSION: ScreenReport = ScreenReport::NeedsInput(Some(InputKind::Permission));
@@ -678,5 +680,63 @@ fn a_genuine_osc_7501_report_with_no_prompt_still_sets_the_status() {
         let state = applied(AgentState::launched(HostTime(0)), &out);
         assert_eq!(state.activity(), Activity::Idle, "{agent}");
         assert_eq!(check(&state), Err(Refusal::Advisory), "{agent}");
+    }
+}
+
+/// What Claude Code and Codex wrote from start to Ctrl+C with no prompt sent
+/// (#1049): `no-prompt-<version>-<os>.bin`, from a `ConPTY` pane on Windows 11
+/// and a `script` pty on Linux, with user and temporary paths rewritten.
+/// Claude asks `OSC 7501 ; ?` on both systems; neither answers, sets the title
+/// (OSC 0), prints a link (OSC 8) or asks for colours (OSC 10, 11) with a
+/// status report. Read whole and in every split, none of it is evidence, and
+/// a run the observer found keeps an Unknown activity.
+#[test]
+fn a_status_query_titles_and_links_with_no_prompt_are_no_evidence() {
+    let captures = [
+        ("claude-code", "no-prompt-2.1.355-windows.bin"),
+        ("claude-code", "no-prompt-2.1.355-linux.bin"),
+        ("codex", "no-prompt-0.179.0-windows.bin"),
+        ("codex", "no-prompt-0.154.0-linux.bin"),
+    ];
+    let size = TerminalSize::new(80, 24).unwrap();
+    for (agent, file) in captures {
+        let stream = std::fs::read(dir(agent).join(file)).unwrap();
+        if agent == "claude-code" {
+            let query = b"\x1b]7501;?";
+            assert!(
+                stream.windows(query.len()).any(|w| w == query),
+                "{file}: the capture no longer holds the query it proves"
+            );
+        }
+        for chunk in [stream.len(), 1, 2, 3, 7, 64] {
+            let mut pane = PaneScreen::new(size, agent, Arc::new(Sequence::new(1)));
+            let mut out = Vec::new();
+            for part in stream.chunks(chunk) {
+                pane.feed(part, HostTime(1), &mut out);
+            }
+            assert!(out.is_empty(), "{file} in {chunk}-byte chunks: {out:?}");
+            let state = applied(AgentState::discovered(HostTime(0)), &out);
+            assert_eq!(state.activity(), Activity::Unknown, "{file}");
+
+            // The same bytes from a pane the observer found the agent in.
+            let producer = FakeProducer::new();
+            let generation = producer.attach(1);
+            producer.found(1, generation, agent, 7).unwrap();
+            let mut scanner = OscScanner::new();
+            let mut seq = 0;
+            for part in stream.chunks(chunk) {
+                for signal in scanner.feed(part) {
+                    if let OscSignal::Status(report) = signal {
+                        seq += 1;
+                        producer
+                            .status_report(1, generation, 7, &report, seq)
+                            .unwrap();
+                    }
+                }
+            }
+            assert_eq!(seq, 0, "{file}: no status report");
+            let rows = producer.hub.snapshot().rows;
+            assert_eq!(rows[0].status, status(agent), "{file}");
+        }
     }
 }

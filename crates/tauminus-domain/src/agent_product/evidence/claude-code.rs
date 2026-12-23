@@ -164,6 +164,10 @@ pub(super) static EVIDENCE: Evidence = Evidence {
         presence: Verdict::Native(
             "found in real PowerShell panes on ConPTY: at the prompt, through cmd and after a delayed start; never for --help, --version or mcp serve; exit seen on Ctrl+C (#1114)",
         ),
-        activity: Verdict::Blocked("activity evidence is #1049's; Unknown until then"),
+        activity: Verdict::Unsupported(
+            "Unknown: no status report from start to Ctrl+C on Windows or Linux, only the \
+             query OSC 7501 ; ?, which the app does not answer; screen rules are not taken for \
+             observed runs (#1049)",
+        ),
     }],
 };
