@@ -1005,6 +1005,8 @@ it("says why found tools are left out of YOLO, with the master off and in review
     const below = view.getByText(text).element();
     const label = below.closest(".tm-set-text")?.querySelector(".tm-set-label");
     if (!label) throw new Error("no name beside " + text);
+    // Each tool is named with its icon, as the list above it.
+    expect(label.parentElement?.querySelector("svg, img")).toBeTruthy();
     expect(below.getBoundingClientRect().top).toBeGreaterThanOrEqual(
       label.getBoundingClientRect().bottom - 1,
     );

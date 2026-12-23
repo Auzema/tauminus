@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useEffect, useState } from "react";
+import { ProductIcon } from "@/design/BrandMark.tsx";
+import { AgentMark } from "@/design/icons.tsx";
 import { Button, Switch } from "@/design/index.ts";
 import type { AgentsClient, YoloExcludedView, YoloPolicyView } from "@/ipc/agents.ts";
 import type { AgentInventoryCheck } from "./use-agent-inventory.ts";
@@ -198,7 +200,13 @@ export function useLocalModes(
         )}
       </>
     ),
-    row: (group: string, name: string) => {
+    row: (group: string, name: string, product?: string) => {
+      const label = (
+        <span className="tm-set-agent-name">
+          <ProductIcon product={product} fallback={<AgentMark />} />
+          <span className="tm-set-label">{name}</span>
+        </span>
+      );
       if (!draft && !enabled) return null;
       const tool = available.find((item) => item.id.split("-")[0] === group);
       if (!tool) {
@@ -207,7 +215,7 @@ export function useLocalModes(
         return (
           <div key={left.id} className="tm-set-row">
             <div className="tm-set-text">
-              <span className="tm-set-label">{name}</span>
+              {label}
               <p className="tm-set-desc">{exclusion(left)}</p>
             </div>
           </div>
@@ -218,7 +226,7 @@ export function useLocalModes(
       return (
         <div key={tool.id} className="tm-set-row">
           <div className="tm-set-text">
-            <span className="tm-set-label">{name}</span>
+            {label}
             <p className="tm-set-desc">
               <code className="wrap-anywhere">{checked ? flags : <s>{flags}</s>}</code>
             </p>

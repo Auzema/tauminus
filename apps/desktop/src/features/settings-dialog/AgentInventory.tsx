@@ -299,7 +299,9 @@ export function AgentInventory({
           </h3>
           <div className="tm-set-rows">
             {modes.header}
-            {launchable.map((row) => (row.probe ? modes.row(row.probe.group, row.name) : null))}
+            {launchable.map((row) =>
+              row.probe ? modes.row(row.probe.group, row.name, row.product?.id) : null,
+            )}
             {modes.footer}
           </div>
         </section>
