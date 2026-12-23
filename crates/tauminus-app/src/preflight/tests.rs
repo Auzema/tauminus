@@ -3357,12 +3357,36 @@ fn no_hostile_line_ever_reaches_a_parsed_version() {
     }
 }
 
+/// The recheck before a YOLO launch also reads where each agent path leads
+/// now, so a grant sees a shim retargeted at the same path and version
+/// (#1042 W7); it never replaces the saved inventory.
 #[tokio::test]
 async fn local_agent_probe_rechecks_only_one_cli_without_replacing_saved_results() {
     use tauminus_domain::agent_launch::AgentCli;
-    let (preflight, exec) = setup(vec![output(
-        "found\tcodex\t/usr/bin/codex\tcodex-cli 0.175.0\tyes\tno\n",
-    )]);
+    let (shim, target) = if cfg!(windows) {
+        (
+            r"C:\Users\me\AppData\Roaming\npm\codex.cmd",
+            r"C:\Users\me\AppData\Roaming\npm\node_modules\@openai\codex\bin\codex.js",
+        )
+    } else {
+        (
+            "/usr/bin/codex",
+            "/usr/lib/node_modules/@openai/codex/bin/codex.js",
+        )
+    };
+    let (preflight, exec) = setup(vec![output(&format!(
+        "found\tcodex\t{shim}\tcodex-cli 0.175.0\tyes\tno\n"
+    ))]);
+    exec.agents.lock().unwrap().push_back(output(&agent_record([
+        "codex",
+        shim,
+        "ok",
+        target,
+        "script",
+        r#"{"name": "@openai/codex", "version": "0.175.0"}"#,
+        "",
+        "",
+    ])));
     assert!(
         preflight
             .local_agent_probe(AgentCli::Custom)
@@ -3375,9 +3399,12 @@ async fn local_agent_probe_rechecks_only_one_cli_without_replacing_saved_results
     assert_eq!(exec.requests.lock().unwrap().len(), 1);
     let inventory = preflight.inventory_get(&HostRef::Local).await.unwrap();
     assert_eq!(inventory.probes, [] as [ProbeResult; 0]);
-    // The recheck before a launch reads no inventory.
-    assert!(exec.agent_requests.lock().unwrap().is_empty());
-    assert_eq!(facts.agents, None);
+    assert_eq!(exec.agent_requests.lock().unwrap().len(), 1);
+    let agents = facts.agents.unwrap();
+    assert_eq!(agents.installs.len(), 1, "{agents:?}");
+    assert_eq!(agents.installs[0].paths, [shim]);
+    assert_eq!(agents.installs[0].target.as_deref(), Some(target));
+    assert_eq!(inventory.agents, None);
 }
 
 /// Holds every probe until the test lets it answer, so a test can look at the Preflight while

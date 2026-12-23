@@ -372,8 +372,11 @@ impl AgentInventory for PreflightInventory {
             let Some(current) = self.0.local_agent_probe(cli).await else {
                 return false;
             };
+            // The path, version and the file the path leads to now, as the
+            // grant recorded them: a retargeted shim needs a new review.
+            let target = policy::target(&current, found);
             policy::verified(&current, cli).as_ref() == Some(found)
-                && policy::granted(store, cli, found).await
+                && policy::granted(store, cli, found, target.as_deref()).await
         })
     }
 

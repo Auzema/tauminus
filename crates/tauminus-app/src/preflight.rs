@@ -129,8 +129,10 @@ impl Preflight {
         self.bindings.current(host).await.ok()
     }
 
-    /// Recheck only the selected local CLI before an elevated launch. Never
-    /// overwrite the displayed inventory with a partial scan.
+    /// Recheck only the selected local CLI before an elevated launch, and
+    /// read again where each agent path leads, so a grant can see a shim
+    /// that now leads elsewhere (#1042 W7). Never overwrite the displayed
+    /// inventory with a partial scan.
     pub async fn local_agent_probe(
         &self,
         cli: tauminus_domain::agent_launch::AgentCli,
@@ -151,6 +153,7 @@ impl Preflight {
             &[group],
         )
         .await;
+        agents::scan(&HostRef::Local, family, 0, &*self.exec, &mut inventory).await;
         Some(inventory)
     }
 

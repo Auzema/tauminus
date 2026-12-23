@@ -1557,6 +1557,9 @@ actions**; there is no "Update all".
   (#1040). Codex has its own list of verified releases, separate from the
   supervised one. Native consent names the computer, selected tools and consequences before
   enabling or expanding a device-only selection. Legacy defaults grant nothing.
+  A grant binds each tool's path, version and the file that path leads to; a
+  shim that leads elsewhere, at the same path and version, loses its grant at
+  review and at launch until it is confirmed again (#1042 W7).
   Session information reports the launch record or Unknown. Resume never
   inherits elevated rights. Worker and unattended launches retain mandatory
   safeguards, even for a parent with elevated rights. See ADR 0038.

@@ -4499,7 +4499,12 @@ export type YoloExclusionView =
 /**  The install reported no release number Tauminus can read. */
 "unknownVersion" | 
 /**  A release Tauminus has not verified for YOLO yet. */
-"unverifiedVersion";
+"unverifiedVersion" | 
+/**
+ *  The scan could not read which file its path leads to, so a grant
+ *  could not tell when a shim starts leading elsewhere (#1042 W7).
+ */
+"unknownTarget";
 
 export type YoloPolicyView = {
 	revision: number,

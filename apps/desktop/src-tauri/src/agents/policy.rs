@@ -7,11 +7,14 @@ use crate::ipc::{CommandError, ErrorCode};
 use crate::preflight::PreflightState;
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use tauminus_agents::launch::{YoloBlocker, yolo_args, yolo_blocker};
 use tauminus_app::ports::FoundAgent;
 use tauminus_app::state::StateStore;
 use tauminus_domain::HostRef;
+use tauminus_domain::OsFamily;
+use tauminus_domain::agent_inventory::same_path;
 use tauminus_domain::agent_launch::{AgentCli, AgentMode};
 use tauminus_domain::preflight::{CheckStatus, HostInventory};
 use tauri::State;
@@ -23,6 +26,12 @@ struct Policy {
     revision: u32,
     enabled: bool,
     selected: Vec<(String, String, Option<String>)>,
+    /// The file each selected tool's path led to when it was granted, by
+    /// id (#1042 W7). A shim retargeted at the same path and version no
+    /// longer matches. A policy saved before this field grants nothing
+    /// until it is reviewed again.
+    #[serde(default)]
+    targets: BTreeMap<String, String>,
 }
 
 #[derive(Serialize, Type, PartialEq)]
@@ -53,6 +62,9 @@ enum YoloExclusionView {
     UnknownVersion,
     /// A release Tauminus has not verified for YOLO yet.
     UnverifiedVersion,
+    /// The scan could not read which file its path leads to, so a grant
+    /// could not tell when a shim starts leading elsewhere (#1042 W7).
+    UnknownTarget,
 }
 
 impl From<YoloBlocker> for YoloExclusionView {
@@ -112,10 +124,31 @@ pub(super) fn verified(inventory: &HostInventory, cli: AgentCli) -> Option<Found
     found(inventory, cli).and_then(|(found, blocker)| blocker.is_none().then_some(found))
 }
 
+/// The file `found`'s path leads to, by the agent scan of `inventory`:
+/// the shim or link target, the program itself otherwise. `None` when the
+/// scan did not read one: such a tool is never granted.
+pub(super) fn target(inventory: &HostInventory, found: &FoundAgent) -> Option<String> {
+    let family = if cfg!(windows) {
+        OsFamily::Windows
+    } else {
+        OsFamily::Posix
+    };
+    let same = |path: &str| same_path(path, &found.executable, family);
+    inventory
+        .agents
+        .as_ref()?
+        .installs
+        .iter()
+        .find(|install| install.paths.iter().any(|path| same(path)))?
+        .target
+        .clone()
+}
+
 pub(super) async fn granted(
     store: &Arc<dyn StateStore>,
     cli: AgentCli,
     found: &FoundAgent,
+    target: Option<&str>,
 ) -> bool {
     read(store).await.is_ok_and(|(_, p)| {
         p.enabled
@@ -124,6 +157,8 @@ pub(super) async fn granted(
                 found.executable.clone(),
                 found.version.clone(),
             ))
+            && target
+                .is_some_and(|target| p.targets.get(cli.id()).map(String::as_str) == Some(target))
     })
 }
 
@@ -163,6 +198,15 @@ fn store(agents: &AgentsState) -> Result<&Arc<dyn StateStore>, CommandError> {
 }
 
 async fn view(preflight: &PreflightState, p: &Policy) -> Result<YoloPolicyView, CommandError> {
+    Ok(snapshot(preflight, p).await?.0)
+}
+
+/// The view, and the target of each available tool by id. A grant binds
+/// both, so a confirmation is refused when either moved while it was open.
+async fn snapshot(
+    preflight: &PreflightState,
+    p: &Policy,
+) -> Result<(YoloPolicyView, BTreeMap<String, String>), CommandError> {
     let (book, _) = preflight.0.as_ref().ok_or_else(stale)?;
     let inventory = book
         .inventory_get(&HostRef::Local)
@@ -170,26 +214,33 @@ async fn view(preflight: &PreflightState, p: &Policy) -> Result<YoloPolicyView, 
         .map_err(|error| failed(&error))?;
     let mut available = Vec::new();
     let mut excluded = Vec::new();
+    let mut targets = BTreeMap::new();
     for cli in AgentCli::ALL {
         let Some((found, blocker)) = found(&inventory, cli) else {
             continue;
         };
-        match blocker {
-            None => available.push(YoloToolView {
-                id: cli.id().into(),
-                path: found.executable,
-                version: found.version,
-                flags: yolo_args(cli).iter().copied().map(String::from).collect(),
-            }),
-            Some(blocker) => excluded.push(YoloExcludedView {
-                id: cli.id().into(),
-                name: cli.name().into(),
-                version: found.version,
-                reason: blocker.into(),
-            }),
-        }
+        let reason = match (blocker, target(&inventory, &found)) {
+            (None, Some(target)) => {
+                targets.insert(cli.id().to_owned(), target);
+                available.push(YoloToolView {
+                    id: cli.id().into(),
+                    path: found.executable,
+                    version: found.version,
+                    flags: yolo_args(cli).iter().copied().map(String::from).collect(),
+                });
+                continue;
+            }
+            (Some(blocker), _) => blocker.into(),
+            (None, None) => YoloExclusionView::UnknownTarget,
+        };
+        excluded.push(YoloExcludedView {
+            id: cli.id().into(),
+            name: cli.name().into(),
+            version: found.version,
+            reason,
+        });
     }
-    Ok(YoloPolicyView {
+    let view = YoloPolicyView {
         revision: p.revision,
         enabled: p.enabled,
         selected: p
@@ -198,14 +249,18 @@ async fn view(preflight: &PreflightState, p: &Policy) -> Result<YoloPolicyView, 
             .filter(|(id, path, version)| {
                 !p.enabled
                     || available.iter().any(|tool| {
-                        &tool.id == id && &tool.path == path && &tool.version == version
+                        &tool.id == id
+                            && &tool.path == path
+                            && &tool.version == version
+                            && p.targets.get(id) == targets.get(id)
                     })
             })
             .map(|(id, _, _)| id.clone())
             .collect(),
         available,
         excluded,
-    })
+    };
+    Ok((view, targets))
 }
 
 #[tauri::command]
@@ -232,12 +287,17 @@ pub(crate) async fn agent_set_host_mode(
         return Err(stale());
     }
     if enabled {
-        let current = view(&preflight, &policy).await?;
+        let (current, targets) = snapshot(&preflight, &policy).await?;
         let mut next = Vec::new();
+        let mut bound = BTreeMap::new();
         let mut names = Vec::new();
         for tool in &current.available {
             if selected.contains(&tool.id) {
                 next.push((tool.id.clone(), tool.path.clone(), tool.version.clone()));
+                bound.insert(
+                    tool.id.clone(),
+                    targets.get(&tool.id).cloned().ok_or_else(stale)?,
+                );
                 if !current.enabled || !current.selected.contains(&tool.id) {
                     names.push(AgentCli::from_id(&tool.id).ok_or_else(stale)?.name());
                 }
@@ -260,11 +320,13 @@ pub(crate) async fn agent_set_host_mode(
                     "YOLO was not confirmed.",
                 ));
             }
-            if current != view(&preflight, &policy).await? {
+            // The confirmation was for these paths, versions and targets.
+            if (current, targets) != snapshot(&preflight, &policy).await? {
                 return Err(stale());
             }
         }
         policy.selected = next;
+        policy.targets = bound;
     }
     policy.enabled = enabled;
     policy.revision = policy.revision.checked_add(1).ok_or_else(stale)?;

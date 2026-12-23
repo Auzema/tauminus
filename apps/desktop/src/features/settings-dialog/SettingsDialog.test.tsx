@@ -954,6 +954,7 @@ it("says why found tools are left out of YOLO, with the master off and in review
     excluded: [
       { id: "codex", name: "Codex", version: "0.180.0", reason: "unverifiedVersion" },
       { id: "opencode", name: "OpenCode", version: "2.6.3", reason: "noApprovalMode" },
+      { id: "claude-code", name: "Claude Code", version: "2.1.355", reason: "unknownTarget" },
     ],
   };
   const preflight = new FakeInventory();
@@ -973,6 +974,7 @@ it("says why found tools are left out of YOLO, with the master off and in review
   const why = view.getByRole("list", { name: "Not available for YOLO" });
   await expect.element(why.getByText("Codex: 0.180.0 not verified for YOLO")).toBeVisible();
   await expect.element(why.getByText("OpenCode: No approval-free mode")).toBeVisible();
+  await expect.element(why.getByText("Claude Code: Its file could not be read")).toBeVisible();
   await expect
     .element(view.getByRole("switch", { name: "YOLO for Codex" }))
     .not.toBeInTheDocument();

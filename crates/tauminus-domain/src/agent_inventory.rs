@@ -807,7 +807,10 @@ fn normal(path: &str, family: OsFamily) -> String {
     out
 }
 
-fn same_path(a: &str, b: &str, family: OsFamily) -> bool {
+/// Whether two spellings name the same path on `family`, as the inventory
+/// groups them: separators and case on Windows, doubled separators on both.
+#[must_use]
+pub fn same_path(a: &str, b: &str, family: OsFamily) -> bool {
     normal(a, family) == normal(b, family)
 }
 
