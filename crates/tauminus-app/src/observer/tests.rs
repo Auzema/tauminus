@@ -614,6 +614,8 @@ fn a_rebind_to_a_new_server_or_another_host_keeps_no_run() {
     let mut other_server = in_pane(2, 1);
     other_server.binding.instance = ConnectionInstance::new(7);
     let rebound = p.hub.batch(|b| b.rebind(sid(1), other_server)).unwrap();
+    assert!(!rebound.kept);
+    let rebound = rebound.generation;
     assert!(rebound > g);
     assert_eq!(changes(&mut stream)[0].kind, ChangeKind::Removed(id));
     assert_eq!(p.hub.snapshot().rows, []);

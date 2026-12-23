@@ -345,7 +345,9 @@ impl FakeProducer {
     /// # Errors
     /// What the hub rejected.
     pub fn rebind_to(&self, session: u64, to: PaneAttach) -> Result<RunGeneration, Rejected> {
-        self.hub.batch(|b| b.rebind(SessionId::new(session), to))
+        self.hub
+            .batch(|b| b.rebind(SessionId::new(session), to))
+            .map(|rebound| rebound.generation)
     }
 
     pub fn managed(&self, session: u64) {
