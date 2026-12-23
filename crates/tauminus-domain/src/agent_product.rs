@@ -692,13 +692,27 @@ static CATALOG: [Profile; 18] = [
     },
     // https://github.com/openai/codex: install script (no self-update
     // documented), npm, Homebrew cask `codex`; macOS, Linux and Windows.
-    // npm `bin`: `bin/codex.js` from 0.1.2504211509.
+    // npm `bin`: `bin/codex.js` from 0.1.2504211509. It starts the native
+    // `vendor/<target>/bin/codex.exe` of the platform package npm installs
+    // beside it (`@openai/codex-win32-x64` in 0.179.0), or of its own
+    // `vendor` folder when there is none (`bin/codex.js`,
+    // `findCodexExecutable`).
     Profile {
         product: AgentProduct::Codex,
         id: "codex",
         name: "Codex",
         aliases: &[primary("codex")],
-        entry_points: Fact::Known(&[node("node_modules/@openai/codex/bin/codex.js")]),
+        entry_points: Fact::Known(&[
+            node("node_modules/@openai/codex/bin/codex.js"),
+            native(
+                "node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe",
+            ),
+            native(
+                "node_modules/@openai/codex-win32-arm64/vendor/aarch64-pc-windows-msvc/bin/codex.exe",
+            ),
+            native("node_modules/@openai/codex/vendor/x86_64-pc-windows-msvc/bin/codex.exe"),
+            native("node_modules/@openai/codex/vendor/aarch64-pc-windows-msvc/bin/codex.exe"),
+        ]),
         installs: &[vendor(Fact::Unknown), npm("@openai/codex"), cask("codex")],
         platforms: ALL_THREE,
         status: Fact::Known(&[Source::Screen, Source::Osc7501]),

@@ -1,0 +1,446 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use super::*;
+
+const PWSH: &str = r"C:\Program Files\PowerShell\7\pwsh.exe";
+const CMD: &str = r"C:\Windows\System32\cmd.exe";
+const NODE: &str = r"C:\Program Files\nodejs\node.exe";
+const CLAUDE: &str = r"C:\Users\me\.local\bin\claude.exe";
+const CODEX_JS: &str = r"C:\Users\me\AppData\Roaming\npm\node_modules\@openai\codex\bin\codex.js";
+const CODEX: &str = r"C:\Users\me\AppData\Roaming\npm\node_modules\@openai\codex\node_modules\@openai\codex-win32-x64\vendor\x86_64-pc-windows-msvc\bin\codex.exe";
+const CLAUDE_JS: &str =
+    r"C:\Users\me\AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code\cli.js";
+
+/// A process tree the test sets, and what it was asked.
+#[derive(Default)]
+struct Fake {
+    /// `None`: the snapshot fails.
+    listed: Mutex<Option<Vec<Listed>>>,
+    processes: Mutex<HashMap<u32, Result<Inspected, Refused>>>,
+    signed: HashMap<String, AgentProduct>,
+    inspections: AtomicUsize,
+}
+
+impl Fake {
+    fn new() -> Self {
+        Self {
+            listed: Mutex::new(Some(Vec::new())),
+            signed: HashMap::from([(CLAUDE.to_owned(), AgentProduct::ClaudeCode)]),
+            ..Self::default()
+        }
+    }
+
+    /// Adds `pid` below `parent`, created at `created`, running `command`
+    /// (`image` and arguments, quoted as Windows would).
+    fn add(&self, pid: u32, parent: u32, created: u64, image: &str, arguments: &str) -> &Self {
+        let name = image.rsplit('\\').next().unwrap_or(image).to_owned();
+        self.listed
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .push(Listed { pid, parent, name });
+        let command_line = format!("\"{image}\" {arguments}").trim_end().to_owned();
+        self.processes.lock().unwrap().insert(
+            pid,
+            Ok(Inspected {
+                created,
+                image: image.to_owned(),
+                command_line: Some(command_line),
+            }),
+        );
+        self
+    }
+
+    fn refuse(&self, pid: u32, refused: Refused) {
+        self.processes.lock().unwrap().insert(pid, Err(refused));
+    }
+
+    fn remove(&self, pid: u32) {
+        self.listed
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .retain(|p| p.pid != pid);
+        self.processes.lock().unwrap().remove(&pid);
+    }
+}
+
+impl System for Arc<Fake> {
+    fn processes(&self) -> Option<Vec<Listed>> {
+        self.listed.lock().unwrap().clone()
+    }
+
+    fn inspect(&self, pid: u32, command_line: bool) -> Result<Inspected, Refused> {
+        self.inspections.fetch_add(1, Ordering::Relaxed);
+        let mut found = self
+            .processes
+            .lock()
+            .unwrap()
+            .get(&pid)
+            .cloned()
+            .unwrap_or(Err(Refused::Gone))?;
+        if !command_line {
+            found.command_line = None;
+        }
+        Ok(found)
+    }
+
+    fn signed_product(&self, image: &str) -> Option<AgentProduct> {
+        self.signed.get(image).copied()
+    }
+
+    fn watch(
+        &self,
+        _process: ProcessIdentity,
+        _exited: ExitCallback,
+    ) -> Result<Box<dyn ExitWatch>, ExitWatchError> {
+        Err(ExitWatchError::Gone)
+    }
+}
+
+/// A probe over `fake` with one shell, pid 100 created at 10, as a root.
+fn probe_with_shell(fake: &Arc<Fake>) -> (Probe<Arc<Fake>>, RootLease) {
+    fake.add(100, 4, 10, PWSH, "-NoLogo");
+    let probe = Probe::new(Arc::clone(fake));
+    let lease = probe.register(100).expect("the shell is inspectable");
+    (probe, lease)
+}
+
+fn read(probe: &Probe<Arc<Fake>>, lease: &RootLease) -> ForegroundRead {
+    probe.read(&[lease.root()]).remove(0)
+}
+
+fn candidate(cli: &str, pid: u32, created: u64) -> ForegroundRead {
+    ForegroundRead::Candidate(Candidate {
+        cli: CliId::new(cli).unwrap(),
+        process: ProcessIdentity::new(pid, created),
+    })
+}
+
+#[test]
+fn an_idle_shell_has_nothing_in_front() {
+    let fake = Arc::new(Fake::new());
+    let (probe, lease) = probe_with_shell(&fake);
+    assert_eq!(read(&probe, &lease), ForegroundRead::NoForeground);
+}
+
+#[test]
+fn claude_through_a_cmd_shim_is_a_candidate() {
+    let fake = Arc::new(Fake::new());
+    let (probe, lease) = probe_with_shell(&fake);
+    fake.add(200, 100, 20, CMD, "/d /s /c claude");
+    fake.add(300, 200, 30, CLAUDE, "");
+    assert_eq!(read(&probe, &lease), candidate("claude-code", 300, 30));
+    // Started straight from the shell as well.
+    fake.remove(200);
+    fake.remove(300);
+    fake.add(301, 100, 31, CLAUDE, "--model opus");
+    assert_eq!(read(&probe, &lease), candidate("claude-code", 301, 31));
+}
+
+#[test]
+fn codex_through_cmd_and_node_is_its_native_binary() {
+    let fake = Arc::new(Fake::new());
+    let (probe, lease) = probe_with_shell(&fake);
+    fake.add(200, 100, 20, CMD, "/d /s /c codex");
+    fake.add(300, 200, 30, NODE, &format!("\"{CODEX_JS}\""));
+    // Node has not started the binary yet: not Codex yet.
+    assert_eq!(read(&probe, &lease), ForegroundRead::OtherProcess);
+    fake.add(400, 300, 40, CODEX, "");
+    assert_eq!(read(&probe, &lease), candidate("codex", 400, 40));
+}
+
+#[test]
+fn the_old_npm_claude_code_runs_in_node_itself() {
+    let fake = Arc::new(Fake::new());
+    let (probe, lease) = probe_with_shell(&fake);
+    fake.add(
+        200,
+        100,
+        20,
+        NODE,
+        &format!("--no-warnings \"{CLAUDE_JS}\" --resume"),
+    );
+    assert_eq!(read(&probe, &lease), candidate("claude-code", 200, 20));
+    fake.remove(200);
+    fake.add(201, 100, 21, NODE, &format!("\"{CLAUDE_JS}\" --version"));
+    assert_eq!(read(&probe, &lease), ForegroundRead::OtherProcess);
+}
+
+#[test]
+fn an_agent_keeps_its_place_through_its_own_tool_calls() {
+    let fake = Arc::new(Fake::new());
+    let (probe, lease) = probe_with_shell(&fake);
+    fake.add(300, 100, 30, CLAUDE, "");
+    fake.add(310, 300, 31, r"C:\Program Files\Git\bin\bash.exe", "-c ls");
+    fake.add(320, 310, 32, NODE, "tool.js");
+    fake.add(330, 300, 33, CLAUDE, "mcp serve");
+    assert_eq!(read(&probe, &lease), candidate("claude-code", 300, 30));
+}
+
+#[test]
+fn two_agents_or_an_agent_beside_a_job_are_ambiguous() {
+    let fake = Arc::new(Fake::new());
+    let (probe, lease) = probe_with_shell(&fake);
+    fake.add(300, 100, 30, CLAUDE, "");
+    fake.add(310, 100, 31, CLAUDE, "");
+    assert_eq!(read(&probe, &lease), ForegroundRead::OtherProcess);
+    fake.remove(310);
+    fake.add(
+        320,
+        100,
+        32,
+        r"C:\Windows\System32\PING.EXE",
+        "-t localhost",
+    );
+    assert_eq!(read(&probe, &lease), ForegroundRead::OtherProcess);
+    fake.remove(320);
+    assert_eq!(read(&probe, &lease), candidate("claude-code", 300, 30));
+}
+
+#[test]
+fn a_same_name_program_or_an_interpreter_is_another_process() {
+    let fake = Arc::new(Fake::new());
+    let (probe, lease) = probe_with_shell(&fake);
+    // No version resource of Claude Code, and no catalog path.
+    fake.add(300, 100, 30, r"C:\tools\claude.exe", "");
+    assert_eq!(read(&probe, &lease), ForegroundRead::OtherProcess);
+    fake.remove(300);
+    fake.add(301, 100, 31, r"C:\tools\codex.exe", "");
+    assert_eq!(read(&probe, &lease), ForegroundRead::OtherProcess);
+    fake.remove(301);
+    fake.add(302, 100, 32, NODE, r"C:\work\server.js");
+    assert_eq!(read(&probe, &lease), ForegroundRead::OtherProcess);
+    fake.remove(302);
+    fake.add(
+        303,
+        100,
+        33,
+        r"C:\Python313\python.exe",
+        r"-m hermes_cli.main",
+    );
+    assert_eq!(read(&probe, &lease), ForegroundRead::OtherProcess);
+    fake.remove(303);
+    // A helper or app server named in the catalog is still one-shot.
+    fake.add(304, 100, 34, CODEX, "app-server");
+    assert_eq!(read(&probe, &lease), ForegroundRead::OtherProcess);
+}
+
+#[test]
+fn one_shot_invocations_are_never_candidates() {
+    for (image, arguments) in [
+        (CLAUDE, "--version"),
+        (CLAUDE, "-v"),
+        (CLAUDE, "--help"),
+        (CLAUDE, "-p \"summarize\""),
+        (CLAUDE, "--model opus --print=text hi"),
+        (CLAUDE, "mcp list"),
+        (CLAUDE, "doctor"),
+        (CLAUDE, "update"),
+        (CLAUDE, "--bg fix it"),
+        (CODEX, "exec \"fix the bug\""),
+        (CODEX, "e hi"),
+        (CODEX, "--version"),
+        (CODEX, "-V"),
+        (CODEX, "--help"),
+        (CODEX, "login"),
+        (CODEX, "mcp-server"),
+        (CODEX, "review"),
+    ] {
+        let fake = Arc::new(Fake::new());
+        let (probe, lease) = probe_with_shell(&fake);
+        fake.add(300, 100, 30, image, arguments);
+        assert_eq!(
+            read(&probe, &lease),
+            ForegroundRead::OtherProcess,
+            "{image} {arguments}"
+        );
+    }
+    for (image, arguments) in [
+        (CLAUDE, ""),
+        (CLAUDE, "\"fix the update script\""),
+        (CLAUDE, "attach 3"),
+        (CLAUDE, "-- --print"),
+        (CLAUDE, "--resume"),
+        (CODEX, ""),
+        (CODEX, "resume --last"),
+        (CODEX, "fork"),
+        (CODEX, "-p work"),
+        (CODEX, "\"explain exec\""),
+    ] {
+        let fake = Arc::new(Fake::new());
+        let (probe, lease) = probe_with_shell(&fake);
+        fake.add(300, 100, 30, image, arguments);
+        assert!(
+            matches!(read(&probe, &lease), ForegroundRead::Candidate(_)),
+            "{image} {arguments}"
+        );
+    }
+}
+
+#[test]
+fn a_reused_process_id_is_neither_the_shell_nor_its_child() {
+    let fake = Arc::new(Fake::new());
+    let (probe, lease) = probe_with_shell(&fake);
+    // An older process whose parent id happens to be the shell's.
+    fake.add(300, 100, 5, CLAUDE, "");
+    assert_eq!(read(&probe, &lease), ForegroundRead::NoForeground);
+    // The shell ended and its id went to a new process.
+    fake.remove(100);
+    fake.add(100, 4, 99, PWSH, "");
+    assert_eq!(
+        read(&probe, &lease),
+        ForegroundRead::Unavailable(Unavailable::RootUnknown)
+    );
+}
+
+#[test]
+fn a_parent_that_disappears_mid_read_is_not_followed() {
+    let fake = Arc::new(Fake::new());
+    let (probe, lease) = probe_with_shell(&fake);
+    fake.add(200, 100, 20, CMD, "/c claude");
+    fake.add(300, 200, 30, CLAUDE, "");
+    // Listed, then gone before it was opened.
+    fake.processes.lock().unwrap().remove(&200);
+    assert_eq!(read(&probe, &lease), ForegroundRead::NoForeground);
+    // The shell itself gone from the list: its session ended.
+    fake.remove(100);
+    assert_eq!(
+        read(&probe, &lease),
+        ForegroundRead::Unavailable(Unavailable::RootUnknown)
+    );
+}
+
+#[test]
+fn denied_and_failed_inspections_are_their_own_outcomes() {
+    let fake = Arc::new(Fake::new());
+    let (probe, lease) = probe_with_shell(&fake);
+    fake.add(300, 100, 30, CLAUDE, "");
+    fake.refuse(300, Refused::Denied);
+    assert_eq!(
+        read(&probe, &lease),
+        ForegroundRead::Unavailable(Unavailable::AccessDenied)
+    );
+    fake.refuse(300, Refused::Failed);
+    assert_eq!(
+        read(&probe, &lease),
+        ForegroundRead::Failed(ReadFailure::Identity)
+    );
+    fake.refuse(100, Refused::Denied);
+    assert_eq!(
+        read(&probe, &lease),
+        ForegroundRead::Unavailable(Unavailable::AccessDenied)
+    );
+    *fake.listed.lock().unwrap() = None;
+    assert_eq!(
+        read(&probe, &lease),
+        ForegroundRead::Failed(ReadFailure::Snapshot)
+    );
+}
+
+#[test]
+fn one_process_list_serves_every_root_of_a_batch() {
+    let fake = Arc::new(Fake::new());
+    let (probe, first) = probe_with_shell(&fake);
+    fake.add(101, 4, 11, PWSH, "");
+    fake.add(102, 4, 12, CMD, "");
+    let second = probe.register(101).unwrap();
+    let third = probe.register(102).unwrap();
+    fake.add(300, 101, 30, CLAUDE, "");
+    let unknown = ProbeRoot::new(999);
+    let reads = probe.read(&[first.root(), second.root(), unknown, third.root()]);
+    assert_eq!(probe.snapshots(), 1);
+    assert_eq!(
+        reads,
+        [
+            ForegroundRead::NoForeground,
+            candidate("claude-code", 300, 30),
+            ForegroundRead::Unavailable(Unavailable::RootUnknown),
+            ForegroundRead::NoForeground,
+        ]
+    );
+    // Roots it never minted, or whose session ended, take no list at all.
+    drop((first, second, third));
+    assert_eq!(
+        probe.read(&[unknown, ProbeRoot::new(1)]),
+        vec![ForegroundRead::Unavailable(Unavailable::RootUnknown); 2]
+    );
+    assert_eq!(probe.snapshots(), 1);
+}
+
+#[test]
+fn a_read_inspects_only_what_can_lead_to_an_agent() {
+    let fake = Arc::new(Fake::new());
+    let (probe, lease) = probe_with_shell(&fake);
+    // Unrelated processes elsewhere on the system are never opened.
+    for pid in 1000..1200 {
+        fake.add(pid, 4, 1, r"C:\Windows\System32\svchost.exe", "-k netsvcs");
+    }
+    fake.add(300, 100, 30, CLAUDE, "");
+    let before = fake.inspections.load(Ordering::Relaxed);
+    assert_eq!(read(&probe, &lease), candidate("claude-code", 300, 30));
+    // The shell, then its one child.
+    assert_eq!(fake.inspections.load(Ordering::Relaxed) - before, 2);
+}
+
+#[test]
+fn deep_or_wide_trees_stop_at_their_bounds() {
+    let fake = Arc::new(Fake::new());
+    let (probe, lease) = probe_with_shell(&fake);
+    let mut parent = 100;
+    for depth in 0..10_u32 {
+        let pid = 200 + depth;
+        fake.add(pid, parent, 20 + u64::from(depth), CMD, "/c");
+        parent = pid;
+    }
+    fake.add(400, parent, 40, CLAUDE, "");
+    assert_eq!(read(&probe, &lease), ForegroundRead::OtherProcess);
+}
+
+#[test]
+fn a_session_end_forgets_its_root() {
+    let fake = Arc::new(Fake::new());
+    let (probe, lease) = probe_with_shell(&fake);
+    let root = lease.root();
+    drop(lease);
+    assert_eq!(
+        probe.read(&[root]),
+        [ForegroundRead::Unavailable(Unavailable::RootUnknown)]
+    );
+    assert!(probe.register(12345).is_none(), "no such shell");
+}
+
+#[test]
+fn candidates_carry_catalog_ids() {
+    for product in OBSERVED {
+        assert!(CliId::new(product.id()).is_some(), "{product:?}");
+    }
+    assert_eq!(OBSERVED.map(AgentProduct::id), ["claude-code", "codex"],);
+}
+
+#[test]
+fn command_lines_split_as_the_c_runtime_does() {
+    let cases: [(&str, &[&str]); 8] = [
+        (
+            r#""C:\Program Files\x.exe" a b"#,
+            &[r"C:\Program Files\x.exe", "a", "b"],
+        ),
+        (r"x.exe  a	b ", &["x.exe", "a", "b"]),
+        (r#"x "a b" "c""d""#, &["x", "a b", r#"c"d"#]),
+        (r#"x a\\\"b"#, &["x", r#"a\"b"#]),
+        (r#"x "a\\" b"#, &["x", r"a\", "b"]),
+        (r"x C:\dir\ y", &["x", r"C:\dir\", "y"]),
+        (r"C:\a\b.exe", &[r"C:\a\b.exe"]),
+        ("", &[""]),
+    ];
+    for (line, want) in cases {
+        assert_eq!(split_command_line(line), want, "{line}");
+    }
+}

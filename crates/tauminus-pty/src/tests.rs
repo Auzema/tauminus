@@ -204,6 +204,40 @@ fn user_library_path_is_kept_outside_appimage() {
     assert!(command.get_env("LD_LIBRARY_PATH").is_some());
 }
 
+/// Only a shell a person types in, on this machine's own process tree, gets
+/// a root for the passive observer.
+#[test]
+fn only_typed_in_local_shells_are_observable() {
+    let typed = |program: Option<&str>| LocalShell {
+        program: program.map(Into::into),
+        args: Vec::new(),
+        cwd: None,
+        env: Vec::new(),
+        integration: true,
+    };
+    for program in [
+        None,
+        Some("powershell.exe"),
+        Some(r"C:\Program Files\PowerShell\7\pwsh.exe"),
+        Some(r"C:\Windows\System32\cmd.exe"),
+        Some(r"C:\Program Files\Git\bin\bash.exe"),
+    ] {
+        assert!(observable(&typed(program)), "{program:?}");
+    }
+    for program in [
+        "wsl.exe",
+        r"C:\Windows\System32\wsl.exe",
+        r"C:\Windows\System32\bash.exe",
+        "C:/Windows/Sysnative/bash.exe",
+        r"C:\Windows\System32\OpenSSH\ssh.exe",
+        "mosh-client",
+    ] {
+        assert!(!observable(&typed(Some(program))), "{program}");
+    }
+    // A transport client or an agent asks for no shell integration.
+    assert!(!observable(&shell("powershell.exe", &[])));
+}
+
 #[cfg(unix)]
 mod unix {
     use super::*;

@@ -8,6 +8,10 @@
 
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
+#[cfg(any(windows, test))]
+pub(crate) mod probe;
+#[cfg(windows)]
+pub(crate) mod windows;
 
 #[cfg(any(windows, test))]
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -36,7 +40,7 @@ fn agent(name: &str) -> Option<ForegroundAgent> {
 
 #[cfg(windows)]
 pub(crate) fn below(shell: u32) -> Foreground {
-    descendants(&processes(), shell)
+    descendants(&processes().unwrap_or_default(), shell)
 }
 
 #[cfg(target_os = "linux")]
@@ -198,13 +202,14 @@ fn descendants(processes: &[(u32, u32, String)], root: u32) -> Foreground {
     state
 }
 
-/// Every process on the system, from one Toolhelp snapshot.
+/// Every process on the system, from one Toolhelp snapshot; `None` when
+/// the snapshot could not be taken.
 #[cfg(windows)]
 #[expect(
     unsafe_code,
     reason = "Toolhelp has no safe binding in the dependency tree; the calls take a fresh entry and the snapshot's own handle"
 )]
-fn processes() -> Vec<(u32, u32, String)> {
+fn processes() -> Option<Vec<(u32, u32, String)>> {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
@@ -214,7 +219,7 @@ fn processes() -> Vec<(u32, u32, String)> {
     // SAFETY: takes plain flags and returns a handle this function owns.
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if snapshot.is_null() || snapshot == INVALID_HANDLE_VALUE {
-        return Vec::new();
+        return None;
     }
     let mut entry = PROCESSENTRY32W {
         dwSize: u32::try_from(size_of::<PROCESSENTRY32W>()).unwrap_or(u32::MAX),
@@ -239,7 +244,7 @@ fn processes() -> Vec<(u32, u32, String)> {
     }
     // SAFETY: closes the handle opened above, once.
     unsafe { CloseHandle(snapshot) };
-    found
+    Some(found)
 }
 
 #[cfg(test)]

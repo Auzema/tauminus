@@ -43,7 +43,9 @@ tokio = { workspace = true, features = ["macros", "rt", "sync", "test-util", "ti
 # Maintained by Microsoft, MIT OR Apache-2.0; preserves DACLs of captured files.
 # Toolhelp lists what runs below a shell, for the mark of an agent CLI typed in it.
 # Console clears an inherited ignore-Ctrl+C flag before a shell starts.
-windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_SystemServices"] }
+# Threading and Wdk Threading read a process's identity and command line with
+# limited rights and wait for its exit, for the passive observer (ADR 0051).
+windows-sys = { version = "0.101", features = ["Wdk_System_Threading", "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_SystemServices", "Win32_System_Threading"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 filedescriptor = "0.8.3"

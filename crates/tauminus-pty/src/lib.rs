@@ -39,9 +39,14 @@ use std::thread;
 use std::time::Duration;
 
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
+#[cfg(not(windows))]
 use tauminus_app::ports::{
-    Foreground, InputDelivery, LaunchError, PtyLauncher, TerminalEvent, TerminalInput,
-    TerminalStream, Terminator,
+    ExitCallback, ExitWatch, ExitWatchError, ForegroundRead, ObserverCapability, ProcessIdentity,
+    Unavailable, UnsupportedReason,
+};
+use tauminus_app::ports::{
+    Foreground, ForegroundProbe, InputDelivery, LaunchError, ProbeRoot, PtyLauncher, TerminalEvent,
+    TerminalInput, TerminalStream, Terminator,
 };
 use tauminus_domain::{LocalShell, TerminalSize};
 use tokio::sync::mpsc;
@@ -168,8 +173,15 @@ fn spawn(
     let read_ready = readiness.clone();
     let master = Arc::new(Mutex::new(pair.master));
     let guard = Arc::new(process::ProcessGuard::default());
+    #[cfg(windows)]
+    let root = observable(shell)
+        .then(|| child.process_id())
+        .flatten()
+        .and_then(|pid| windows_probe().register(pid));
     let terminator = PtyTerminator {
         guard: Arc::clone(&guard),
+        #[cfg(windows)]
+        root,
         killer: Mutex::new(child.clone_killer()),
         #[cfg(unix)]
         shell_pid: child.process_id().and_then(|pid| i32::try_from(pid).ok()),
@@ -241,6 +253,9 @@ struct PtyTerminator {
     /// The shell's process, whose descendants are what runs in front of it.
     #[cfg(windows)]
     shell_pid: Option<u32>,
+    /// The passive observer's root for this shell, forgotten with the session.
+    #[cfg(windows)]
+    root: Option<foreground::probe::RootLease>,
     /// Read for the terminal's foreground process group, which only Unix has.
     #[cfg(unix)]
     master: Arc<Mutex<Box<dyn MasterPty + Send>>>,
@@ -302,6 +317,90 @@ impl Terminator for PtyTerminator {
         {
             Foreground::Idle
         }
+    }
+
+    fn probe_root(&self) -> Option<ProbeRoot> {
+        #[cfg(windows)]
+        {
+            self.root.as_ref().map(foreground::probe::RootLease::root)
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    }
+}
+
+/// Whether a shell's processes are this machine's to observe: a terminal the
+/// user types in, not a transport client (it asks for no shell integration)
+/// and not WSL, whose processes live in another kernel's tree.
+#[cfg(any(windows, test))]
+fn observable(shell: &LocalShell) -> bool {
+    if !shell.integration {
+        return false;
+    }
+    let Some(program) = shell.program.as_deref() else {
+        return true;
+    };
+    let lower = program.to_ascii_lowercase().replace('/', "\\");
+    let name = lower.rsplit('\\').next().unwrap_or_default();
+    let stem = name.strip_suffix(".exe").unwrap_or(name);
+    let system = lower.contains("\\system32\\") || lower.contains("\\sysnative\\");
+    !(matches!(
+        stem,
+        "wsl" | "wslhost" | "ssh" | "mosh-client" | "plink" | "telnet"
+    ) || (stem == "bash" && system))
+}
+
+/// The process adapter for This computer's shells (ADR 0051): the one the
+/// observer reads the roots of [`Terminator::probe_root`] with. Windows has
+/// one; elsewhere it reports [`UnsupportedReason::Platform`] until its
+/// native adapter lands.
+#[must_use]
+pub fn local_probe() -> Arc<dyn ForegroundProbe> {
+    #[cfg(windows)]
+    {
+        windows_probe().clone()
+    }
+    #[cfg(not(windows))]
+    {
+        Arc::new(NoProbe)
+    }
+}
+
+#[cfg(windows)]
+type WindowsProbe = foreground::probe::Probe<foreground::windows::Win32>;
+
+#[cfg(windows)]
+fn windows_probe() -> &'static Arc<WindowsProbe> {
+    static PROBE: std::sync::OnceLock<Arc<WindowsProbe>> = std::sync::OnceLock::new();
+    PROBE.get_or_init(|| {
+        Arc::new(foreground::probe::Probe::new(
+            foreground::windows::Win32::default(),
+        ))
+    })
+}
+
+/// A platform with no native adapter yet: no root is ever minted.
+#[cfg(not(windows))]
+struct NoProbe;
+
+#[cfg(not(windows))]
+impl ForegroundProbe for NoProbe {
+    fn capability(&self) -> ObserverCapability {
+        ObserverCapability::Unsupported(UnsupportedReason::Platform)
+    }
+
+    fn read(&self, roots: &[ProbeRoot]) -> Vec<ForegroundRead> {
+        vec![ForegroundRead::Unavailable(Unavailable::RootUnknown); roots.len()]
+    }
+
+    fn watch_exit(
+        &self,
+        _process: ProcessIdentity,
+        _exited: ExitCallback,
+    ) -> Result<Box<dyn ExitWatch>, ExitWatchError> {
+        Err(ExitWatchError::Unavailable(Unavailable::RootUnknown))
     }
 }
 
