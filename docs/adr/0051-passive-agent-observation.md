@@ -363,6 +363,32 @@ authenticated distro instance with a Linux PTY and a verified foreground
 identity there, scoped by host, distro instance, session, pane and
 generation. That backend would declare its own capability.
 
+### SSH
+
+An SSH pane is unsupported, with `Remote` (#1054). A shell channel carries
+bytes, a PTY size and an exit status, and nothing about which process
+holds its foreground. The remote pid, the host's name, prompt text,
+titles and OSC marks all come from the remote side, and any program can
+print them. Learning the foreground process would take a reader on the
+host: an extra channel, an `exec` or a helper. The observer does none of
+these.
+
+So an SSH stream mints no probe root, and no saved host registers an
+observer backend. Every SSH pane is claimed for the legacy path with
+`Remote`: it holds no row, its reports are refused, and no reconnect,
+second channel on the same connection or equal pid elsewhere moves a run
+to or from it. A disconnect ends the pane's attention without being taken
+as proof that the run exited. A managed launch over SSH keeps its managed
+claim. `tauminus-ssh/tests/observer_requests.rs` records every request an
+in-process server receives while two shells on one connection print a
+spoofed title, prompt marks and an agent's name. The server gets the
+session, PTY and shell requests, and the window changes the user made.
+There is no `exec`, no subsystem and no extra channel. Supporting SSH
+needs a host backend with a verified foreground identity tied to host,
+connection instance, channel, PTY, pane and generation. That backend
+would declare its own capability. A local `ssh.exe` pane gets no root
+either.
+
 ## Consequences
 
 - #1045 and the other native adapters implement `ForegroundProbe` and

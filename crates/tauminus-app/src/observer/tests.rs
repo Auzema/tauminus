@@ -1144,3 +1144,76 @@ fn wsl_panes_hold_no_rows_and_never_take_another_panes_run() {
     assert_eq!(changed, [1]);
     assert_eq!(p.hub.snapshot().rows.len(), 1);
 }
+
+/// SSH panes (#1054). A shell channel carries no verified identity of what
+/// runs in it and no saved host registers a backend, so every SSH pane is
+/// legacy with `Remote`: equal pids on two hosts, two channels on one
+/// connection, a reconnect and a late report all leave zero rows, and
+/// nothing reaches the local pane that shares the pid.
+#[test]
+fn ssh_panes_hold_no_rows_and_focus_never_crosses_channels() {
+    let host_b = HostRef::Saved(HostId::parse("0190a8c4-1d2e-7f00-8000-000000000002").unwrap());
+    let channel = |session: u64, host: HostRef, instance: u64, pane: u64| PaneAttach {
+        binding: PaneBinding {
+            host,
+            instance: ConnectionInstance::new(instance),
+            session: sid(session),
+            pane: Some(StablePane::new(pane)),
+        },
+        root: None,
+        managed: false,
+    };
+    let p = FakeProducer::new();
+    let mut stream = p.hub.subscribe();
+    let remote_claim = DetectorClaim::Legacy(UnsupportedReason::Remote);
+    // Two channels on one connection to host A, one on host B.
+    assert_eq!(p.hub.claim(channel(1, remote(), 9, 1)), remote_claim);
+    assert_eq!(p.hub.claim(channel(2, remote(), 9, 2)), remote_claim);
+    assert_eq!(p.hub.claim(channel(3, host_b.clone(), 4, 1)), remote_claim);
+    // The local pane runs a verified agent under the same pid.
+    let local_run = p.attach(4);
+    let run = p.found(4, local_run, "claude-code", 42).unwrap();
+    for session in [1, 2, 3] {
+        assert_eq!(
+            p.found(session, local_run, "claude-code", 42),
+            Err(Rejected::UnknownSession)
+        );
+        assert_eq!(p.stale(session, local_run), Err(Rejected::UnknownSession));
+        assert_eq!(
+            p.exited(session, local_run, 42),
+            Err(Rejected::UnknownSession)
+        );
+    }
+    // No SSH pane can move onto the local pane, nor the local pane onto one.
+    assert_eq!(
+        p.rebind_to(1, channel(5, remote(), 10, 1)),
+        Err(Rejected::UnknownSession)
+    );
+    assert_eq!(
+        p.rebind_to(4, channel(6, remote(), 9, 1)),
+        Err(Rejected::OtherHost)
+    );
+    // A reconnect gives a new connection instance and session: still
+    // legacy, and a report from before it is refused.
+    p.hub.release(sid(1));
+    assert_eq!(p.hub.claim(channel(7, remote(), 10, 1)), remote_claim);
+    assert_eq!(
+        p.found(7, RunGeneration::new(1), "codex", 42),
+        Err(Rejected::UnknownSession)
+    );
+    // A managed agent launched over SSH keeps its managed controls.
+    let managed_ssh = PaneAttach {
+        managed: true,
+        ..channel(8, host_b, 4, 2)
+    };
+    assert_eq!(p.hub.claim(managed_ssh), DetectorClaim::Managed);
+    // The local run is the only row, untouched by any of it.
+    let rows = p.hub.snapshot().rows;
+    assert_eq!(
+        rows.iter()
+            .map(|r| (r.id, r.session, r.revision))
+            .collect::<Vec<_>>(),
+        [(run, sid(4), 1)]
+    );
+    assert_eq!(changes(&mut stream).len(), 1);
+}
