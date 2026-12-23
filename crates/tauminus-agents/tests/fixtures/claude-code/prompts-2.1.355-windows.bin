@@ -1,0 +1,113 @@
+[6n[?9001h[?1004h[m]0;C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe[?25hPS C:\Users\me\AppData\Local\Temp\tauminus-probe-28908> [?25l[93mclaude [90m--permission-mode[m [37mdefault
+[?25h[m]0;claude[?2004h[?2031h[?1004h[>0q[?u]7501;?[?25l
+────────────────────────────────────────────────────────────────────────────────[5;2HTrust[1Cthis[1Cfolder?[7;2HC:\Users\me\AppData\Local\Temp\tauminus-probe-28908[9;2HFiles[1Chere[1Ccan[1Crun[1Ccode[1Cwithout[1Casking.]8;id=u-tq3bj3%8716821836583597276;https://code.claude.com/docs/en/permissions#project-allow-rules-and-workspace-trust\[10;2HLearn more: https://code.claude.com/docs/en/permissions]8;;\[12;2H❯[1CNo,[1Cexit[13;4HYes,[1CI[1Ctrust[1Cthis[1Cfolder[15;2Henter[1Cto[1Cconfirm[1C·[1Cesc[1Cto[1Ccancel[?2004h[12;2H [13;2H❯[>4m[?2031l[?2004l[3;1H[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K[80C[?2004h[?2031h[?1004h]0;Claude Code[?1049h[2J[?1000h[?1002h[?1003h[?1006h[H[K
+ ▐▛███▛█   Claude Code v2.1.355[K
+▝▜██████▀  Opus 5.6 with medium effort · Claude Team[K
+ ▝▝   ▝▝   ~\AppData\Local\Temp\tauminus-probe-28908[K
+[K
+  ✉ You've got mail · a letter from the Claude Code team · /letter to open      
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+────────────────────────────────────────────────────────────────────────────────❯ Try "fix lint errors"[K
+────────────────────────────────────────────────────────────────────────────────
+[K
+  ⏸ manual mode on[K[21;3H[?25h]0;✳ Claude Code[>0q[?25l[24;3H![1C87 new[1Cfeatures[1C·[1C/changelog[1C·[1C↓[1Cto[1Csee[1Call[21;3H[?25h[?25l[24;3H⏸[1Cmanual[1Cmode on · ← 1 [1Cgent[K[21;3H[?25h[?2004h[?1000h[?1002h[?1003h[?1006h[?25lReply with just the word[1Cok.[24;20H[K[21;31H[?25h[?25l[8;1H❯[1CReply[1Cwith[1Cjust[1Cthe[1Cword[1Cok.[18;1H*[1CImagining…[21;3H[K[24;20H·[1Cesc[1Cto[1Cinterrupt[1C·[1C←[1C1[1Cagent[21;3H[?25h]0;◐ Claude Code[?25l[18;1H✢[21;3H[?25h[?25l[18;1H·[21;3H[?25h[?25l[18;1H✢[21;3H[?25h[?25l[18;1H*[21;3H[?25h]0;◐ Ok[?25l[18;1H✶[21;3H[?25h]0;◑ Ok[?25l[18;1H✻[21;3H[?25h[?25l[18;1H✽[21;3H[?25h[?25l[18;1H✻[21;3H[?25h[?25l[10;1H●[1Cok[21;3H[?25h[?25l[18;14H(running[1CStop[1Chook[1C·[1C1s)[21;3H[?25h[?25l[12;1H✻[1CWorked[1Cfor[1C1s[1C·[1Cdone[1C8:50[1CPM[18;1H[K[24;22H← 1[1Cagent[K[21;3H[?25h]0;✳ Ok[?2004h[?1000h[?1002h[?1003h[?1006h[?25lCreate[1Ca[1Cfile[1Cnamed[1Cprobe.txt[1Cthat[1Ccontains[1Cok.[24;20H[K[21;50H[?25h[?25l[14;1H❯[1CCreate[1Ca[1Cfile[1Cnamed[1Cprobe.txt[1Cthat[1Ccontains[1Cok.[17;1H*[1CShimmying…[18;3H⎿[1C Tip:[1CRun[1C/doctor[1Cprompt-audit[1Cto[1Ctune[1CCLAUDE.md[1Cand[1Cskills[1Cfor[1COpus[1C5.6[21;3H[K[24;20H·[1Cesc[1Cto[1Cinterrupt[1C·[1C←[1C1[1Cagent[21;3H[?25h]0;◑ Ok[?25l[17;1H✢[21;3H[?25h[?25l[17;1H·[21;3H[?25h[?25l[17;1H✢[21;3H[?25h[?25l[17;1H*[21;3H[?25h[?25l[17;1H✶[21;3H[?25h]0;◐ Ok[?25l[17;1H✻[21;3H[?25h[?25l[17;1H✽[21;3H[?25h[?25l[1;2H▐▛███▛█[3CClaude[1CCode[1Cv2.1.355
+▝▜█[3C█[1C▀[2COpus 5.6 with medium[1Ceffort[1C·[1CClaude[1CTeam
+ ▝▝   ▝▝ [2C~\AppData\Local\Temp\tauminus-probe-28908[4;2H[K[5;3H✉[1CYou've[1Cgot[1Cmail[1C·[1Ca[1Cletter[1Cfrom[1Cthe[1CClaude[1CCode[1Cteam[1C·[1C/letter[1Cto[1Copen[6;3H[K
+❯[1CReply[1Cwith[1Cjust[1Cthe[1Cword[1Cok.
+[K
+●[1Cok
+[K
+✻[1CWorked[1Cfor[1C1s[1C·[1Cdone[1C8:50[1CPM
+[K
+❯[1CCreate[1Ca[1Cfile[1Cnamed[1Cprobe.txt[1Cthat[1Ccontains[1Cok.
+[K
+●[1CWrite(probe.txt)[17;14H(running[1CPreToolUse[1Chook[1C·[1C1s)[21;3H[?25h[?25l[1;2H[K
+❯ Reply with just the word ok.[K[3;2H[K
+●[1Cok[5;3H[K
+✻[1CWorked[1Cfor[1C1s[1C·[1Cdone[1C8:50[1CPM
+[K
+❯[1CCreate[1Ca[1Cfile[1Cnamed[1Cprobe.txt[1Cthat[1Ccontains[1Cok.
+[K
+●[1CWrite(probe.txt)
+[K
+──────────────────────────────────────────────────────────────────────────────── Create file[K[14;2Hprobe.txt
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌[16;3H1[1Cok
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌[18;2HDo[1Cyou want to create probe.txt?[K[19;2H❯[1C1.[1CYes
+   2. Yes, and switch to accept edits (auto-approve file edits and common file    [4Ccommands)[1Cfor[1Cthis[1Csession[1C(shift+tab)
+   3. No                                                                        [24;2Htab to [1Cmend ·[1Cctrl+x r[4Crepo[1Ct unwanted[1Cprompt[1C·[1Cesc[1Cto[1Ccancel]0;✳ Ok[?2004h[?1000h[?1002h[?1003h[?1006h[11;3H⎿[1C Rejected[1Cwrite[1Cto[1Cprobe.txt
+      1 ok                                                                      [13;2H[K
+[K
+                                                                                [16;3H[K
+                                                                                [18;2H[K
+ [1C  [1C   [31C✔[1CUpdate[1Cinstalled[1C·[1CRestart[1Cto[1Cupdate
+────────────────────────────────────────────────────────────────────────────────❯ [4C[K
+────────────────────────────────────────────────────────────────────────────────[24;2H ⏸ manu[1Cl mode[1Con · ←[1C1[1Cagent[K[21;3H[?25h[?25l[2;1H ▐▛███▛█   Cla[1Cde[1CCode v2.1.355
+▝▜██████▀[2COpus[1C5.6[1Cwith[1Cmedium[1Ceffort[1C·[1CClaude[1CTeam
+ ▝▝ [2C▝▝[3C~\AppData\Local\Temp\tauminus-probe-28908[6;1H [1C✉ You've got mail · a letter[1Cfrom[1Cthe[1CClaude[1CCode[1Cteam[1C·[1C/letter[1Cto[1Copen[8;3HReply with just the[1Cword ok.[K[10;3Hok[K[11;3H[K
+✻[1CWorked for[1C1s[1C·[1Cdone[1C8:50[1CPM[14;1H❯[1CCreate[1Ca[1Cfile[1Cnamed[1Cprobe.txt[1Cthat[1Ccontains[1Cok.[16;1H●[1CWrite(probe.txt)[17;3H⎿[1C Rejected[1Cwrite[1Cto[1Cprobe.txt[18;7H1[1Cok[21;3H[?25h[?2004h[?1000h[?1002h[?1003h[?1006h[?25lCount[1Cfrom[1C1[1Cto[1C400,[1Cone[1Cnumber[1Cper[1Cline,[1Cslowly.[24;20H[K[21;52H[?25h[?25l[2;2H[K
+❯ Reply with just the word ok.[K[4;2H[K
+●[1Cok[6;3H[K
+✻[1CWorked[1Cfor[1C1s[1C·[1Cdone[1C8:50[1CPM
+[K
+❯[1CCreate[1Ca[1Cfile[1Cnamed[1Cprobe.txt[1Cthat[1Ccontains[1Cok.
+[K
+●[1CWrite(probe.txt)
+ [1C⎿  R[1Cjected write to[1Cprobe.txt[13;7H1[1Cok
+[K
+❯[1CCount[1Cfrom[1C1[1Cto[1C400,[1Cone[1Cnumber[1Cper[1Cline,[1Cslowly.
+[K
+✻[1CFlibbertigibbeting…                                                           [18;3H⎿[1C Tip: Use[1C/memory[1Cto[1Cview[1Cand[1Cmanage[1CClaude[1Cmemory[21;3H[K[24;20H·[1Cesc[1Cto[1Cinterrupt[1C·[1C←[1C1[1Cagent[21;3H[?25h]0;◐ Ok[?25l[17;1H✽[21;3H[?25h[?25l[17;1H✻[21;3H[?25h[?25l[17;1H✶[21;3H[?25h[?25l[17;1H*[21;3H[?25h[?25l[17;1H✢[21;3H[?25h]0;◑ Ok[?25l[17;1H·[21;3H[?25h[?25l[17;1H✢[21;3H[?25h[?25l[17;1H*[21;3H[?25h[?25l[17;1H✶[21;3H[?25h]0;◐ Ok[?25l[17;1H✻[21;3H[?25h[?25l[17;1H✽[21;3H[?25h[?25l[17;1H✻[21;3H[?25h[?25l[17;1H✶[21;3H[?25h[?25l[17;1H*[21;3H[?25h]0;◑ Ok[?25l[17;1H✢[21;3H[?25h[?25l[17;1H·[21;3H[?25h[?25l[17;1H✢[21;3H[?25h[?25l[17;1H*[21;3H[?25h]0;◐ Ok[?25l[17;1H✶[21;3H[?25h[?25l[17;1H✻[21;3H[?25h[?25l[17;1H✽[21;3H[?25h[?25l[17;1H✻[21;3H[?25h[?25l[17;1H✶[21;3H[?25h]0;◑ Ok[?25l[17;1H*[21;3H[?25h[?25l[17;1H✢[21;3H[?25h[?25l[17;1H·[21;3H[?25h[?25l[17;1H✢[21;3H[?25h[?25l[1;3H385[2;3H386
+ [1C387[K[4;3H388
+ [1C389[6;3H390
+ [1C391[K[8;3H392
+ [1C393[K[10;3H394
+ [1C395[K[12;3H396                                                                           [13;3H397[1C[K[14;3H398
+ [1C399                                                                           [16;3H400
+                                                                                ✢[1CFlibbertigibbeting…[1C(running Stop hook[1C· 5s ·[1C↓ 801 tokens)[21;3H[?25h[?25l[18;1H✻[1CWorked for 5s · done 8:51 PM[1C[K[24;22H← 1[1Cagent[K[21;3H]0;✳ Ok[?25h[?2004h[?1000h[?1002h[?1003h[?1006h[?2004h[?1000h[?1002h[?1003h[?1006h[?25l[24;3Hctrl+c again t[1C exit[1C[K[21;3H[?25h[?1006l[?1003l[?1002l[?1000l[?1006l[?1003l[?1002l[?1000l[?1049l[>4m[>4m[?2031l[?2004l[?1016l[?25l[HPS C:\Users\me\AppData\Local\Temp\tauminus-probe-28908> [93mclaude [90m--permission-mode[m [37mdefault[K[m
+[K
+Resume this session with:[K
+claude --permission-mode default --resume 00000000-0000-0000-0000-000000000000  
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K[6;1H]0;[?25h]0;C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exePS C:\Users\me\AppData\Local\Temp\tauminus-probe-28908> 

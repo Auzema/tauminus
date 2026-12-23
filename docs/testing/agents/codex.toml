@@ -10,4 +10,13 @@ version = "codex-cli 0.179.0"
 source = "npm @openai/codex"
 inventory = { outcome = "pass", detail = "confirmed by its npm entry point; version 0.179.0 and source npm from package.json; .cmd and .ps1 shims are one install" }
 presence = { outcome = "blocked", detail = "needs the passive observer (#1046) and its catalog wiring (#1050), not merged" }
-activity = { outcome = "unsupported", detail = "no status report from start to Ctrl+C on Windows or Linux, only titles and colour queries; screen rules are not taken for observed runs (#1049); shown as Unknown" }
+activity = { outcome = "blocked", detail = "no status report from start to Ctrl+C with no prompt sent, on Windows or Linux; measured through prompts on 0.180.0 (#1049)" }
+
+[[run]]
+os = "Windows 11 Pro 10.0.26300"
+date = "2026-12-23"
+version = "codex-cli 0.180.0"
+source = "npm @openai/codex"
+inventory = { outcome = "blocked", detail = "not run again on 0.180.0; 0.179.0 passed" }
+presence = { outcome = "blocked", detail = "needs the passive observer (#1046) and its catalog wiring (#1050), not merged" }
+activity = { outcome = "blocked", detail = "OSC 7501 of the root record reports idle, working, done and the release natively, and an interrupted turn as working then idle (fixture prompts-0.180.0-windows.bin); a permission request needs the Windows sandbox set up and no error was produced, so not every state has passed; an update offer's child record (startup/update, on 0.179.0) sets nothing (#1049); shown as Unknown until the observer is wired (#1050)" }

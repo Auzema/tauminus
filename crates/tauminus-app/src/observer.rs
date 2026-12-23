@@ -130,7 +130,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use tauminus_domain::agent_status::{
     Activity, AgentState, Evidence, InputKind, Source, Stamp, TurnResult,
 };
-use tauminus_domain::osc_status::StatusReport;
+use tauminus_domain::osc_status::{StatusReport, StatusState};
 use tauminus_domain::{HostRef, SessionId};
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
@@ -730,7 +730,9 @@ impl Batch<'_> {
     /// pane's reports.
     ///
     /// Only a report of the root record that names the run's product in
-    /// `app` counts; the scanner never makes one of a query. Nothing else
+    /// `app` counts, and the root record's release, which Codex sends with
+    /// no `app` when it exits: it can only make the activity Unknown. The
+    /// scanner never makes a report of a query. Nothing else
     /// sets an observed run's activity: a hook needs a launch key the run
     /// never has, and screen rules, OSC 9, OSC 777, BEL, the title, silence,
     /// output volume, process presence and exit codes are not proven on
@@ -755,7 +757,10 @@ impl Batch<'_> {
         if run.process != process {
             return Err(Rejected::IdentityChanged);
         }
-        if report.id.is_some() || report.app.as_deref() != Some(run.status.cli.as_str()) {
+        let release = report.state == StatusState::Clear && report.app.is_none();
+        if report.id.is_some()
+            || !(release || report.app.as_deref() == Some(run.status.cli.as_str()))
+        {
             return Err(Rejected::Unbound);
         }
         let next = run

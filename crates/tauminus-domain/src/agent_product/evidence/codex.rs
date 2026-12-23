@@ -176,10 +176,21 @@ pub(super) static EVIDENCE: Evidence = Evidence {
         presence: Verdict::Native(
             "found in real PowerShell panes on ConPTY through codex.cmd; never for --help, --version or app-server; exit seen on Ctrl+C (#1114)",
         ),
-        activity: Verdict::Unsupported(
-            "Unknown: no status report from start to Ctrl+C on Windows (0.179.0) or Linux \
-             (0.154.0), only titles and colour queries; screen rules are not taken for observed \
-             runs (#1049)",
+        activity: Verdict::Blocked(
+            "no status report from start to Ctrl+C with no prompt sent (0.179.0, and 0.154.0 on \
+             Linux); measured through prompts on 0.180.0, below (#1049)",
+        ),
+    }, Outcome {
+        os: Platform::Windows,
+        os_version: "11 Pro 10.0.26300",
+        version: "0.180.0",
+        inventory: Verdict::Blocked("not run again on 0.180.0; 0.179.0 passed"),
+        presence: Verdict::Blocked("not run again on 0.180.0; 0.179.0 passed"),
+        activity: Verdict::Blocked(
+            "OSC 7501 of the root record reports idle, working, done and the release natively, \
+             and an interrupted turn as working then idle; a permission request needs the \
+             Windows sandbox set up and no error was produced, so not every state has passed; \
+             an update offer's child record (startup/update, on 0.179.0) sets nothing (#1049)",
         ),
     }],
 };

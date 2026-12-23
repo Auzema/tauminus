@@ -166,9 +166,10 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             "found in real PowerShell panes on ConPTY: at the prompt, through cmd and after a delayed start; never for --help, --version or mcp serve; exit seen on Ctrl+C (#1114)",
         ),
         activity: Verdict::Unsupported(
-            "Unknown: no status report from start to Ctrl+C on Windows or Linux, only the \
-             query OSC 7501 ; ?, which the app does not answer; screen rules are not taken for \
-             observed runs (#1049)",
+            "Unknown: no status report from start to Ctrl+C on Windows or Linux, nor through \
+             an answer, a refused permission request and an interrupted task on Windows; only \
+             the query OSC 7501 ; ?, which the app does not answer, and spinner titles; screen \
+             rules are not taken for observed runs (#1049)",
         ),
     }],
 };

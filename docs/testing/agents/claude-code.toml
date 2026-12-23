@@ -10,4 +10,4 @@ version = "2.1.355 (Claude Code)"
 source = "native installer, ~\\.local\\bin\\claude.exe"
 inventory = { outcome = "pass", detail = "confirmed by its version resource (Claude Code 2.1.355); source unknown, as ~\\.local\\bin is a shared folder" }
 presence = { outcome = "blocked", detail = "needs the passive observer (#1046) and its catalog wiring (#1050), not merged" }
-activity = { outcome = "unsupported", detail = "no status report from start to Ctrl+C on Windows or Linux, only the query OSC 7501 ; ?, which the app does not answer; screen rules are not taken for observed runs (#1049); shown as Unknown" }
+activity = { outcome = "unsupported", detail = "no status report from start to Ctrl+C on Windows or Linux, nor through an answer, a refused permission request and an interrupted task on Windows (fixture prompts-2.1.355-windows.bin); only the query OSC 7501 ; ?, which the app does not answer, and spinner titles; screen rules are not taken for observed runs (#1049); shown as Unknown" }

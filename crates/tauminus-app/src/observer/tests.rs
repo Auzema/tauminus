@@ -1468,6 +1468,46 @@ fn a_repeated_status_report_changes_nothing() {
     assert_eq!(row(&producer.hub).activity, Activity::Working);
 }
 
+/// The root record's release with no `app`, as Codex sends it on exit,
+/// releases the run's activity to Unknown; a release of a child record, or
+/// any other state with no `app`, does not (#1049).
+#[test]
+fn a_release_with_no_app_makes_the_activity_unknown() {
+    let producer = FakeProducer::new();
+    let generation = producer.attach(1);
+    producer.found(1, generation, "codex", 7).unwrap();
+    let working = report("codex", StatusState::Working);
+    assert_eq!(
+        producer.status_report(1, generation, 7, &working, 1),
+        Ok(true)
+    );
+    let bare = |state| StatusReport {
+        state,
+        question: None,
+        app: None,
+        id: None,
+    };
+    for (seq, other) in (2..).zip([
+        bare(StatusState::Idle),
+        StatusReport {
+            id: Some("startup/update".to_owned()),
+            ..bare(StatusState::Clear)
+        },
+    ]) {
+        assert_eq!(
+            producer.status_report(1, generation, 7, &other, seq),
+            Err(Rejected::Unbound),
+            "{other:?}"
+        );
+    }
+    assert_eq!(row(&producer.hub).activity, Activity::Working);
+    assert_eq!(
+        producer.status_report(1, generation, 7, &bare(StatusState::Clear), 4),
+        Ok(true)
+    );
+    assert_eq!(row(&producer.hub).activity, Activity::Unknown);
+}
+
 /// A report read before the run was found, under a generation the pane has
 /// left, for another process, in a managed pane, of a child record or
 /// naming another app or none binds nothing.

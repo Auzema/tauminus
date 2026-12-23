@@ -604,6 +604,126 @@ mod conpty {
         }
     }
 
+    /// One step of a scripted session: what to send, then how long to wait,
+    /// and the name of the phase that wait covers.
+    struct Step {
+        send: &'static str,
+        wait: u64,
+        phase: &'static str,
+    }
+
+    const fn step(send: &'static str, wait: u64, phase: &'static str) -> Step {
+        Step { send, wait, phase }
+    }
+
+    /// What Claude Code and Codex write through short prompts (#1049): the
+    /// folder trust question, an answer, a permission request that is
+    /// refused, and an interrupted task. Sends paid prompts to the signed-in
+    /// accounts, so it runs only with `TAUMINUS_PROMPTS=1`. Writes each
+    /// session's bytes to `TAUMINUS_CAPTURE_DIR/<id>-prompts.bin`, and the
+    /// byte offset where each phase starts to `<id>-prompts.phases`.
+    #[tokio::test]
+    #[ignore = "sends paid prompts; set TAUMINUS_PROMPTS=1 and run with --ignored"]
+    #[expect(
+        clippy::print_stdout,
+        reason = "the captures are the output, read with --nocapture"
+    )]
+    async fn agent_output_through_short_prompts() {
+        use tauminus_domain::osc_status::OscScanner;
+        const ENTER: &str = "\r";
+        const ESC: &str = "\x1b";
+        const DOWN: &str = "\x1b[B";
+        // Folder trust is answered "Yes" (second choice); an update offer
+        // is skipped with Escape, never accepted.
+        let claude: &[Step] = &[
+            // The default mode, whatever the user's own setting, so a write
+            // asks for permission.
+            step("claude --permission-mode default\r", 8, "trust question"),
+            step(DOWN, 1, "trust choice"),
+            step(ENTER, 8, "started"),
+            step("Reply with just the word ok.", 1, "typed"),
+            step(ENTER, 25, "answer"),
+            step(
+                "Create a file named probe.txt that contains ok.",
+                1,
+                "typed",
+            ),
+            step(ENTER, 30, "permission"),
+            step(ESC, 6, "refused"),
+            step(
+                "Count from 1 to 400, one number per line, slowly.",
+                1,
+                "typed",
+            ),
+            step(ENTER, 6, "working"),
+            step(ESC, 6, "interrupted"),
+        ];
+        let codex: &[Step] = &[
+            step("codex.cmd\r", 10, "start"),
+            step(ESC, 6, "first screen skipped"),
+            step("Reply with just the word ok.", 1, "typed"),
+            step(ENTER, 30, "answer"),
+            step("Run the command: curl -s https://example.com", 1, "typed"),
+            step(ENTER, 40, "permission"),
+            step(ESC, 6, "refused"),
+            step(
+                "Count from 1 to 400, one number per line, slowly.",
+                1,
+                "typed",
+            ),
+            step(ENTER, 6, "working"),
+            step(ESC, 6, "interrupted"),
+        ];
+        // `TAUMINUS_PROMPT_STEPS=n` runs only the first n steps, to look at
+        // a screen before sending a prompt.
+        let limit: usize = std::env::var("TAUMINUS_PROMPT_STEPS")
+            .ok()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(usize::MAX);
+        if std::env::var_os("TAUMINUS_PROMPTS").is_none() {
+            return;
+        }
+        let dir = std::env::var_os("TAUMINUS_CAPTURE_DIR").map(std::path::PathBuf::from);
+        let only = std::env::var("TAUMINUS_PROMPT_CLIS").ok();
+        for (cli, steps) in [("claude-code", claude), ("codex", codex)] {
+            if only
+                .as_deref()
+                .is_some_and(|ids| !ids.split(',').any(|id| id == cli))
+            {
+                continue;
+            }
+            let pane = Pane::open().await;
+            let before = pane.output.lock().unwrap().len();
+            let mut phases = Vec::new();
+            for Step { send, wait, phase } in steps.iter().take(limit) {
+                pane.send(send).await;
+                let at = pane.output.lock().unwrap().len() - before;
+                phases.push(format!("{at} {phase}"));
+                tokio::time::sleep(Duration::from_secs(*wait)).await;
+            }
+            let screen = pane.output.lock().unwrap()[before..].to_vec();
+            let tail = &screen[screen.len().saturating_sub(1500)..];
+            println!("SCREEN {cli}: {:?}", String::from_utf8_lossy(tail));
+            let start = Instant::now();
+            while pane.read() != ForegroundRead::NoForeground {
+                assert!(start.elapsed() < WAIT, "{cli} did not leave");
+                pane.send("\x03").await;
+                tokio::time::sleep(Duration::from_millis(600)).await;
+            }
+            let bytes = pane.output.lock().unwrap()[before..].to_vec();
+            if let Some(dir) = &dir {
+                std::fs::write(dir.join(format!("{cli}-prompts.bin")), &bytes).unwrap();
+                std::fs::write(dir.join(format!("{cli}-prompts.phases")), phases.join("\n"))
+                    .unwrap();
+            }
+            let signals = OscScanner::new().feed(&bytes);
+            println!(
+                "CAPTURE {cli}: {} bytes; phases {phases:?}; signals {signals:?}",
+                bytes.len()
+            );
+        }
+    }
+
     /// Where each `ESC ]` starts in `bytes`.
     fn memchr_osc(bytes: &[u8]) -> Vec<usize> {
         bytes

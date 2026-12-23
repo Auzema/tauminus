@@ -410,7 +410,9 @@ through the status machine of ADR 0037, so report numbering, precedence and
 the `clear` release hold as for a managed launch, and a request's kind and a
 turn's result stay apart from its activity. A report read before the run was
 found (`NoRun`), under a generation the pane has left, for another process,
-of a child record or naming another product or none (`Unbound`) is refused.
+of a child record or naming another product or none (`Unbound`) is refused,
+except the root record's release (`state=clear` with no `app`), which Codex
+0.180.0 sends when it exits: a release can only make the activity Unknown.
 
 Nothing else sets it. A hook needs the launch key an observed run never has.
 Screen rules are not taken: they were measured on managed launches, and an
