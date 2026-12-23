@@ -87,6 +87,20 @@ fn receive_on(events: &Receiver<(u32, Value)>, callback: u32) -> Value {
     }
 }
 
+/// The next `count` changes on `callback`. One wake of the stream sends what
+/// is waiting as one event, so the changes of one batch can arrive in one
+/// event or in several, as the forwarder happens to wake.
+fn changes_on(events: &Receiver<(u32, Value)>, callback: u32, count: usize) -> Vec<Value> {
+    let mut changes = Vec::new();
+    while changes.len() < count {
+        let event = receive_on(events, callback);
+        assert_eq!(event["kind"], "changes", "{event}");
+        changes.extend(event["changes"].as_array().unwrap().iter().cloned());
+    }
+    assert_eq!(changes.len(), count, "{changes:?}");
+    changes
+}
+
 /// The commands carry what a producer reports: rows, badges, the managed
 /// takeover and the claim, and never a key a managed action accepts.
 #[test]
@@ -137,8 +151,7 @@ fn a_passive_hub_reaches_the_view_through_the_commands() {
         ]})
     );
     producer.found(1, generation, "claude-code", 7).unwrap();
-    let event = receive_on(&events, CHANNEL);
-    let changes = event["changes"].as_array().unwrap();
+    let changes = changes_on(&events, CHANNEL, 2);
     assert_eq!(changes[0]["kind"], "badge");
     assert_eq!(changes[0]["cliId"], Value::Null);
     let row = changes[1]["row"].clone();
