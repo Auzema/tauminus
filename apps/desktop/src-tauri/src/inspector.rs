@@ -15,6 +15,7 @@ use std::sync::Arc;
 use tauminus_app::{ProjectFiles, project_git::ProjectGit};
 use tauri::{Manager, State, ipc::Channel};
 
+pub(crate) mod folder;
 pub(crate) mod pager;
 pub(crate) mod ports;
 
@@ -233,7 +234,7 @@ impl InspectorReadScope {
         channel: &Channel<OutputChunk>,
     ) -> Result<fs::FsReadView, CommandError> {
         self.check(current, context)?;
-        fs::read_in_scope(files, current, path, None, channel).await
+        fs::read_in_scope(files, current, path, None, channel, fs::fs_error).await
     }
     async fn range(
         &self,
@@ -245,7 +246,16 @@ impl InspectorReadScope {
         channel: &Channel<OutputChunk>,
     ) -> Result<fs::FsRangeView, CommandError> {
         self.check(current, context)?;
-        fs::range_in_scope(files, current, path, range.offset, range.length, channel).await
+        fs::range_in_scope(
+            files,
+            current,
+            path,
+            range.offset,
+            range.length,
+            channel,
+            fs::fs_error,
+        )
+        .await
     }
 }
 
@@ -650,8 +660,8 @@ pub(crate) async fn inspector_read<R: tauri::Runtime>(
 #[derive(Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct InspectorRange {
-    offset: f64,
-    length: f64,
+    pub(super) offset: f64,
+    pub(super) length: f64,
 }
 
 #[tauri::command]

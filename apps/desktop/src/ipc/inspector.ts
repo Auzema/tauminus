@@ -118,6 +118,62 @@ export interface InspectorClient {
     path: string,
   ): Promise<{ readonly path: string; readonly directory: boolean }>;
   reveal(this: void, project: string, path: string): Promise<void>;
+  /**
+   * The project's root with its links resolved, as a shell in it reports
+   * it; rejected while the host cannot resolve it (not connected yet).
+   */
+  projectRoot?(this: void, project: string): Promise<string>;
+  /**
+   * `scope.root`, a shell folder the project's roots do not contain as
+   * text, with its links resolved and in the disk's letter case, so the
+   * project's own folder spelled another way is told apart from a folder
+   * really outside. Refused as `folder` refuses it.
+   */
+  resolveFolder?(this: void, project: string, scope: InspectorReadScope): Promise<string>;
+  /**
+   * The same project's connection aimed at `scope.root`, a folder outside
+   * the project on its host, read-only; refused once the host or connection
+   * context in `scope` changed. Absent where a client cannot browse one.
+   */
+  folder?(this: void, scope: InspectorReadScope): InspectorClient;
+}
+
+/** What a folder outside the project refuses: it is shown, never changed. */
+export const FOLDER_READ_ONLY = "This folder is outside the project, so it is read-only here.";
+
+const refuse = () => Promise.reject(new Error(FOLDER_READ_ONLY));
+
+/**
+ * A read-only client for a folder outside the project. Lists, reads and
+ * links (confined to the folder) go to `browse`; everything that writes,
+ * runs Git or uses project paths is refused, and the open folders are not
+ * saved.
+ */
+export function readOnlyFolder(
+  base: Pick<InspectorClient, "context">,
+  browse: Pick<InspectorClient, "list" | "read" | "readRange" | "linkTarget">,
+): InspectorClient {
+  return {
+    context: base.context,
+    list: browse.list,
+    read: browse.read,
+    readRange: browse.readRange,
+    mutate: refuse,
+    write: refuse,
+    status: () => Promise.reject(new Error("Git is shown for projects only.")),
+    diff: refuse,
+    linkTarget: browse.linkTarget,
+    reveal: refuse,
+    // Each folder tree gets its own client and reads its open folders once,
+    // at its start, so there is nothing to keep.
+    branches: async () => ({
+      paths: [],
+      maxCount: 512,
+      maxPathBytes: 4096,
+      maxPathsBytes: 512 * 4096,
+    }),
+    saveBranches: async () => {},
+  };
 }
 
 async function unwrap<T>(
@@ -193,4 +249,42 @@ export const tauriInspector: InspectorClient = {
   reveal: async (project, path) => {
     await unwrap(commands.inspectorReveal(project, path));
   },
+  projectRoot: (project) => unwrap(commands.inspectorProjectRoot(project)),
+  resolveFolder: (project, scope) => unwrap(commands.inspectorFolderResolve(project, scope)),
+  folder: (scope) =>
+    readOnlyFolder(tauriInspector, {
+      list: (project, path) => unwrap(commands.inspectorFolderList(project, scope, path)),
+      linkTarget: (project, path) =>
+        unwrap(commands.inspectorFolderLinkTarget(project, scope, path)),
+      read: async (project, path) => {
+        const collector = createByteCollector(WHOLE_FILE_BYTES);
+        try {
+          const meta = await unwrap(
+            commands.inspectorFolderRead(project, scope, path, collector.channel),
+          );
+          return meta.kind === "text" || meta.kind === "image" || meta.kind === "pdf"
+            ? { ...meta, bytes: await collector.collect(meta.byteLength) }
+            : meta;
+        } finally {
+          collector.dispose();
+        }
+      },
+      readRange: async (project, path, offset, length) => {
+        const collector = createByteCollector(Math.min(RANGE_BYTES, length));
+        try {
+          const meta = await unwrap(
+            commands.inspectorFolderReadRange(
+              project,
+              scope,
+              path,
+              { offset, length },
+              collector.channel,
+            ),
+          );
+          return { ...meta, bytes: await collector.collect(meta.length) };
+        } finally {
+          collector.dispose();
+        }
+      },
+    }),
 };

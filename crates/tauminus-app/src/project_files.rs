@@ -424,6 +424,16 @@ impl ProjectFiles {
         Ok(path)
     }
 
+    /// The project root with every link resolved, as the host reports it: a
+    /// shell started in a project added through a link reports this path.
+    pub async fn canonical_root(
+        &self,
+        scope: &ProjectScope,
+    ) -> Result<HostPath, ProjectFilesError> {
+        let fs = self.open_root(scope).await?;
+        parse_host_path(fs.family(), &fs.canonicalize(scope.root.as_str()).await?)
+    }
+
     /// Explicit link activation resolves only a target inside the anchored project.
     /// Returning its canonical relative path lets the tree reveal the real directory
     /// rather than recursively expanding aliases (and therefore symlink loops).
@@ -439,12 +449,7 @@ impl ProjectFiles {
             return Err(ProjectFilesError::EscapesRoot);
         }
         let entry = fs.stat(resolved.as_str()).await?;
-        let relative = resolved
-            .as_str()
-            .get(root.as_str().trim_end_matches('/').len()..)
-            .ok_or(ProjectFilesError::EscapesRoot)?
-            .trim_start_matches('/')
-            .to_owned();
+        let relative = relative_below(&root, &resolved).ok_or(ProjectFilesError::EscapesRoot)?;
         Ok((relative, entry.entry.kind == EntryKind::Dir))
     }
 
@@ -2060,6 +2065,25 @@ struct ConfinedTarget {
     parent: HostPath,
     file_name: String,
     full_path: String,
+}
+
+/// `path` below `root`, which contains it, as the tree names a project
+/// path: `/` between names on every host and no leading separator, so
+/// `C:\data\a\b` below `C:\data` is `a/b`, and `C:\lib` below `C:\` is
+/// `lib`. `None` when `root`'s length does not fall on a character of `path`.
+fn relative_below(root: &HostPath, path: &HostPath) -> Option<String> {
+    let separator = match root.family() {
+        OsFamily::Posix => '/',
+        OsFamily::Windows => '\\',
+    };
+    let below = path
+        .as_str()
+        .get(root.as_str().trim_end_matches(separator).len()..)?
+        .trim_start_matches(separator);
+    Some(match root.family() {
+        OsFamily::Posix => below.to_owned(),
+        OsFamily::Windows => below.replace('\\', "/"),
+    })
 }
 
 async fn prepare_root_and_lexical(

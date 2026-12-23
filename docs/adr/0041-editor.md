@@ -601,3 +601,34 @@ the abort when a host turns guarded between steps, are deferred to
 [#814](https://github.com/KKloudTarus/tauminus/issues/814). A host tagged
 `prod` saves as any other host: auto save follows the setting, and a failed
 save still turns it to Manual save.
+
+## Amendment: a shell's folder outside the project is read-only
+
+Amended 2026-12-22 for pull request #1096, where the Files tree follows the
+focused shell into a folder outside its project. "Units and where the checks
+run" anchors local operations to the opened project directory. The view of
+such a folder is the one exception, and it keeps the same confinement around
+a different root:
+
+- The root is the folder the shell reports, an absolute path on the project's
+  host. Listing, reading and opening a link stay inside it, with the checks a
+  project root has: `..` and links that leave it are refused.
+- Nothing in it is written, renamed, deleted, copied or saved, and Git does
+  not run there. Editing needs a project.
+- Each call carries the host and connection context the view was opened in,
+  and fails once either changed.
+- On This computer a network share is refused before anything is opened,
+  including a local folder that is, or lies below, a link or junction to one.
+  The folder comes from terminal output, and opening a share sends the user's
+  Windows credentials to its server. Links are read one at a time without
+  following them, a relative target's `.` and `..` removed by text as Windows
+  removes them, and a name the check cannot read as the kernel would is
+  refused. The same check runs below a project root before a path in it is
+  resolved. A drive letter mapped to a share (`net use`) or a `subst` drive
+  over one is not covered: it reads as a local drive.
+- A folder inside the project's root with its links resolved belongs to the
+  project, so a project added through a link stays writable when the shell
+  reports the physical path. A folder outside the roots as text is resolved
+  on its host, after the share check, and belongs to the project when the
+  result lies inside the resolved root: another link to it, or another
+  letter case on a disk that ignores case.

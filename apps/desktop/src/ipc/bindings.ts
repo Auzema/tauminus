@@ -999,6 +999,34 @@ export const commands = {
 	 */
 	inspectorWrite: (request: TAURI_REQUEST) => typedError<InspectorSaveView, CommandError>(__TAURI_INVOKE("inspector_write", { request })),
 	inspectorRead: (projectId: string, scope: InspectorReadScope, path: string, onData: Channel<ArrayBuffer>) => typedError<FsReadView, CommandError>(__TAURI_INVOKE("inspector_read", { projectId, scope, path, onData })),
+	/**  Lists one folder below `scope.root`, a folder outside the project on its host. */
+	inspectorFolderList: (projectId: string, scope: InspectorReadScope, path: string) => typedError<FsListingView, CommandError>(__TAURI_INVOKE("inspector_folder_list", { projectId, scope, path })),
+	/**  Reads a file below `scope.root` for the read-only preview. */
+	inspectorFolderRead: (projectId: string, scope: InspectorReadScope, path: string, onData: Channel<ArrayBuffer>) => typedError<FsReadView, CommandError>(__TAURI_INVOKE("inspector_folder_read", { projectId, scope, path, onData })),
+	/**  Reads part of a large file below `scope.root` for the read-only preview. */
+	inspectorFolderReadRange: (projectId: string, scope: InspectorReadScope, path: string, range: InspectorRange, onData: Channel<ArrayBuffer>) => typedError<FsRangeView, CommandError>(__TAURI_INVOKE("inspector_folder_read_range", { projectId, scope, path, range, onData })),
+	/**
+	 *  Where a link below `scope.root` leads, for the tree to open: refused
+	 *  when its target is outside the folder (rule 2).
+	 */
+	inspectorFolderLinkTarget: (projectId: string, scope: InspectorReadScope, path: string) => typedError<LinkTargetView, CommandError>(__TAURI_INVOKE("inspector_folder_link_target", { projectId, scope, path })),
+	/**
+	 *  The project's root with its links resolved, so a shell that reports the
+	 *  physical path of a project added through a link stays in the project.
+	 *  An error when it cannot be resolved (the host is not connected yet, say)
+	 *  or when on This computer it would reach a network share (rule 1): the
+	 *  caller keeps the stored root for now and asks again.
+	 */
+	inspectorProjectRoot: (projectId: string) => typedError<string, CommandError>(__TAURI_INVOKE("inspector_project_root", { projectId })),
+	/**
+	 *  A shell folder outside the project as text, with its links resolved
+	 *  and in the letter case the disk keeps, so the caller can tell whether
+	 *  it is the project's own folder spelled another way (`~/work` linked to
+	 *  `/data/work`, or `~/Work` on a case-insensitive disk). Rules 1 and 4
+	 *  hold as for listing it: on This computer a folder that reaches a
+	 *  network share is refused before anything opens it.
+	 */
+	inspectorFolderResolve: (projectId: string, scope: InspectorReadScope) => typedError<string, CommandError>(__TAURI_INVOKE("inspector_folder_resolve", { projectId, scope })),
 	inspectorReadRange: (projectId: string, scope: InspectorReadScope, path: string, range: InspectorRange, onData: Channel<ArrayBuffer>) => typedError<FsRangeView, CommandError>(__TAURI_INVOKE("inspector_read_range", { projectId, scope, path, range, onData })),
 	/**
 	 *  Scan one bounded range on the backend. The caller can stop between ranges.

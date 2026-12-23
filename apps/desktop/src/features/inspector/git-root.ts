@@ -35,3 +35,15 @@ export function belowRoot(path: string, root: string): string | undefined {
   if (path.length === root.length) return "";
   return path[root.length] === "/" ? path.slice(root.length + 1) : undefined;
 }
+
+/**
+ * `path` below the first of `roots` it is inside, as `belowRoot` gives it,
+ * all three as hosts spell them; undefined when it is inside none.
+ */
+export function belowRoots(path: string, roots: readonly string[]): string | undefined {
+  for (const root of roots) {
+    const below = belowRoot(gitRoot(path), gitRoot(root));
+    if (below !== undefined) return below;
+  }
+  return undefined;
+}

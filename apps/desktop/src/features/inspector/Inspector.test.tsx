@@ -8,7 +8,7 @@ import { SessionCommandError, type SessionClient, type SessionEvents } from "@/i
 import { afterEach, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
 import { page, userEvent } from "vitest/browser";
-import { act } from "react";
+import { Activity, act, type ReactNode } from "react";
 import { Workbench } from "@/app/workbench.ts";
 import { HostToolsDialog } from "@/features/hosts/HostToolsDialog.tsx";
 import { fakeSessions } from "@/ipc/fake.ts";
@@ -20,6 +20,9 @@ import { FakeGitClient } from "@/ipc/fake-git.ts";
 import { FakeProjectFilesClient } from "@/ipc/fake-project-files.ts";
 import type { ProjectView } from "@/ipc/projects.ts";
 import type { InspectorClient, BranchSnapshot, ListeningService } from "@/ipc/inspector.ts";
+import type { AnswerSpec, PromptKind } from "@/ipc/index.ts";
+import type { ConnectionView, HostLinkClient, LinkView } from "@/ipc/host-links.ts";
+import { readOnlyFolder } from "@/ipc/inspector.ts";
 import { EditorPane } from "@/features/editor/EditorPane.tsx";
 import { EditorStore } from "@/features/editor/editor-store.ts";
 import { InspectorStore } from "./inspector-store.ts";
@@ -127,8 +130,12 @@ const listed = (rawName: string, kind: "dir" | "file") => ({
   group: null,
   sizeClass: null,
 });
-const row = (path: string) =>
-  document.querySelector<HTMLElement>(`[data-file-path="${CSS.escape(path)}"]`)!;
+/** The shown tree's elements: a project tree kept behind an outside folder is hidden. */
+const onScreen = (selector: string) =>
+  [...document.querySelectorAll<HTMLElement>(selector)].find(
+    (el) => !el.closest(".inspector-shelf[hidden]"),
+  );
+const row = (path: string) => (onScreen(`[data-file-path="${CSS.escape(path)}"]`) ?? null)!;
 
 it("does not list after a delayed branch response arrives while hidden", async () => {
   const f = await fixture();
@@ -145,8 +152,8 @@ it("does not list after a delayed branch response arrives while hidden", async (
   expect(f.client.list).not.toHaveBeenCalled();
 });
 
-const rootName = () => document.querySelector(".inspector-root-name")?.textContent;
-const rootPath = () => document.querySelector(".inspector-root-path")?.textContent;
+const rootName = () => onScreen(".inspector-root-name")?.textContent;
+const rootPath = () => onScreen(".inspector-root-path")?.textContent;
 const note = () => document.body.textContent ?? "";
 
 it("starts the tree at the folder the focused shell moved to, keeping focus where it was", async () => {
@@ -293,6 +300,622 @@ it("moves focus to the root row when Project root is pressed", async () => {
   await view.getByRole("button", { name: "Project root" }).click();
   await expect.poll(rootName).toBe("Work");
   await expect.poll(() => document.activeElement?.classList.contains("inspector-root")).toBe(true);
+});
+
+it("keeps the project's tree behind a folder outside it, and returns for its tools", async () => {
+  const f = await fixture();
+  const editor = new EditorStore();
+  const elsewhere = new FakeProjectFilesClient();
+  await elsewhere.create("p", "notes.md", "file");
+  f.client.folder = () =>
+    readOnlyFolder(f.client, {
+      list: (p, path) => elsewhere.list(p, path),
+      read: (p, path) => elsewhere.read(p, path),
+      readRange: (p, path, offset, length) => elsewhere.readRange(p, path, offset, length),
+      linkTarget: async (_p, path) => ({ path, directory: false }),
+    });
+  const shown = (followFolder?: string) => (
+    <div style={{ height: 500, width: 340 }}>
+      <Inspector {...f} project={project} visible followFolder={followFolder} editor={editor} />
+    </div>
+  );
+  const view = await render(shown("/work"));
+  await expect.poll(() => row("README")).toBeTruthy();
+  const rootLists = () => vi.mocked(f.client.list).mock.calls.filter(([, p]) => p === "").length;
+  const before = rootLists();
+
+  // Out and back: the project is not listed again.
+  await view.rerender(shown("/tmp/out"));
+  await expect.poll(rootName).toBe("out");
+  await expect.poll(() => row("notes.md")).toBeTruthy();
+  await view.rerender(shown("/work"));
+  await expect.poll(rootName).toBe("Work");
+  expect(row("README")).toBeTruthy();
+  expect(rootLists()).toBe(before);
+
+  // The editor's Reveal in tree shows the project again.
+  await view.rerender(shown("/tmp/out"));
+  await expect.poll(rootName).toBe("out");
+  editor.getSnapshot().navigators.get("p")?.reveal("src/a.txt");
+  await expect.poll(rootName).toBe("Work");
+  await expect.poll(() => row("src/a.txt")).toBeTruthy();
+
+  // So does a Changes request from the project menu.
+  await view.rerender(shown("/tmp/other"));
+  await expect.poll(rootName).toBe("other");
+  f.shell.inspectorRequests.show("p", "changes");
+  await expect
+    .element(view.getByRole("tab", { name: "Changes" }))
+    .toHaveAttribute("aria-selected", "true");
+  expect(row("notes.md")).toBeNull();
+});
+
+it("scans the project's ports and takes Changes requests while a folder outside it is shown", async () => {
+  const f = await fixture();
+  const scan = vi.fn<NonNullable<InspectorClient["scanPorts"]>>().mockResolvedValue([]);
+  f.client.scanPorts = scan;
+  const elsewhere = new FakeProjectFilesClient();
+  await elsewhere.create("p", "notes.md", "file");
+  f.client.folder = () =>
+    readOnlyFolder(f.client, {
+      list: (p, path) => elsewhere.list(p, path),
+      read: (p, path) => elsewhere.read(p, path),
+      readRange: (p, path, offset, length) => elsewhere.readRange(p, path, offset, length),
+      linkTarget: async (_p, path) => ({ path, directory: false }),
+    });
+  const other: ProjectView = { ...project, id: "q", path: "/other", name: "Other" };
+  const shown = (shownProject: ProjectView, followFolder?: string) => (
+    <div style={{ height: 500, width: 340 }}>
+      <Inspector {...f} project={shownProject} visible followFolder={followFolder} />
+    </div>
+  );
+  const view = await render(shown(project, "/tmp/out"));
+  await expect.poll(rootName).toBe("out");
+
+  // Ports scans the project, not the folder shown.
+  await view.getByRole("tab", { name: "Ports", exact: true }).click();
+  await view.getByRole("button", { name: "Scan ports" }).click();
+  await expect.poll(() => scan.mock.calls.length).toBe(1);
+  await expect.element(view.getByText("No listening ports found.")).toBeVisible();
+
+  // Project root focuses the project's root row once the folder's pane is gone.
+  await view.getByRole("tab", { name: "Files", exact: true }).click();
+  await view.getByRole("button", { name: "Project root" }).click();
+  await expect.poll(rootName).toBe("Work");
+  await expect.poll(() => document.activeElement?.classList.contains("inspector-root")).toBe(true);
+  expect(document.activeElement?.closest(".inspector-shelf")).not.toBeNull();
+
+  // Changes from this project's menu, chosen while another project is shown.
+  await view.rerender(shown(other));
+  await expect.poll(rootName).toBe("Other");
+  f.shell.inspectorRequests.show("p", "changes");
+  await view.rerender(shown(project, "/tmp/elsewhere"));
+  await expect
+    .element(view.getByRole("tab", { name: "Changes" }))
+    .toHaveAttribute("aria-selected", "true");
+  // The project's pane shows it, not the folder's.
+  expect(document.querySelector<HTMLElement>(".inspector-shelf")?.hidden).toBe(false);
+});
+
+it("shows a folder outside the project read-only while the shell is in it", async () => {
+  const f = await fixture();
+  const elsewhere = new FakeProjectFilesClient();
+  await elsewhere.create("p", "notes.md", "file");
+  await elsewhere.create("p", "lib", "dir");
+  await elsewhere.create("p", "lib/inner.txt", "file");
+  await elsewhere.write("p", "notes.md", "outside notes\n");
+  const roots: string[] = [];
+  const linkTarget = vi.fn<InspectorClient["linkTarget"]>(async (_p, path) =>
+    path === "to-lib" ? { path: "lib", directory: true } : { path: "notes.md", directory: false },
+  );
+  const read = vi.fn<InspectorClient["read"]>((p, path) =>
+    elsewhere.read(p, path === "to-notes" ? "notes.md" : path),
+  );
+  f.client.folder = (scope) => {
+    roots.push(scope.root);
+    expect(scope).toEqual({ host: null, root: scope.root, context: "test" });
+    return readOnlyFolder(f.client, {
+      list: async (p, path) => {
+        const listing = await elsewhere.list(p, path);
+        if (path) return listing;
+        const links = ["to-lib", "to-notes"].map((name) =>
+          Object.assign(listed(name, "file"), { kind: "link" as const }),
+        );
+        return { ...listing, entries: [...listing.entries, ...links] };
+      },
+      read,
+      readRange: (p, path, offset, length) => elsewhere.readRange(p, path, offset, length),
+      linkTarget,
+    });
+  };
+  const shown = (followFolder?: string) => (
+    <div style={{ height: 500, width: 340 }}>
+      <Inspector {...f} project={project} visible followFolder={followFolder} />
+    </div>
+  );
+  const view = await render(shown());
+  await expect.poll(() => row("README")).toBeTruthy();
+
+  await view.rerender(shown("/Volumes/Workspace/elsewhere"));
+  await expect.poll(rootName).toBe("elsewhere");
+  expect(rootPath()).toBe("/Volumes/Workspace/elsewhere");
+  await expect.poll(() => row("notes.md")).toBeTruthy();
+  expect(row("README")).toBeNull();
+  expect(roots).toEqual(["/Volumes/Workspace/elsewhere"]);
+  // It says why the actions are gone.
+  await expect
+    .element(
+      view.getByRole("status").filter({ hasText: "outside the project, so it is read-only" }),
+    )
+    .toBeVisible();
+  // Nothing in it may change: no file actions, no rename, no dragging.
+  expect(row("notes.md").getAttribute("draggable")).toBe("false");
+  row("notes.md").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+  const menu = page.getByRole("menu");
+  await expect.element(menu).toBeVisible();
+  expect(menu.getByRole("menuitem", { name: "Rename" }).elements()).toHaveLength(0);
+  expect(menu.getByRole("menuitem", { name: "New file" }).elements()).toHaveLength(0);
+  await userEvent.keyboard("{Escape}");
+
+  // Links open through the folder: a folder in the tree, a file in the preview.
+  await userEvent.click(row("to-lib"));
+  await vi.waitFor(() => expect(row("lib/inner.txt")).toBeTruthy());
+  expect(linkTarget).toHaveBeenCalledWith("p", "to-lib");
+  await userEvent.click(row("to-notes"));
+  await vi.waitFor(() =>
+    expect(
+      document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Read-only file contents"]')
+        ?.value,
+    ).toContain("outside notes"),
+  );
+  expect(read).toHaveBeenCalledWith("p", "to-notes", expect.anything());
+  await view.getByRole("button", { name: "Close preview" }).click();
+
+  await view.getByRole("button", { name: "Project root" }).click();
+  await expect.poll(rootName).toBe("Work");
+  await expect.poll(() => row("README")).toBeTruthy();
+  // The next cd follows again.
+  await view.rerender(shown("/Volumes/Workspace/other"));
+  await expect.poll(rootName).toBe("other");
+});
+
+it("keeps a project added through a link writable at its physical path", async () => {
+  const f = await fixture();
+  await f.files.create("p", "src/deep", "dir");
+  const folder = vi.fn<NonNullable<InspectorClient["folder"]>>();
+  f.client.folder = folder;
+  // `/work` links to `/data/work`; a shell in it reports the physical path.
+  f.client.projectRoot = vi.fn<NonNullable<InspectorClient["projectRoot"]>>(
+    async () => "/data/work",
+  );
+  const shown = (followFolder?: string) => (
+    <div style={{ height: 500, width: 340 }}>
+      <Inspector {...f} project={project} visible followFolder={followFolder} />
+    </div>
+  );
+  const view = await render(shown("/data/work"));
+  await expect.poll(() => row("README")).toBeTruthy();
+  expect(rootName()).toBe("Work");
+  await expect.element(view.getByRole("tab", { name: "Changes" })).toBeEnabled();
+
+  // A physical subfolder maps to its project path and keeps file actions.
+  await view.rerender(shown("/data/work/src/deep"));
+  await expect.poll(rootName).toBe("deep");
+  expect(rootPath()).toBe("/work/src/deep");
+  await view.rerender(shown("/data/work/src"));
+  await expect.poll(() => row("src/a.txt")).toBeTruthy();
+  row("src/a.txt").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+  const menu = page.getByRole("menu");
+  await expect.element(menu).toBeVisible();
+  expect(menu.getByRole("menuitem", { name: "Rename" }).elements()).toHaveLength(1);
+  await userEvent.keyboard("{Escape}");
+  expect(folder).not.toHaveBeenCalled();
+  expect(f.client.projectRoot).toHaveBeenCalledOnce();
+
+  // A folder that is really outside still opens read-only.
+  await view.rerender(shown("/data/other"));
+  await vi.waitFor(() => expect(folder).toHaveBeenCalled());
+  expect(folder.mock.calls[0]![0].root).toBe("/data/other");
+});
+
+/** Host links whose status the test sets, and the views it sends. */
+/** `replay` tells a new subscriber the last status, as the app's client does. */
+function hostLinks({ replay = false } = {}) {
+  const listeners = new Set<(status: LinkView) => void>();
+  let last: LinkView | undefined;
+  const client: HostLinkClient = {
+    subscribe: (_id, status) => {
+      listeners.add(status);
+      if (replay && last) status(last);
+      return () => {
+        listeners.delete(status);
+      };
+    },
+    reconnect: async () => {},
+    cancel: async () => {},
+    disable: async () => {},
+  };
+  const send = (connection: ConnectionView) =>
+    act(() => {
+      last = {
+        kind: "status",
+        connection,
+        freshness: { kind: "neverRead" },
+        unconfirmed: null,
+      };
+      for (const listener of listeners) listener(last);
+    });
+  return { client, send };
+}
+
+it("asks for a linked root again once the host is connected, keeping the writable tree", async () => {
+  const f = await fixture();
+  const remote = { ...project, host: "saved" };
+  const links = hostLinks();
+  Object.assign(f.shell, { hostLinks: links.client });
+  const folder = vi.fn<NonNullable<InspectorClient["folder"]>>();
+  f.client.folder = folder;
+  // Before the host is connected the root cannot be resolved.
+  f.client.projectRoot = vi
+    .fn<NonNullable<InspectorClient["projectRoot"]>>()
+    .mockRejectedValueOnce(new Error("Reconnect before opening the preview."))
+    .mockResolvedValue("/data/work");
+  const view = await render(
+    <div style={{ height: 500, width: 340 }}>
+      <Inspector {...f} project={remote} visible followFolder="/data/work/src" />
+    </div>,
+  );
+  await vi.waitFor(() => expect(f.client.projectRoot).toHaveBeenCalledOnce());
+  // Not yet known to be the project: shown read-only for now.
+  await vi.waitFor(() => expect(folder).toHaveBeenCalled());
+  links.send({ kind: "connecting", syncing: false });
+  expect(f.client.projectRoot).toHaveBeenCalledOnce();
+  links.send({ kind: "connected" });
+  await vi.waitFor(() => expect(f.client.projectRoot).toHaveBeenCalledTimes(2));
+  await expect.poll(rootName).toBe("src");
+  expect(rootPath()).toBe("/work/src");
+  await expect.poll(() => row("src/a.txt")).toBeTruthy();
+  row("src/a.txt").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+  const menu = page.getByRole("menu");
+  await expect.element(menu).toBeVisible();
+  expect(menu.getByRole("menuitem", { name: "Rename" }).elements()).toHaveLength(1);
+  await userEvent.keyboard("{Escape}");
+  await expect.element(view.getByRole("tab", { name: "Changes" })).toBeEnabled();
+  // The answer is kept: the host coming back again asks nothing more.
+  links.send({
+    kind: "reconnecting",
+    attempt: 1,
+    retryAtMs: null,
+    reason: "",
+    class: "networkOrDns",
+  });
+  links.send({ kind: "connected" });
+  expect(f.client.projectRoot).toHaveBeenCalledTimes(2);
+});
+
+it("keeps the writable tree for the project's folder spelled another way", async () => {
+  const f = await fixture();
+  await f.files.create("p", "src/deep", "dir");
+  const folder = vi.fn<NonNullable<InspectorClient["folder"]>>();
+  f.client.folder = folder;
+  f.client.projectRoot = vi.fn<NonNullable<InspectorClient["projectRoot"]>>(
+    async () => "/data/work",
+  );
+  // `/home/me/second` is another link to `/data/work`; `/Users/me/WORK` is
+  // `/work` in another letter case on a disk that ignores it.
+  const real: Record<string, string> = {
+    "/home/me/second": "/data/work",
+    "/Users/me/WORK/src/deep": "/data/work/src/deep",
+    "/data/other": "/data/other",
+  };
+  const resolveFolder = vi.fn<NonNullable<InspectorClient["resolveFolder"]>>(
+    async (_project, scope) => {
+      const answer = real[scope.root];
+      if (answer === undefined) throw new Error("not found");
+      return answer;
+    },
+  );
+  f.client.resolveFolder = resolveFolder;
+  const shown = (followFolder?: string) => (
+    <div style={{ height: 500, width: 340 }}>
+      <Inspector {...f} project={project} visible followFolder={followFolder} />
+    </div>
+  );
+  const view = await render(shown("/home/me/second"));
+  await expect.poll(() => row("README")).toBeTruthy();
+  expect(rootName()).toBe("Work");
+  expect(resolveFolder.mock.calls[0]![1]).toEqual({
+    host: null,
+    root: "/home/me/second",
+    context: "test",
+  });
+  await view.rerender(shown("/Users/me/WORK/src/deep"));
+  await expect.poll(rootName).toBe("deep");
+  expect(rootPath()).toBe("/work/src/deep");
+  await expect.element(view.getByRole("tab", { name: "Changes" })).toBeEnabled();
+  expect(folder).not.toHaveBeenCalled();
+  // A folder inside as text is never asked about; one asked about is asked
+  // again on each cd into it, since a link there may have moved.
+  await view.rerender(shown("/work/src"));
+  await expect.poll(rootName).toBe("src");
+  await view.rerender(shown("/Users/me/WORK/src/deep"));
+  await expect.poll(rootName).toBe("deep");
+  expect(resolveFolder).toHaveBeenCalledTimes(3);
+
+  // A folder really outside, or one the host cannot resolve, stays read-only.
+  await view.rerender(shown("/data/other"));
+  await vi.waitFor(() => expect(folder).toHaveBeenCalled());
+  expect(folder.mock.calls.at(-1)![0].root).toBe("/data/other");
+  await view.rerender(shown("/gone"));
+  await vi.waitFor(() => expect(folder.mock.calls.at(-1)![0].root).toBe("/gone"));
+  // A failure is not remembered: the folder is asked about again next time.
+  await view.rerender(shown("/work"));
+  await view.rerender(shown("/gone"));
+  await vi.waitFor(() =>
+    expect(resolveFolder.mock.calls.filter(([, scope]) => scope.root === "/gone")).toHaveLength(2),
+  );
+});
+
+/** A read-only folder client over `files`, recording the roots it is opened at. */
+function outsideFolders(f: Awaited<ReturnType<typeof fixture>>, files: FakeProjectFilesClient) {
+  const opened: string[] = [];
+  const list = vi.fn<InspectorClient["list"]>((p, path) => files.list(p, path));
+  f.client.folder = (scope) => {
+    opened.push(scope.root);
+    return readOnlyFolder(f.client, {
+      list,
+      read: (p, path) => files.read(p, path),
+      readRange: (p, path, offset, length) => files.readRange(p, path, offset, length),
+      linkTarget: async (_p, path) => ({ path, directory: false }),
+    });
+  };
+  return { opened, list };
+}
+
+/** A `resolveFolder` that answers each folder when the test says so. */
+function lateResolve() {
+  const waiting = new Map<string, (real: string) => void>();
+  const resolveFolder = vi.fn<NonNullable<InspectorClient["resolveFolder"]>>(
+    (_project, scope) => new Promise((answer) => waiting.set(scope.root, answer)),
+  );
+  /** Waits until `root` is asked about, then answers `real`. */
+  const answer = async (root: string, real = root) => {
+    await vi.waitFor(() => expect(waiting.has(root)).toBe(true));
+    act(() => {
+      waiting.get(root)?.(real);
+      waiting.delete(root);
+    });
+  };
+  return { resolveFolder, answer, waiting };
+}
+
+it("never opens another project's folder while the shell's folder is looked up", async () => {
+  const f = await fixture();
+  const elsewhere = new FakeProjectFilesClient();
+  await elsewhere.create("p", "notes.md", "file");
+  const { opened } = outsideFolders(f, elsewhere);
+  const late = lateResolve();
+  f.client.resolveFolder = late.resolveFolder;
+  const other: ProjectView = { ...project, id: "q", path: "/other", name: "Other" };
+  const shown = (shownProject: ProjectView, followFolder?: string) => (
+    <div style={{ height: 500, width: 340 }}>
+      <Inspector {...f} project={shownProject} visible followFolder={followFolder} />
+    </div>
+  );
+  // B is shown with its shell in `/b`, outside it.
+  const view = await render(shown(other, "/b"));
+  await late.answer("/b");
+  await expect.poll(rootName).toBe("b");
+  // A, whose shell is in an outside folder not looked up before.
+  const before = opened.length;
+  await view.rerender(shown(project, "/out-a"));
+  await vi.waitFor(() => expect(late.waiting.has("/out-a")).toBe(true));
+  await expect.poll(rootName).toBe("Work");
+  expect(opened.slice(before)).not.toContain("/b");
+  await late.answer("/out-a");
+  await expect.poll(rootName).toBe("out-a");
+  expect(opened.slice(before)).not.toContain("/b");
+});
+
+it.each([
+  { bFolder: undefined, bName: "Other" },
+  { bFolder: "/b", bName: "b" },
+])(
+  "keeps a Changes request until the shell's folder is looked up, from $bFolder",
+  async ({ bFolder, bName }) => {
+    const f = await fixture();
+    const elsewhere = new FakeProjectFilesClient();
+    await elsewhere.create("p", "notes.md", "file");
+    const { opened } = outsideFolders(f, elsewhere);
+    const late = lateResolve();
+    f.client.resolveFolder = late.resolveFolder;
+    const other: ProjectView = { ...project, id: "q", path: "/other", name: "Other" };
+    const shown = (shownProject: ProjectView, followFolder?: string) => (
+      <div style={{ height: 500, width: 340 }}>
+        <Inspector {...f} project={shownProject} visible followFolder={followFolder} />
+      </div>
+    );
+    const view = await render(shown(other, bFolder));
+    if (bFolder) await late.answer(bFolder);
+    await expect.poll(rootName).toBe(bName);
+    // Changes from A's menu, chosen while B is shown and A's shell is outside A.
+    f.shell.inspectorRequests.show("p", "changes");
+    await view.rerender(shown(project, "/out-a"));
+    // The project's Changes tab shows until the answer, so wait for it to land.
+    await late.answer("/out-a");
+    await vi.waitFor(() => expect(opened).toContain("/out-a"));
+    await new Promise((done) => setTimeout(done, 100));
+    expect(document.querySelector<HTMLElement>(".inspector-shelf")?.hidden).toBe(false);
+    await expect
+      .element(view.getByRole("tab", { name: "Changes" }))
+      .toHaveAttribute("aria-selected", "true");
+    expect(row("notes.md")).toBeNull();
+  },
+);
+
+it("asks for a failed shell folder again once the host is connected", async () => {
+  const f = await fixture();
+  const remote = { ...project, host: "saved" };
+  const links = hostLinks();
+  Object.assign(f.shell, { hostLinks: links.client });
+  const elsewhere = new FakeProjectFilesClient();
+  await elsewhere.create("p", "notes.md", "file");
+  outsideFolders(f, elsewhere);
+  // `/home/me/linked` links to `/work`; it cannot be resolved before the host connects.
+  const resolveFolder = vi
+    .fn<NonNullable<InspectorClient["resolveFolder"]>>()
+    .mockRejectedValueOnce(new Error("Reconnect before opening the preview."))
+    .mockResolvedValue("/work");
+  f.client.resolveFolder = resolveFolder;
+  const view = await render(
+    <div style={{ height: 500, width: 340 }}>
+      <Inspector {...f} project={remote} visible followFolder="/home/me/linked" />
+    </div>,
+  );
+  await expect.poll(rootName).toBe("linked");
+  expect(resolveFolder).toHaveBeenCalledOnce();
+  links.send({ kind: "connected" });
+  await vi.waitFor(() => expect(resolveFolder).toHaveBeenCalledTimes(2));
+  await expect.poll(rootName).toBe("Work");
+  await expect.poll(() => row("README")).toBeTruthy();
+  await expect.element(view.getByRole("tab", { name: "Changes" })).toBeEnabled();
+});
+
+it.each(["projectRoot", "resolveFolder"] as const)(
+  "asks a failed %s again after Reconnect in a folder outside the project",
+  async (failing) => {
+    const f = await fixture();
+    await f.files.create("p", "src/deep", "dir");
+    const remote = { ...project, host: "saved" };
+    vi.spyOn(f.shell.projects, "connect").mockResolvedValue(undefined);
+    const elsewhere = new FakeProjectFilesClient();
+    await elsewhere.create("p", "notes.md", "file");
+    const { list } = outsideFolders(f, elsewhere);
+    // The folder's first listing needs the connection.
+    list.mockRejectedValueOnce(
+      new SessionCommandError({
+        code: "connect_failed",
+        message: "File listing needs a connection.",
+      }),
+    );
+    // `/work` links to `/data/work`; `/home/me/src` is `/work/src` through a link.
+    let followFolder: string;
+    let asked: () => number;
+    if (failing === "projectRoot") {
+      const projectRoot = vi
+        .fn<NonNullable<InspectorClient["projectRoot"]>>()
+        .mockRejectedValueOnce(new Error("not connected"))
+        .mockResolvedValue("/data/work");
+      f.client.projectRoot = projectRoot;
+      followFolder = "/data/work/src";
+      asked = () => projectRoot.mock.calls.length;
+    } else {
+      const resolveFolder = vi
+        .fn<NonNullable<InspectorClient["resolveFolder"]>>()
+        .mockRejectedValueOnce(new Error("not connected"))
+        .mockResolvedValue("/work/src");
+      f.client.resolveFolder = resolveFolder;
+      followFolder = "/home/me/src";
+      asked = () => resolveFolder.mock.calls.length;
+    }
+    const view = await render(
+      <div style={{ height: 500, width: 340 }}>
+        <Inspector {...f} project={remote} visible followFolder={followFolder} />
+      </div>,
+    );
+    await expect.element(view.getByRole("button", { name: "Reconnect" })).toBeVisible();
+    expect(rootName()).toBe("src");
+    expect(rootPath()).toBe(followFolder);
+    expect(asked()).toBe(1);
+    await view.getByRole("button", { name: "Reconnect" }).click();
+    await vi.waitFor(() => expect(asked()).toBe(2));
+    await expect.poll(rootPath).toBe("/work/src");
+    await expect.poll(() => row("src/a.txt")).toBeTruthy();
+    row("src/a.txt").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+    const menu = page.getByRole("menu");
+    await expect.element(menu).toBeVisible();
+    expect(menu.getByRole("menuitem", { name: "Rename" }).elements()).toHaveLength(1);
+    await userEvent.keyboard("{Escape}");
+  },
+);
+
+it("drops a late root answer for a project no longer shown", async () => {
+  const f = await fixture();
+  const remote = { ...project, host: "saved" };
+  const links = hostLinks();
+  Object.assign(f.shell, { hostLinks: links.client });
+  let lateRoot: ((root: string) => void) | undefined;
+  let asks = 0;
+  f.client.projectRoot = vi.fn<NonNullable<InspectorClient["projectRoot"]>>((id) => {
+    if (id === "p" && asks++ > 0)
+      return new Promise((answer) => {
+        lateRoot = answer;
+      });
+    return Promise.reject(new Error("not connected"));
+  });
+  const other: ProjectView = { ...project, id: "q", path: "/other", name: "Other" };
+  const shown = (shownProject: ProjectView) => (
+    <div style={{ height: 500, width: 340 }}>
+      <Inspector {...f} project={shownProject} visible />
+    </div>
+  );
+  const view = await render(shown(remote));
+  await expect.poll(rootName).toBe("Work");
+  // The host comes back: A's root is asked again, and answers late.
+  links.send({ kind: "connected" });
+  await vi.waitFor(() => expect(lateRoot).toBeDefined());
+  await view.rerender(shown(other));
+  await expect.poll(rootName).toBe("Other");
+  act(() => lateRoot?.("/data/work"));
+  await new Promise((done) => setTimeout(done, 50));
+  expect(rootName()).toBe("Other");
+  expect(note()).not.toContain("Verifying connection context");
+});
+
+it("shows a sign-in prompt from the project's tree while a folder outside it is in front", async () => {
+  const f = await fixture();
+  const remote = { ...project, host: "saved" };
+  vi.mocked(f.client.list).mockRejectedValueOnce(
+    new SessionCommandError({
+      code: "connect_failed",
+      message: "File listing needs a connection.",
+    }),
+  );
+  let ask: ((question: PromptKind) => Promise<AnswerSpec>) | undefined;
+  let connected: (() => void) | undefined;
+  vi.spyOn(f.shell.projects, "connect").mockImplementation((_host, prompt) => {
+    ask = prompt;
+    return new Promise((done) => {
+      connected = done;
+    });
+  });
+  const elsewhere = new FakeProjectFilesClient();
+  await elsewhere.create("p", "notes.md", "file");
+  outsideFolders(f, elsewhere);
+  const shown = (followFolder?: string) => (
+    <div style={{ height: 500, width: 340 }}>
+      <Inspector {...f} project={remote} visible followFolder={followFolder} />
+    </div>
+  );
+  const view = await render(shown());
+  await view.getByRole("button", { name: "Reconnect" }).click();
+  await vi.waitFor(() => expect(ask).toBeDefined());
+  // A pane outside the project takes focus before the prompt arrives.
+  await view.rerender(shown("/tmp/out"));
+  await expect.poll(rootName).toBe("out");
+  let answered: Promise<AnswerSpec> | undefined;
+  act(() => {
+    answered = ask?.({ kind: "password", endpoint: "me@saved" });
+  });
+  const dialog = page.getByRole("dialog");
+  await expect.element(dialog).toBeVisible();
+  expect(dialog.element().closest("[hidden]")).toBeNull();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(answered).resolves.toEqual({ kind: "cancel" });
+  // Answered, the folder outside the project is in front again.
+  await expect.element(dialog).not.toBeInTheDocument();
+  await expect.poll(rootName).toBe("out");
+  connected?.();
 });
 
 it("starts the tree at a shell folder that is large, unreadable or listed late", async () => {
@@ -3899,4 +4522,713 @@ it("keeps commit edits when switching Inspector tabs or hiding the sidebar", asy
   await expect.element(message).not.toBeInTheDocument();
   await view.rerender(panel(true));
   await expect.element(message).toHaveValue("Do not lose this");
+});
+
+it("answers a sign-in question from a folder outside the project after that folder goes", async () => {
+  const f = await fixture();
+  const remote = { ...project, host: "saved" };
+  let ask: ((question: PromptKind) => Promise<AnswerSpec>) | undefined;
+  vi.spyOn(f.shell.projects, "connect").mockImplementation((_host, prompt) => {
+    ask = prompt;
+    return new Promise(() => {});
+  });
+  const elsewhere = new FakeProjectFilesClient();
+  await elsewhere.create("p", "notes.md", "file");
+  const { list } = outsideFolders(f, elsewhere);
+  list.mockRejectedValueOnce(
+    new SessionCommandError({
+      code: "connect_failed",
+      message: "File listing needs a connection.",
+    }),
+  );
+  const shown = (followFolder?: string) => (
+    <div style={{ height: 500, width: 340 }}>
+      <Inspector {...f} project={remote} visible followFolder={followFolder} />
+    </div>
+  );
+  const view = await render(shown("/tmp/out"));
+  await expect.poll(rootName).toBe("out");
+  await view.getByRole("button", { name: "Reconnect" }).click();
+  await vi.waitFor(() => expect(ask).toBeDefined());
+  // The shell moves back into the project before the question arrives.
+  await view.rerender(shown("/work"));
+  await expect.poll(rootName).toBe("Work");
+  let answered: Promise<AnswerSpec> | undefined;
+  act(() => {
+    answered = ask?.({ kind: "password", endpoint: "me@saved" });
+  });
+  const dialog = page.getByRole("dialog");
+  await expect.element(dialog).toBeVisible();
+  expect(dialog.element().closest("[hidden]")).toBeNull();
+  // An open question survives the next change of folder too.
+  await view.rerender(shown("/tmp/other"));
+  await expect.poll(rootName).toBe("other");
+  await expect.element(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(answered).resolves.toEqual({ kind: "cancel" });
+  await expect.element(dialog).not.toBeInTheDocument();
+});
+
+it("answers a sign-in question from the project's tree after a project switch", async () => {
+  const f = await fixture();
+  const remote = { ...project, host: "saved" };
+  const other: ProjectView = { ...project, id: "q", path: "/other", name: "Other" };
+  vi.mocked(f.client.list).mockRejectedValueOnce(
+    new SessionCommandError({
+      code: "connect_failed",
+      message: "File listing needs a connection.",
+    }),
+  );
+  let ask: ((question: PromptKind) => Promise<AnswerSpec>) | undefined;
+  vi.spyOn(f.shell.projects, "connect").mockImplementation((_host, prompt) => {
+    ask = prompt;
+    return new Promise(() => {});
+  });
+  const shown = (p: ProjectView) => (
+    <div style={{ height: 500, width: 340 }}>
+      <Inspector {...f} project={p} visible />
+    </div>
+  );
+  const view = await render(shown(remote));
+  await view.getByRole("button", { name: "Reconnect" }).click();
+  await vi.waitFor(() => expect(ask).toBeDefined());
+  // A question already open stays open through the switch.
+  let first: Promise<AnswerSpec> | undefined;
+  act(() => {
+    first = ask?.({ kind: "password", endpoint: "me@saved" });
+  });
+  const dialog = page.getByRole("dialog");
+  await expect.element(dialog).toBeVisible();
+  await view.rerender(shown(other));
+  await expect.poll(rootName).toBe("Other");
+  await expect.element(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(first).resolves.toEqual({ kind: "cancel" });
+  // And one that arrives after it is shown.
+  let answered: Promise<AnswerSpec> | undefined;
+  act(() => {
+    answered = ask?.({ kind: "password", endpoint: "me@saved" });
+  });
+  await expect.element(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(answered).resolves.toEqual({ kind: "cancel" });
+});
+
+it("answers cancel for a sign-in question once the Inspector itself is gone", async () => {
+  const f = await fixture();
+  const remote = { ...project, host: "saved" };
+  vi.mocked(f.client.list).mockRejectedValue(
+    new SessionCommandError({
+      code: "connect_failed",
+      message: "File listing needs a connection.",
+    }),
+  );
+  let ask: ((question: PromptKind) => Promise<AnswerSpec>) | undefined;
+  vi.spyOn(f.shell.projects, "connect").mockImplementation((_host, prompt) => {
+    ask = prompt;
+    return new Promise(() => {});
+  });
+  const view = await render(
+    <div style={{ height: 500, width: 340 }}>
+      <Inspector {...f} project={remote} visible />
+    </div>,
+  );
+  await view.getByRole("button", { name: "Reconnect" }).click();
+  await vi.waitFor(() => expect(ask).toBeDefined());
+  let open: Promise<AnswerSpec> | undefined;
+  act(() => {
+    open = ask?.({ kind: "password", endpoint: "me@saved" });
+  });
+  await expect.element(page.getByRole("dialog")).toBeVisible();
+  await view.unmount();
+  await expect(open).resolves.toEqual({ kind: "cancel" });
+  // A question that arrives after the Inspector went is answered too.
+  await expect(ask?.({ kind: "password", endpoint: "me@saved" })).resolves.toEqual({
+    kind: "cancel",
+  });
+});
+
+it("keeps each project's Project root choice for a folder outside it through a project switch", async () => {
+  const f = await fixture();
+  const other: ProjectView = { ...project, id: "q", path: "/other", name: "Other" };
+  const elsewhere = new FakeProjectFilesClient();
+  await elsewhere.create("p", "notes.md", "file");
+  await elsewhere.create("q", "notes.md", "file");
+  outsideFolders(f, elsewhere);
+  const shown = (p: ProjectView, followFolder?: string) => (
+    <div style={{ height: 500, width: 340 }}>
+      <Inspector {...f} project={p} visible followFolder={followFolder} />
+    </div>
+  );
+  const view = await render(shown(project, "/tmp/out"));
+  await expect.poll(rootName).toBe("out");
+  await view.getByRole("button", { name: "Project root" }).click();
+  await expect.poll(rootName).toBe("Work");
+  // Another project with a shell in the same folder still follows it.
+  await view.rerender(shown(other, "/tmp/out"));
+  await expect.poll(rootName).toBe("out");
+  await view.rerender(shown(other));
+  await expect.poll(rootName).toBe("Other");
+  await view.rerender(shown(project, "/tmp/out"));
+  await expect.poll(rootName).toBe("Work");
+  await new Promise((done) => setTimeout(done, 50));
+  expect(rootName()).toBe("Work");
+  // The next cd in A follows again.
+  await view.rerender(shown(project, "/tmp/next"));
+  await expect.poll(rootName).toBe("next");
+});
+
+it("keeps the project shown, not the folder left, while the next folder outside is looked up", async () => {
+  const f = await fixture();
+  const elsewhere = new FakeProjectFilesClient();
+  await elsewhere.create("p", "notes.md", "file");
+  outsideFolders(f, elsewhere);
+  const late = lateResolve();
+  f.client.resolveFolder = late.resolveFolder;
+  const shown = (followFolder?: string) => (
+    <div style={{ height: 500, width: 340 }}>
+      <Inspector {...f} project={project} visible followFolder={followFolder} />
+    </div>
+  );
+  const view = await render(shown("/tmp/x"));
+  await late.answer("/tmp/x");
+  await expect.poll(rootName).toBe("x");
+  await view.getByRole("button", { name: "Project root" }).click();
+  await expect.poll(rootName).toBe("Work");
+  await view.rerender(shown("/tmp/y"));
+  await vi.waitFor(() => expect(late.waiting.has("/tmp/y")).toBe(true));
+  await new Promise((done) => setTimeout(done, 50));
+  expect(rootName()).toBe("Work");
+  await late.answer("/tmp/y");
+  await expect.poll(rootName).toBe("y");
+});
+
+it("looks up each new folder outside the project once on a connected host", async () => {
+  const f = await fixture();
+  const remote = { ...project, host: "saved" };
+  const links = hostLinks({ replay: true });
+  Object.assign(f.shell, { hostLinks: links.client });
+  const elsewhere = new FakeProjectFilesClient();
+  await elsewhere.create("p", "notes.md", "file");
+  outsideFolders(f, elsewhere);
+  const resolveFolder = vi.fn<NonNullable<InspectorClient["resolveFolder"]>>(
+    async (_p, scope) => scope.root,
+  );
+  f.client.resolveFolder = resolveFolder;
+  const shown = (followFolder?: string) => (
+    <div style={{ height: 500, width: 340 }}>
+      <Inspector {...f} project={remote} visible followFolder={followFolder} />
+    </div>
+  );
+  const view = await render(shown("/tmp/a"));
+  await expect.poll(rootName).toBe("a");
+  links.send({ kind: "connected" });
+  await view.rerender(shown("/tmp/b"));
+  await expect.poll(rootName).toBe("b");
+  await view.rerender(shown("/tmp/c"));
+  await expect.poll(rootName).toBe("c");
+  await new Promise((done) => setTimeout(done, 50));
+  const asked = (root: string) =>
+    resolveFolder.mock.calls.filter(([, scope]) => scope.root === root).length;
+  expect([asked("/tmp/b"), asked("/tmp/c")]).toEqual([1, 1]);
+});
+
+it("asks where a shell folder leads again on each cd, after its link was moved", async () => {
+  const f = await fixture();
+  const elsewhere = new FakeProjectFilesClient();
+  await elsewhere.create("p", "notes.md", "file");
+  outsideFolders(f, elsewhere);
+  let target = "/work/src";
+  f.client.resolveFolder = vi.fn<NonNullable<InspectorClient["resolveFolder"]>>(async (_p, scope) =>
+    scope.root === "/home/me/link" ? target : scope.root,
+  );
+  const shown = (followFolder?: string) => (
+    <div style={{ height: 500, width: 340 }}>
+      <Inspector {...f} project={project} visible followFolder={followFolder} />
+    </div>
+  );
+  const view = await render(shown("/home/me/link"));
+  await expect.poll(rootName).toBe("src");
+  await view.rerender(shown("/tmp/other"));
+  await expect.poll(rootName).toBe("other");
+  // The link now leads outside the project.
+  target = "/srv/elsewhere";
+  await view.rerender(shown("/home/me/link"));
+  await expect.poll(rootName).toBe("link");
+  await expect.poll(() => row("notes.md")).toBeTruthy();
+});
+
+it("leaves Reveal in tree off while the Inspector is hidden behind a folder outside the project", async () => {
+  const f = await fixture();
+  const editor = new EditorStore();
+  const elsewhere = new FakeProjectFilesClient();
+  await elsewhere.create("p", "notes.md", "file");
+  outsideFolders(f, elsewhere);
+  const shown = (visible: boolean) => (
+    <div style={{ height: 500, width: 340 }}>
+      <Inspector
+        {...f}
+        project={project}
+        visible={visible}
+        followFolder="/tmp/out"
+        editor={editor}
+      />
+    </div>
+  );
+  const view = await render(shown(true));
+  await expect.poll(rootName).toBe("out");
+  await vi.waitFor(() => expect(editor.getSnapshot().navigators.get("p")).toBeDefined());
+  await view.rerender(shown(false));
+  await vi.waitFor(() => expect(editor.getSnapshot().navigators.get("p")).toBeUndefined());
+});
+
+it("closes the sign-in dialog when the question is withdrawn, and cancels a newer question while one is open", async () => {
+  const f = await fixture();
+  const remote = { ...project, host: "saved" };
+  vi.mocked(f.client.list).mockRejectedValueOnce(
+    new SessionCommandError({
+      code: "connect_failed",
+      message: "File listing needs a connection.",
+    }),
+  );
+  let ask: ((question: PromptKind, withdrawn?: AbortSignal) => Promise<AnswerSpec>) | undefined;
+  vi.spyOn(f.shell.projects, "connect").mockImplementation((_host, prompt) => {
+    ask = prompt;
+    return new Promise(() => {});
+  });
+  const view = await render(
+    <div style={{ height: 500, width: 340 }}>
+      <Inspector {...f} project={remote} visible />
+    </div>,
+  );
+  await view.getByRole("button", { name: "Reconnect" }).click();
+  await vi.waitFor(() => expect(ask).toBeDefined());
+  const dialog = page.getByRole("dialog");
+  // Withdrawn by the backend: the dialog goes.
+  const withdrawn = new AbortController();
+  let taken: Promise<AnswerSpec> | undefined;
+  act(() => {
+    taken = ask?.({ kind: "password", endpoint: "me@saved" }, withdrawn.signal);
+  });
+  await expect.element(dialog).toBeVisible();
+  act(() => withdrawn.abort());
+  await expect.element(dialog).not.toBeInTheDocument();
+  await expect(taken).resolves.toEqual({ kind: "cancel" });
+  // A newer question is answered with `cancel`; the open one stays and
+  // takes the dialog's answer.
+  let first: Promise<AnswerSpec> | undefined;
+  let second: Promise<AnswerSpec> | undefined;
+  act(() => {
+    first = ask?.({ kind: "password", endpoint: "me@saved" });
+  });
+  await expect.element(dialog).toBeVisible();
+  act(() => {
+    second = ask?.({ kind: "password", endpoint: "me@saved" });
+  });
+  await expect(second).resolves.toEqual({ kind: "cancel" });
+  await expect.element(dialog).toBeVisible();
+  await userEvent.keyboard("first secret");
+  await dialog.getByRole("button", { name: "Continue" }).click();
+  await expect(first).resolves.toEqual({ kind: "secret", value: "first secret" });
+  await expect.element(dialog).not.toBeInTheDocument();
+});
+
+type Ask = (question: PromptKind, withdrawn?: AbortSignal) => Promise<AnswerSpec>;
+/** A saved host's Reconnect is pressed; `ask` raises the backend's questions. */
+async function signIn(wrap = (inspector: ReactNode) => inspector) {
+  const f = await fixture();
+  const remote = { ...project, host: "saved" };
+  vi.mocked(f.client.list).mockRejectedValueOnce(
+    new SessionCommandError({
+      code: "connect_failed",
+      message: "File listing needs a connection.",
+    }),
+  );
+  let asked: Ask | undefined;
+  vi.spyOn(f.shell.projects, "connect").mockImplementation((_host, prompt) => {
+    asked = prompt;
+    return new Promise(() => {});
+  });
+  const shown = (inspector: ReactNode) => (
+    <div style={{ height: 500, width: 340 }}>{wrap(inspector)}</div>
+  );
+  const inspector = <Inspector {...f} project={remote} visible />;
+  const view = await render(shown(inspector));
+  await view.getByRole("button", { name: "Reconnect" }).click();
+  await vi.waitFor(() => expect(asked).toBeDefined());
+  const ask = (question: PromptKind, withdrawn?: AbortSignal) => {
+    let answer!: Promise<AnswerSpec>;
+    act(() => {
+      answer = asked!(question, withdrawn);
+    });
+    return answer;
+  };
+  return { view, ask, rerender: (outer: typeof wrap) => view.rerender(shown(outer(inspector))) };
+}
+const challenge = (endpoint: string, text = "Code:"): PromptKind => ({
+  kind: "keyboardInteractive",
+  endpoint,
+  name: "",
+  instructions: "",
+  fields: [{ text, echo: true }],
+});
+const hostKey = (host: string, fingerprint: string): PromptKind => ({
+  kind: "unknownHostKey",
+  host,
+  port: 22,
+  algorithm: "ssh-ed25519",
+  fingerprint,
+  certificateExpected: false,
+});
+
+it("keeps what was typed for one host when another host's question arrives", async () => {
+  const { ask } = await signIn();
+  const dialog = page.getByRole("dialog");
+  const first = ask(challenge("me@a.example"));
+  await expect.element(dialog.getByRole("textbox", { name: "Code:" })).toBeVisible();
+  await dialog.getByRole("textbox", { name: "Code:" }).fill("code for a");
+  const second = ask(challenge("me@b.example"));
+  await expect(second).resolves.toEqual({ kind: "cancel" });
+  await expect.element(dialog.getByText("Asked by the server me@a.example")).toBeVisible();
+  await expect.element(dialog.getByRole("textbox", { name: "Code:" })).toHaveValue("code for a");
+  await dialog.getByRole("button", { name: "Continue" }).click();
+  await expect(first).resolves.toEqual({ kind: "responses", values: ["code for a"] });
+});
+
+it("trusts only the host key on screen when another host key question arrives", async () => {
+  const { ask } = await signIn();
+  const dialog = page.getByRole("dialog");
+  const first = ask(hostKey("a.example", "SHA256:first"));
+  await expect.element(dialog.getByText("SHA256:first")).toBeVisible();
+  const trust = dialog.getByRole("button", { name: "Trust and remember" });
+  const trustButton = trust.element();
+  if (trustButton instanceof HTMLElement) trustButton.focus();
+  const second = ask(hostKey("b.example", "SHA256:second"));
+  await expect(second).resolves.toEqual({ kind: "cancel" });
+  await expect.element(trust).toHaveFocus();
+  await userEvent.keyboard("{Enter}");
+  await expect(first).resolves.toEqual({ kind: "trustHostKey", remember: true });
+  expect(dialog.getByText("SHA256:second").elements()).toHaveLength(0);
+});
+
+it("starts a question that follows a withdrawn one with empty fields", async () => {
+  const { ask } = await signIn();
+  const dialog = page.getByRole("dialog");
+  const withdrawn = new AbortController();
+  const first = ask(challenge("me@a.example"), withdrawn.signal);
+  await dialog.getByRole("textbox", { name: "Code:" }).fill("typed for a");
+  let second!: Promise<AnswerSpec>;
+  act(() => {
+    withdrawn.abort();
+    second = ask(challenge("me@a.example"));
+  });
+  await expect(first).resolves.toEqual({ kind: "cancel" });
+  await expect.element(dialog.getByRole("textbox", { name: "Code:" })).toHaveValue("");
+  await dialog.getByRole("textbox", { name: "Code:" }).fill("fresh");
+  await dialog.getByRole("button", { name: "Continue" }).click();
+  await expect(second).resolves.toEqual({ kind: "responses", values: ["fresh"] });
+});
+
+it("shows a second factor that follows a password in the same connect", async () => {
+  const { ask } = await signIn();
+  const dialog = page.getByRole("dialog");
+  const password = ask({ kind: "password", endpoint: "me@saved" });
+  await expect.element(dialog).toBeVisible();
+  await userEvent.keyboard("secret");
+  await dialog.getByRole("button", { name: "Continue" }).click();
+  await expect(password).resolves.toEqual({ kind: "secret", value: "secret" });
+  // The backend asks the next one after the first answer.
+  const factor = ask(challenge("me@saved", "Verification code:"));
+  await dialog.getByRole("textbox", { name: "Verification code:" }).fill("123456");
+  await dialog.getByRole("button", { name: "Continue" }).click();
+  await expect(factor).resolves.toEqual({ kind: "responses", values: ["123456"] });
+});
+
+it.each(["unmount", "hidden"] as const)(
+  "answers cancel for the open question when the Inspector goes (%s)",
+  async (gone) => {
+    const { view, ask, rerender } = await signIn((inspector) => (
+      <Activity mode="visible">{inspector}</Activity>
+    ));
+    const first = ask({ kind: "password", endpoint: "me@saved" });
+    await expect.element(page.getByRole("dialog")).toBeVisible();
+    await expect(ask({ kind: "password", endpoint: "me@saved" })).resolves.toEqual({
+      kind: "cancel",
+    });
+    await (gone === "unmount"
+      ? view.unmount()
+      : rerender((inspector) => <Activity mode="hidden">{inspector}</Activity>));
+    await expect(first).resolves.toEqual({ kind: "cancel" });
+  },
+);
+
+it("asks where a shell folder leads once more when the host is back after a failed lookup", async () => {
+  const f = await fixture();
+  const remote = { ...project, host: "saved" };
+  const links = hostLinks({ replay: true });
+  Object.assign(f.shell, { hostLinks: links.client });
+  const elsewhere = new FakeProjectFilesClient();
+  await elsewhere.create("p", "notes.md", "file");
+  outsideFolders(f, elsewhere);
+  // Where the link leads; `undefined` while the host cannot be asked.
+  let leads: string | undefined = "/work/src";
+  f.client.resolveFolder = vi.fn<NonNullable<InspectorClient["resolveFolder"]>>(
+    async (_p, scope) => {
+      if (scope.root !== "/home/me/link") return scope.root;
+      if (leads === undefined) throw new Error("not connected");
+      return leads;
+    },
+  );
+  const shown = (followFolder?: string) => (
+    <div style={{ height: 500, width: 340 }}>
+      <Inspector {...f} project={remote} visible followFolder={followFolder} />
+    </div>
+  );
+  const view = await render(shown("/home/me/link"));
+  await expect.poll(rootName).toBe("src");
+  await view.rerender(shown("/tmp/other"));
+  await expect.poll(rootName).toBe("other");
+  // The link moved and the host dropped. The old answer does not settle the
+  // folder, nor does the failed lookup: the folder left holds until the host
+  // answers.
+  leads = undefined;
+  const names = sampleRootNames();
+  await view.rerender(shown("/home/me/link"));
+  await vi.waitFor(() =>
+    expect(
+      vi.mocked(f.client.resolveFolder!).mock.calls.filter(([, s]) => s.root === "/home/me/link"),
+    ).toHaveLength(2),
+  );
+  await new Promise((done) => setTimeout(done, 150));
+  expect(rootName()).toBe("other");
+  expect(names.stop()).not.toContain("src");
+  leads = "/srv/elsewhere";
+  links.send({ kind: "connected" });
+  await expect.poll(rootName).toBe("link");
+  await expect.poll(() => row("notes.md")).toBeTruthy();
+});
+
+/** Records each name the tree root shows until `stop`. */
+function sampleRootNames() {
+  const names = new Set<string>();
+  const take = () => {
+    const name = rootName();
+    if (name) names.add(name);
+  };
+  const observer = new MutationObserver(take);
+  observer.observe(document.body, { subtree: true, childList: true, characterData: true });
+  return {
+    stop: () => {
+      take();
+      observer.disconnect();
+      return [...names];
+    },
+  };
+}
+
+it("holds the folder left, not the old place, while a moved link is looked up", async () => {
+  const f = await fixture();
+  const elsewhere = new FakeProjectFilesClient();
+  await elsewhere.create("p", "notes.md", "file");
+  outsideFolders(f, elsewhere);
+  const late = lateResolve();
+  f.client.resolveFolder = late.resolveFolder;
+  const shown = (followFolder?: string) => (
+    <div style={{ height: 500, width: 340 }}>
+      <Inspector {...f} project={project} visible followFolder={followFolder} />
+    </div>
+  );
+  // `/home/me/link` leads to `/work/src`, inside the project.
+  const view = await render(shown("/home/me/link"));
+  await late.answer("/home/me/link", "/work/src");
+  await expect.poll(rootName).toBe("src");
+  await view.rerender(shown("/tmp/other"));
+  await late.answer("/tmp/other");
+  await expect.poll(rootName).toBe("other");
+  // The link was moved; back in it, the writable tree never shows the old place.
+  const names = sampleRootNames();
+  await view.rerender(shown("/home/me/link"));
+  await vi.waitFor(() => expect(late.waiting.has("/home/me/link")).toBe(true));
+  await new Promise((done) => setTimeout(done, 150));
+  expect(rootName()).toBe("other");
+  expect(names.stop()).not.toContain("src");
+  await late.answer("/home/me/link", "/srv/elsewhere");
+  await expect.poll(rootName).toBe("link");
+  await expect.poll(() => row("notes.md")).toBeTruthy();
+});
+
+it("says a folder outside the project is read-only while its host is down", async () => {
+  const f = await fixture();
+  const remote = { ...project, host: "saved" };
+  const elsewhere = new FakeProjectFilesClient();
+  await elsewhere.create("p", "notes.md", "file");
+  const { list } = outsideFolders(f, elsewhere);
+  list.mockRejectedValue(
+    new SessionCommandError({
+      code: "connect_failed",
+      message: "File listing needs a connection.",
+    }),
+  );
+  f.client.resolveFolder = vi.fn<NonNullable<InspectorClient["resolveFolder"]>>(
+    async (_p, scope) => scope.root,
+  );
+  const view = await render(
+    <div style={{ height: 500, width: 340 }}>
+      <Inspector {...f} project={remote} visible followFolder="/tmp/out" />
+    </div>,
+  );
+  await expect.poll(rootName).toBe("out");
+  await expect.element(view.getByRole("button", { name: "Reconnect" })).toBeVisible();
+  await expect
+    .element(
+      view.getByRole("status").filter({ hasText: "outside the project, so it is read-only" }),
+    )
+    .toBeVisible();
+});
+
+it("opens View diff on the first click from behind a folder outside the project", async () => {
+  const f = await fixture();
+  const editor = new EditorStore();
+  const elsewhere = new FakeProjectFilesClient();
+  await elsewhere.create("p", "notes.md", "file");
+  outsideFolders(f, elsewhere);
+  // Git answers only when the test says so: the project's pane has not
+  // checked it yet when View diff is pressed.
+  const gate = deferred<void>();
+  const status = f.gitStatus.getMockImplementation()!;
+  f.gitStatus.mockImplementation(async (...args) => {
+    await gate.promise;
+    return status(...args);
+  });
+  await render(
+    <div style={{ height: 500, width: 340 }}>
+      <Inspector {...f} project={project} visible followFolder="/tmp/out" editor={editor} />
+    </div>,
+  );
+  await expect.poll(rootName).toBe("out");
+  await vi.waitFor(() => expect(editor.getSnapshot().navigators.get("p")).toBeDefined());
+  const toast = vi.spyOn(f.shell, "toast");
+  editor.getSnapshot().navigators.get("p")?.diff("src/a.txt");
+  await expect.poll(rootName).toBe("Work");
+  gate.resolve();
+  await vi.waitFor(() =>
+    expect(f.shell.workspace.activeTab?.diff).toMatchObject({
+      path: "src/a.txt",
+      editorPath: "src/a.txt",
+    }),
+  );
+  expect(toast).not.toHaveBeenCalled();
+});
+
+it("drops a View diff still waiting for Git once the project's pane is hidden again", async () => {
+  const f = await fixture();
+  const editor = new EditorStore();
+  const elsewhere = new FakeProjectFilesClient();
+  await elsewhere.create("p", "notes.md", "file");
+  outsideFolders(f, elsewhere);
+  const gate = deferred<void>();
+  const status = f.gitStatus.getMockImplementation()!;
+  f.gitStatus.mockImplementation(async (...args) => {
+    await gate.promise;
+    return status(...args);
+  });
+  const shown = (followFolder?: string) => (
+    <div style={{ height: 500, width: 340 }}>
+      <Inspector {...f} project={project} visible followFolder={followFolder} editor={editor} />
+    </div>
+  );
+  const view = await render(shown("/tmp/out"));
+  await expect.poll(rootName).toBe("out");
+  await vi.waitFor(() => expect(editor.getSnapshot().navigators.get("p")).toBeDefined());
+  editor.getSnapshot().navigators.get("p")?.diff("src/a.txt");
+  await expect.poll(rootName).toBe("Work");
+  // The shell moves to another folder outside before Git answers.
+  await view.rerender(shown("/tmp/next"));
+  await expect.poll(rootName).toBe("next");
+  gate.resolve();
+  await view.getByRole("button", { name: "Project root" }).click();
+  await expect.poll(rootName).toBe("Work");
+  await expect.element(view.getByRole("tab", { name: "Changes", exact: true })).toBeEnabled();
+  await new Promise((done) => setTimeout(done, 100));
+  expect(f.shell.workspace.activeTab?.diff).toBeUndefined();
+});
+
+it("focuses the project's selected tab after Project root when its pane shows Changes", async () => {
+  const f = await fixture();
+  const elsewhere = new FakeProjectFilesClient();
+  await elsewhere.create("p", "notes.md", "file");
+  outsideFolders(f, elsewhere);
+  const shown = (followFolder?: string) => (
+    <div style={{ height: 500, width: 340 }}>
+      <Inspector {...f} project={project} visible followFolder={followFolder} />
+    </div>
+  );
+  const view = await render(shown("/work"));
+  const changes = view.getByRole("tab", { name: "Changes", exact: true });
+  await expect.element(changes).toBeEnabled();
+  await changes.click();
+  await expect.element(changes).toHaveAttribute("aria-selected", "true");
+  await view.rerender(shown("/tmp/out"));
+  await expect.poll(rootName).toBe("out");
+  await view.getByRole("button", { name: "Project root" }).click();
+  await expect
+    .poll(() => document.activeElement?.getAttribute("data-inspector-tab"))
+    .toBe("changes");
+  expect(document.activeElement?.closest(".inspector-shelf")).not.toBeNull();
+});
+
+/** Rows of the pane on screen, not the project's pane kept behind it. */
+const shownRow = (path: string) =>
+  document.querySelector<HTMLElement>(
+    `.inspector-shelf:not([hidden]) [data-file-path="${CSS.escape(path)}"]`,
+  );
+
+it("does not mark a file outside the project as in a project file's diff tab", async () => {
+  const f = await fixture();
+  await f.files.create("p", "notes.md", "file");
+  const elsewhere = new FakeProjectFilesClient();
+  await elsewhere.create("p", "notes.md", "file");
+  outsideFolders(f, elsewhere);
+  f.shell.workspace.openDiff(project, "notes.md", "head", "notes.md");
+  const shown = (followFolder?: string) => (
+    <div style={{ height: 500, width: 340 }}>
+      <Inspector {...f} project={project} visible followFolder={followFolder} />
+    </div>
+  );
+  const view = await render(shown());
+  await expect.poll(() => shownRow("notes.md")?.classList.contains("is-tabbed")).toBe(true);
+  await view.rerender(shown("/tmp/out"));
+  await expect.poll(rootName).toBe("out");
+  await expect.poll(() => shownRow("notes.md")).toBeTruthy();
+  expect(shownRow("notes.md")?.classList.contains("is-tabbed")).toBe(false);
+});
+
+it("says a link to the folder outside the project opens that folder, not the project root", async () => {
+  const f = await fixture();
+  const elsewhere = new FakeProjectFilesClient();
+  await elsewhere.create("p", "notes.md", "file");
+  f.client.folder = () =>
+    readOnlyFolder(f.client, {
+      list: async (p, path) => {
+        const listing = await elsewhere.list(p, path);
+        if (path) return listing;
+        const link = Object.assign(listed("to-top", "file"), { kind: "link" as const });
+        return { ...listing, entries: [...listing.entries, link] };
+      },
+      read: (p, path) => elsewhere.read(p, path),
+      readRange: (p, path, offset, length) => elsewhere.readRange(p, path, offset, length),
+      linkTarget: async () => ({ path: "", directory: true }),
+    });
+  const toast = vi.spyOn(f.shell, "toast");
+  await render(
+    <div style={{ height: 500, width: 340 }}>
+      <Inspector {...f} project={project} visible followFolder="/tmp/out" />
+    </div>,
+  );
+  await expect.poll(() => shownRow("to-top")).toBeTruthy();
+  await userEvent.click(shownRow("to-top")!);
+  await vi.waitFor(() =>
+    expect(toast).toHaveBeenCalledWith("Link opens the folder this tree shows."),
+  );
+  expect(toast).not.toHaveBeenCalledWith("Link opens the project root.");
 });

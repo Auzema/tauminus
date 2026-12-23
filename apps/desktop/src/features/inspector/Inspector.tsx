@@ -41,6 +41,7 @@ import { vsCodeMark } from "@/design/brand.ts";
 import { ProjectDialog } from "@/features/hosts/ProjectDialog.tsx";
 import { PromptDialog } from "@/features/ssh/PromptDialog.tsx";
 import type { PromptKind, AnswerSpec } from "@/ipc/index.ts";
+import { FOLDER_READ_ONLY } from "@/ipc/inspector.ts";
 import type { Workbench } from "@/app/workbench.ts";
 import type { ProjectView } from "@/ipc/projects.ts";
 import type { EditorStore } from "@/features/editor/editor-store.ts";
@@ -62,7 +63,8 @@ import "./inspector.css";
 import { FileIcon } from "@/design/FileIcon.tsx";
 import type { FsEntryView } from "@/ipc/project-files.ts";
 
-import { belowRoot, gitRoot } from "./git-root.ts";
+import { belowRoot, belowRoots, gitRoot } from "./git-root.ts";
+import { useFollowedFolder, useHostBack, useProjectRoots } from "./project-root.ts";
 import {
   VCS_WORD,
   folderStatuses,
@@ -143,6 +145,14 @@ function underRoot(root: string, relative: string): string {
   return `${root.replace(/[\\/]$/u, "")}${windows ? "\\" : "/"}${tail}`;
 }
 
+/** The sign-in question open in the Inspector, and how it is answered. */
+interface OpenPrompt {
+  /** Keys the dialog: a question after another one starts with empty fields. */
+  readonly id: number;
+  readonly prompt: PromptKind;
+  readonly answer: (a: AnswerSpec) => void;
+}
+
 export function Inspector({
   store,
   project,
@@ -213,26 +223,148 @@ export function Inspector({
     };
   }, [active, project, requestKey, store]);
   const context = resolved?.key === requestKey ? resolved.context : undefined;
-  const tree = project && context !== undefined ? store.tree(project, context) : undefined;
-  const portScan = usePortScan(projectScope, tree);
+  // A project added through a link is inside at its physical path too,
+  // and so is a folder that only resolves into it (another link, another
+  // letter case).
+  const { roots, askAgain } = useProjectRoots(store.client, project, context);
+  const {
+    folder: followed,
+    settled: followSettled,
+    askAgain: askFolderAgain,
+  } = useFollowedFolder(store.client, project, context, roots, followFolder);
   // Project root holds for the folder this project's shell was in when it
-  // was pressed. Another project's shell says nothing about it; the next cd
-  // of this project's shell follows again.
+  // was pressed, inside the project or outside it. Another project's shell
+  // says nothing about it. The next cd of this project's shell follows
+  // again once its folder is settled, so the folder left does not flash back
+  // while the new one is looked up.
   const rootChoices = useSyncExternalStore(
     store.rootChoices.subscribe,
     store.rootChoices.getSnapshot,
   );
   const heldFor = project ? rootChoices.get(project.id) : undefined;
-  const rootHeld = heldFor !== undefined && heldFor === followFolder;
+  const leaving = heldFor !== undefined && heldFor !== followFolder;
+  const rootChoice =
+    heldFor !== undefined && followFolder !== undefined && (!leaving || !followSettled);
   useEffect(() => {
-    if (project && heldFor !== undefined && followFolder !== undefined && heldFor !== followFolder)
+    if (project && heldFor !== undefined && followFolder !== undefined && leaving && followSettled)
       store.rootChoices.release(project.id, heldFor);
-  }, [store, project, heldFor, followFolder]);
+  }, [store, project, heldFor, followFolder, leaving, followSettled]);
   const holdRoot = () => {
     if (project && followFolder !== undefined) store.rootChoices.hold(project.id, followFolder);
   };
+  // A Changes request from the project menu shows the project first: held
+  // here for its folder until the store has the choice.
+  const [askedFor, setAskedFor] = useState<string>();
+  if (askedFor !== undefined && (rootChoice || askedFor !== followFolder)) setAskedFor(undefined);
+  const rootHeld = rootChoice || (askedFor !== undefined && askedFor === followFolder);
+  const outsideRoot =
+    roots && followed && !rootHeld && belowRoots(followed, roots) === undefined
+      ? followed
+      : undefined;
+  const folderTree =
+    project && outsideRoot && context !== undefined
+      ? store.folderTree(project, outsideRoot, context)
+      : undefined;
+  // The project's tree stays mounted behind a folder outside it, so its
+  // listings, preview, clipboard and running copies are kept, and Ports
+  // always scans the project.
+  const tree = project && context !== undefined && roots ? store.tree(project, context) : undefined;
+  // The host back, by its link or a Reconnect in either tree: a lookup that
+  // failed while it was down is asked again.
+  const hostBack = useCallback(() => {
+    askAgain();
+    askFolderAgain();
+  }, [askAgain, askFolderAgain]);
+  useHostBack(shell.hostLinks, project?.host, { project: tree, folder: folderTree }, hostBack);
+  const portScan = usePortScan(projectScope, tree);
+  const backToProject = holdRoot;
+  const request = useSyncExternalStore(
+    shell.inspectorRequests.subscribe,
+    shell.inspectorRequests.getSnapshot,
+  );
+  // It is read once this project's roots and the shell's folder are known:
+  // a request from another project's menu arrives before the Inspector has
+  // switched to this one, and the folder outside may cover the tree later.
+  const [seenRequest, setSeenRequest] = useState(() => request?.seq ?? 0);
+  if (
+    request &&
+    request.seq > seenRequest &&
+    request.project === project?.id &&
+    tree &&
+    followSettled
+  ) {
+    setSeenRequest(request.seq);
+    if (folderTree && request.view === "changes") setAskedFor(followFolder);
+  }
+  const holdAsked = useEffectEvent(holdRoot);
+  useLayoutEffect(() => {
+    if (askedFor !== undefined) holdAsked();
+  }, [askedFor]);
+  // One sign-in prompt for both panes, from a Reconnect in either: it stays
+  // while a pane goes (a cd, Project root, a project switch). Only the
+  // Inspector going, or hidden behind an overlay where no dialog shows,
+  // answers it with `cancel`.
+  const [prompt, setPrompt] = useState<OpenPrompt>();
+  const promptRef = useRef<OpenPrompt>(undefined);
+  const promptId = useRef(0);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      promptRef.current?.answer({ kind: "cancel" });
+    };
+  }, []);
+  const ask = useCallback(
+    (question: PromptKind, withdrawn?: AbortSignal) =>
+      new Promise<AnswerSpec>((resolve) => {
+        // While a question is open, a newer one (another pane's Reconnect)
+        // is answered with `cancel` and the open dialog is left alone, so
+        // what was typed or chosen for one host never goes to another. That
+        // connect fails as usual and Reconnect can be pressed again. A second
+        // factor in the same connect comes after the first answer closed
+        // its question.
+        if (!mounted.current || withdrawn?.aborted || promptRef.current) {
+          resolve({ kind: "cancel" });
+          return;
+        }
+        const open: OpenPrompt = {
+          id: ++promptId.current,
+          prompt: question,
+          answer: (a) => {
+            if (promptRef.current !== open) return;
+            promptRef.current = undefined;
+            setPrompt(undefined);
+            resolve(a);
+          },
+        };
+        promptRef.current = open;
+        setPrompt(open);
+        // The backend took the question back: the dialog goes, and the
+        // answer goes nowhere.
+        withdrawn?.addEventListener("abort", () => open.answer({ kind: "cancel" }), {
+          once: true,
+        });
+      }),
+    [],
+  );
+  const section = useRef<HTMLElement>(null);
+  // Project root from a folder outside the project removes that pane, so
+  // focus goes to the project's root row, or to its selected tab when that
+  // pane shows Changes or Ports and has no root row.
+  const folderToProject = () => {
+    backToProject();
+    requestAnimationFrame(() =>
+      (
+        section.current?.querySelector<HTMLElement>(".inspector-shelf .inspector-root") ??
+        section.current?.querySelector<HTMLElement>(
+          '.inspector-shelf [role="tab"][aria-selected="true"]',
+        )
+      )?.focus(),
+    );
+  };
   return (
-    <section className="inspector" aria-label="Project Inspector">
+    <section ref={section} className="inspector" aria-label="Project Inspector">
       {!project?.path ? (
         <div className="inspector-note">
           <p>Select a project folder to inspect its files.</p>
@@ -247,25 +379,57 @@ export function Inspector({
             : "Verifying connection context..."}
         </p>
       ) : (
-        <TreePane
-          key={JSON.stringify([project.id, project.host, project.path, context])}
-          phone={phone}
-          screenTab={screenTab}
-          gitClient={store.git}
-          tree={tree}
-          portsSelected={portsProject === project.id}
-          portScan={portScan}
-          selectPorts={(selected) => setPortsProject(selected ? project.id : undefined)}
-          shell={shell}
-          visible={active}
-          refreshContext={() => setContextTick((t) => t + 1)}
-          followFolder={followFolder}
-          rootHeld={rootHeld}
-          holdRoot={holdRoot}
-          {...(onOpenFile ? { onOpenFile } : {})}
-          {...(editor ? { editor } : {})}
-        />
+        <>
+          <div className="inspector-shelf" hidden={!!folderTree}>
+            <TreePane
+              key={JSON.stringify([project.id, project.host, tree.project.path, context])}
+              phone={phone}
+              screenTab={screenTab}
+              gitClient={store.git}
+              tree={tree}
+              portsSelected={portsProject === project.id}
+              portScan={portScan}
+              selectPorts={(selected) => setPortsProject(selected ? project.id : undefined)}
+              shell={shell}
+              visible={active && !folderTree}
+              {...(folderTree && active && { shelved: backToProject })}
+              ask={ask}
+              refreshContext={() => setContextTick((t) => t + 1)}
+              followFolder={followed}
+              rootHeld={rootHeld}
+              holdRoot={holdRoot}
+              projectRoots={roots}
+              {...(onOpenFile ? { onOpenFile } : {})}
+              {...(editor ? { editor } : {})}
+            />
+          </div>
+          {folderTree && (
+            <div className="inspector-shelf">
+              <TreePane
+                key={JSON.stringify([project.id, project.host, folderTree.project.path, context])}
+                phone={phone}
+                screenTab={screenTab}
+                gitClient={undefined}
+                tree={folderTree}
+                portsSelected={portsProject === project.id}
+                portScan={portScan}
+                selectPorts={(selected) => setPortsProject(selected ? project.id : undefined)}
+                shell={shell}
+                visible={active}
+                ask={ask}
+                refreshContext={() => setContextTick((t) => t + 1)}
+                rootHeld={false}
+                holdRoot={folderToProject}
+                readOnly={FOLDER_READ_ONLY}
+                onProjectRoot={folderToProject}
+                portsTree={tree}
+                {...(onOpenFile ? { onOpenFile } : {})}
+              />
+            </div>
+          )}
+        </>
       )}
+      {prompt && <PromptDialog key={prompt.id} prompt={prompt.prompt} onAnswer={prompt.answer} />}
       {adding && (
         <ProjectDialog
           shell={shell}
@@ -291,6 +455,12 @@ function TreePane({
   phone,
   screenTab,
   followFolder,
+  shelved,
+  projectRoots,
+  readOnly,
+  onProjectRoot,
+  portsTree,
+  ask,
   rootHeld,
   holdRoot,
 }: {
@@ -299,6 +469,22 @@ function TreePane({
   rootHeld: boolean;
   /** Shows the project root until the shell's next cd. */
   holdRoot: () => void;
+  /**
+   * Set while a folder outside the project covers this tree: it stays
+   * listed, and the editor's Reveal in tree and View diff call this to show
+   * the project again before they act.
+   */
+  shelved?: (() => void) | undefined;
+  /** Where the project starts, the stored root first: see `useProjectRoots`. */
+  projectRoots?: readonly string[] | undefined;
+  /** Why nothing here may change: a folder outside the project. */
+  readOnly?: string | undefined;
+  /** Shows the project again, from a folder outside it. */
+  onProjectRoot?: (() => void) | undefined;
+  /** The project's tree, which Ports scans while this pane shows another folder. */
+  portsTree?: ProjectTree | undefined;
+  /** Asks a sign-in question from Reconnect in the Inspector's one dialog. */
+  ask: (question: PromptKind, withdrawn?: AbortSignal) => Promise<AnswerSpec>;
   phone?: PhonePanel | undefined;
   screenTab?: "files" | "changes" | undefined;
   onOpenFile?: () => void;
@@ -339,6 +525,8 @@ function TreePane({
   };
   const state = useSyncExternalStore(tree.subscribe, tree.getSnapshot);
   const panelId = useId();
+  const isShelved = shelved !== undefined;
+  const unshelve = useEffectEvent(() => shelved?.());
 
   // What Git ignores is dimmed, as the reference shows it: asked once per
   // listed folder (and again when its listing changes), project-relative.
@@ -496,14 +684,18 @@ function TreePane({
   const openDoc = editorView?.docs.get(tree.project.id);
   const openPath = openDoc?.path ?? preview?.path;
   const tabs = useSyncExternalStore(shell.workspace.subscribe, shell.workspace.getSnapshot).tabs;
+  // A diff tab holds a project file: a folder outside the project shares
+  // the project's id, but no file in it is one of those.
   const tabbed = useMemo(
     () =>
       new Set(
-        tabs.flatMap((t) =>
-          t.project === tree.project.id && t.diff?.editorPath ? [t.diff.editorPath] : [],
-        ),
+        readOnly
+          ? []
+          : tabs.flatMap((t) =>
+              t.project === tree.project.id && t.diff?.editorPath ? [t.diff.editorPath] : [],
+            ),
       ),
-    [tabs, tree.project.id],
+    [tabs, tree.project.id, readOnly],
   );
   // The selection follows the file that opens.
   const [followed, setFollowed] = useState(openPath);
@@ -518,20 +710,7 @@ function TreePane({
   const rootRow = useRef<HTMLButtonElement>(null);
   const rowHeight = frame.phone ? 40 : 22;
   const listingRun = useRef(0);
-  const [prompt, setPrompt] = useState<
-    { prompt: PromptKind; answer: (a: AnswerSpec) => void } | undefined
-  >();
   const [connecting, setConnecting] = useState(false);
-  const promptRef = useRef<typeof prompt>(undefined);
-  useEffect(() => {
-    promptRef.current = prompt;
-  }, [prompt]);
-  useEffect(
-    () => () => {
-      promptRef.current?.answer({ kind: "cancel" });
-    },
-    [],
-  );
   const list = useRef<HTMLDivElement>(null);
   const entries = useRef<HTMLDivElement>(null);
   // Virtual row offsets start below the root and any inline naming field.
@@ -552,7 +731,7 @@ function TreePane({
   // until Project root takes it back for that folder.
   // A reported folder with an empty or `.` part is not one the tree can
   // start at: the project root shows instead.
-  const below = followFolder && belowRoot(gitRoot(followFolder), gitRoot(tree.project.path));
+  const below = followFolder && belowRoots(followFolder, projectRoots ?? [tree.project.path]);
   const shellFolder = below && projectRelative(below) ? below : "";
   const target = shellFolder && !rootHeld ? shellFolder : "";
   // The tree moves only once the new folder is listed (or failed), so a cd
@@ -583,9 +762,9 @@ function TreePane({
   const { host, download, viewInTerminal, editorRequest } = projectFileActions(shell, tree);
   useEffect(() => {
     if (visible && tab === "files") void tree.load();
-    else if (visible) tree.suspend();
+    else if (visible || isShelved) tree.suspend();
     else tree.deactivate();
-  }, [tree, visible, tab]);
+  }, [tree, visible, tab, isShelved]);
   useEffect(() => () => tree.deactivate(), [tree]);
   const fileActions = useFileActions(tree, host, (text) => shell.toast(text));
   // A new file or folder at the top level is named inside the tree, so it shows.
@@ -707,7 +886,11 @@ function TreePane({
             if (!resolved.path) {
               setQuery("");
               tree.collapse();
-              shell.toast("Link opens the project root.");
+              shell.toast(
+                readOnly
+                  ? "Link opens the folder this tree shows."
+                  : "Link opens the project root.",
+              );
               return;
             }
             if (await tree.openDirectory(resolved.path, current)) showRevealed(resolved.path);
@@ -734,6 +917,7 @@ function TreePane({
     if (keys.includes(event.key)) event.preventDefault();
     if (event.key === "F2") {
       event.preventDefault();
+      if (readOnly) return;
       fileActions.name("Rename", parentOf(row.path), row);
     } else if (event.key === "ArrowDown") focus(index + 1);
     else if (event.key === "ArrowUp") focus(index - 1);
@@ -765,19 +949,7 @@ function TreePane({
     const current = tree.captureIntent();
     setConnecting(true);
     try {
-      await shell.projects.connect(
-        tree.project.host,
-        (question) =>
-          new Promise<AnswerSpec>((answer) =>
-            setPrompt({
-              prompt: question,
-              answer: (a) => {
-                setPrompt(undefined);
-                answer(a);
-              },
-            }),
-          ),
-      );
+      await shell.projects.connect(tree.project.host, ask);
       if (!current(failedPath)) return;
       const context = await tree.client.context(tree.project.id);
       if (!current(failedPath)) return;
@@ -891,24 +1063,49 @@ function TreePane({
     }
     if (shell.workspace.openDiff(tree.project, repoPath, "head", file)) phone?.showDiff();
   };
+  // View diff from the editor before this pane checked Git, as when it
+  // just came back from behind a folder outside the project: the diff opens
+  // once the check answers, instead of on a second click.
+  const diffAfterCheck = useRef<string>(undefined);
+  const gitUnchecked = !!gitClient && !repository && changesError === CHECKING_GIT;
+  const openCheckedDiff = useEffectEvent((file: string) => openDiff(file));
+  // Hidden again before the check answered: the click is too old to act on.
+  useEffect(() => {
+    if (!visible) diffAfterCheck.current = undefined;
+  }, [visible]);
+  useEffect(() => {
+    const file = diffAfterCheck.current;
+    if (file === undefined || gitUnchecked) return;
+    diffAfterCheck.current = undefined;
+    openCheckedDiff(file);
+  }, [gitUnchecked]);
   const navigate = useRef({ reveal: revealTree, diff: (_file: string) => {} });
   useEffect(() => {
     navigate.current = {
       reveal: revealTree,
-      diff: openDiff,
+      diff: (file) => {
+        if (gitUnchecked) diffAfterCheck.current = file;
+        else openDiff(file);
+      },
     };
   });
   const projectId = tree.project.id;
   useEffect(() => {
-    if (!editor || !visible) return undefined;
+    if (!editor || !(visible || isShelved)) return undefined;
     const id = projectId;
     editor.setNavigator(id, {
-      reveal: (file) => void navigate.current.reveal(file),
-      diff: (file) => navigate.current.diff(file),
+      reveal: (file) => {
+        unshelve();
+        void navigate.current.reveal(file);
+      },
+      diff: (file) => {
+        unshelve();
+        navigate.current.diff(file);
+      },
       changed,
     });
     return () => editor.setNavigator(id, undefined);
-  }, [editor, projectId, visible, changed, navigate]);
+  }, [editor, projectId, visible, isShelved, changed, navigate]);
   const actions = (row: Row): MenuEntry[] => [
     // oxlint-disable-next-line react-hooks-js/refs -- The menu invokes this handler on click.
     { label: "Open", run: () => open(row) },
@@ -921,7 +1118,7 @@ function TreePane({
         : { reason: state.git === "ready" ? "No tracked change for this file." : state.gitReason }),
     },
     // A file on a host: bring it here, read it there, or do more in SFTP.
-    ...(tree.project.host
+    ...(tree.project.host && !readOnly
       ? hostFileActions(row, tree.project.host, {
           download,
           viewInTerminal,
@@ -932,13 +1129,21 @@ function TreePane({
         })
       : []),
     "sep",
-    ...fileActions.actions(row.entry.kind === "dir" ? row.path : parentOf(row.path), row),
-    "sep",
+    ...(readOnly
+      ? []
+      : [
+          ...fileActions.actions(row.entry.kind === "dir" ? row.path : parentOf(row.path), row),
+          "sep" as const,
+        ]),
     { label: "Copy relative path", run: () => shell.terminalTools.copyText(row.path) },
-    {
-      label: "Send path to agent",
-      run: () => shell.agentContext.showAgentPath(projectId, row.path),
-    },
+    ...(readOnly
+      ? []
+      : [
+          {
+            label: "Send path to agent",
+            run: () => shell.agentContext.showAgentPath(projectId, row.path),
+          },
+        ]),
     {
       label: "Copy absolute path",
       run: () =>
@@ -950,13 +1155,15 @@ function TreePane({
     },
     {
       label: "Reveal in file manager",
-      ...(tree.project.host
-        ? { reason: "Reveal works on This computer only" }
-        : {
-            run: () => {
-              void tree.client.reveal(tree.project.id, row.path).catch(notify);
-            },
-          }),
+      ...(readOnly
+        ? { reason: readOnly }
+        : tree.project.host
+          ? { reason: "Reveal works on This computer only" }
+          : {
+              run: () => {
+                void tree.client.reveal(tree.project.id, row.path).catch(notify);
+              },
+            }),
     },
   ];
   const virtual = rows.length > 500;
@@ -990,6 +1197,9 @@ function TreePane({
   const hostDown = errors.some(([, folder]) => folder.offline);
   // Git's answer from while the host was down is stale once it is back.
   const offline = Boolean(root?.offline) || hostDown;
+  // Why Git is unavailable. A host that is down says so once, with
+  // Reconnect, below.
+  const gitNote = !!changesError && changesError !== CHECKING_GIT && !gitMissing && !offline;
   const wasOffline = useRef(offline);
   useEffect(() => {
     if (wasOffline.current && !offline && visible) void probeRepository();
@@ -1066,27 +1276,22 @@ function TreePane({
         aria-label={tab.charAt(0).toUpperCase() + tab.slice(1)}
         className="inspector-panel"
       >
-        {!phone &&
-          !screenTab &&
-          tab === "files" &&
-          changesError &&
-          changesError !== CHECKING_GIT &&
-          !gitMissing &&
-          // A host that is down says so once, with Reconnect, below.
-          !root?.offline &&
-          !hostDown && (
-            <div className="inspector-note inspector-git-note">
-              <p role="alert">{changesError}</p>
-              {gitClient && (
-                <Button size="sm" onClick={() => void probeRepository()}>
-                  Retry Git status
-                </Button>
-              )}
-            </div>
-          )}
+        {!phone && !screenTab && tab === "files" && (readOnly || gitNote) && (
+          <div className="inspector-note inspector-git-note">
+            {/* A folder outside the project says why its actions are gone,
+                politely, with its host up or down. */}
+            {readOnly && <output className="block">{readOnly}</output>}
+            {gitNote && <p role={readOnly ? "status" : "alert"}>{changesError}</p>}
+            {gitNote && gitClient && (
+              <Button size="sm" onClick={() => void probeRepository()}>
+                Retry Git status
+              </Button>
+            )}
+          </div>
+        )}
         {state.notice && <output className="inspector-note">{state.notice}</output>}
         {tab === "ports" ? (
-          visible && <ProjectPorts shell={shell} tree={tree} scan={portScan} />
+          visible && <ProjectPorts shell={shell} tree={portsTree ?? tree} scan={portScan} />
         ) : tab === "changes" && gitClient ? (
           visible && (
             <ChangesPanel
@@ -1139,8 +1344,10 @@ function TreePane({
           <>
             <div
               className="inspector-tools"
-              onDragOver={fileActions.dragOver}
-              onDrop={(e) => fileActions.drop(e, base)}
+              {...(!readOnly && {
+                onDragOver: fileActions.dragOver,
+                onDrop: (e: React.DragEvent) => fileActions.drop(e, base),
+              })}
             >
               {(mobile || filterOpen) && (
                 <TextInput
@@ -1190,14 +1397,15 @@ function TreePane({
                     onClick={toggleFilter}
                   />
                 )}
-                {base && (
+                {(base || onProjectRoot) && (
                   <IconButton
                     size="sm"
                     label="Project root"
-                    data-tip={`Show ${tree.project.name} from its root`}
+                    data-tip="Show the project from its root"
                     icon={<ArrowUp />}
                     onClick={() => {
-                      holdRoot();
+                      if (onProjectRoot) onProjectRoot();
+                      else holdRoot();
                       // The button goes away with the shell's folder: focus the root row.
                       requestAnimationFrame(() => rootRow.current?.focus());
                     }}
@@ -1455,12 +1663,16 @@ function TreePane({
                         ? { position: "absolute", top: (start + offset) * rowHeight, width: "100%" }
                         : {}),
                     }}
-                    draggable={fileActions.editAnchor !== row.path}
+                    draggable={!readOnly && fileActions.editAnchor !== row.path}
                     onDragStart={(e) => fileActions.dragStart(e, row)}
                     onDragEnd={fileActions.dragEnd}
-                    onDragOver={row.entry.kind === "dir" ? fileActions.dragOver : undefined}
+                    onDragOver={
+                      row.entry.kind === "dir" && !readOnly ? fileActions.dragOver : undefined
+                    }
                     onDrop={
-                      row.entry.kind === "dir" ? (e) => fileActions.drop(e, row.path) : undefined
+                      row.entry.kind === "dir" && !readOnly
+                        ? (e) => fileActions.drop(e, row.path)
+                        : undefined
                     }
                     onClick={(event) => {
                       if (event.detail === 2) open(row, "keep");
@@ -1583,8 +1795,7 @@ function TreePane({
                       ]
                     : []),
                   // The folder shown: the shell's, or the project's root.
-                  ...fileActions.actions(base),
-                  "sep",
+                  ...(readOnly ? [] : [...fileActions.actions(base), "sep" as const]),
                   {
                     label: "Copy absolute path",
                     icon: <Copy />,
@@ -1627,7 +1838,6 @@ function TreePane({
           }}
         />
       )}
-      {prompt && <PromptDialog prompt={prompt.prompt} onAnswer={prompt.answer} />}
     </>
   );
 }
@@ -1650,6 +1860,7 @@ function Preview({
 }) {
   const doc = useRef<HTMLTextAreaElement>(null);
   const [status, setStatus] = useState("Loading…");
+  const editable = onEdit !== undefined;
   useEffect(() => {
     let active = true;
     const document = doc.current;
@@ -1665,7 +1876,11 @@ function Preview({
           if (!active) return;
           if (file.kind === "image" || file.kind === "pdf") {
             const format = file.kind === "pdf" ? "PDF" : "Image";
-            setStatus(`${format} file. Open it in the editor to preview.`);
+            setStatus(
+              editable
+                ? `${format} file. Open it in the editor to preview.`
+                : `${format} file. It cannot be previewed here.`,
+            );
             return;
           }
           if (file.kind === "metadataOnly") {
@@ -1710,7 +1925,7 @@ function Preview({
       active = false;
       if (document) document.value = "";
     };
-  }, [tree, path, diff]);
+  }, [tree, path, diff, editable]);
   return (
     <section
       className="inspector-preview"

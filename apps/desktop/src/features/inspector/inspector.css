@@ -1107,3 +1107,11 @@ output.inspector-note {
 .diff-notes-error {
   margin: 0 0.5rem 0.5rem;
 }
+
+/* The project's tree, kept mounted behind a folder outside the project. */
+.inspector-shelf {
+  display: contents;
+}
+.inspector-shelf[hidden] {
+  display: none;
+}

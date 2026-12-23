@@ -992,6 +992,8 @@ export class RootChoices {
 }
 export class InspectorStore {
   readonly #trees = new Map<string, ProjectTree>();
+  /** Folders outside a project, at most one per project; kept apart so the project's tree stays. */
+  readonly #folders = new Map<string, ProjectTree>();
   readonly rootChoices = new RootChoices();
   readonly client: InspectorClient;
   readonly git: GitClient | undefined;
@@ -1010,6 +1012,33 @@ export class InspectorStore {
     if (!tree) {
       tree = new ProjectTree(project, this.client, context);
       this.#trees.set(key, tree);
+    }
+    return tree;
+  }
+  /**
+   * The tree of `root`, a folder outside `project` on its host, read through
+   * the client's read-only folder view; `undefined` where there is none.
+   * The project's own tree stays alive meanwhile, listings and all; only an
+   * earlier folder of the same project is let go.
+   */
+  folderTree(project: ProjectView, root: string, context = ""): ProjectTree | undefined {
+    const client = this.client.folder?.({ host: project.host, root, context });
+    if (!client) return undefined;
+    const name =
+      root
+        .replace(/[\\/]+$/u, "")
+        .split(/[\\/]/u)
+        .pop() || root;
+    const key = JSON.stringify([project.id, project.host, root, context]);
+    for (const [prior, tree] of this.#folders)
+      if (tree.project.id === project.id && prior !== key) {
+        tree.dispose();
+        this.#folders.delete(prior);
+      }
+    let tree = this.#folders.get(key);
+    if (!tree) {
+      tree = new ProjectTree({ ...project, path: root, name }, client, context);
+      this.#folders.set(key, tree);
     }
     return tree;
   }

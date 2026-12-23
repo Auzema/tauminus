@@ -360,3 +360,100 @@ async fn reject_stale_mutations<R: tauri::Runtime>(
         assert!(error.message.contains("scope changed"));
     }
 }
+
+/// Saves the host `saved` and the project `work` on it at `path`.
+fn seed_saved_project(config: &std::path::Path, path: &std::path::Path) {
+    let mut hosts = Inventory::default();
+    let mut host = Host::new(
+        HostId::parse("saved").unwrap(),
+        Label::parse("Saved").unwrap(),
+        HostName::parse("test.invalid").unwrap(),
+    );
+    host.settings.user = Some(tauminus_domain::UserName::parse("preview-user").unwrap());
+    hosts.put_host(host).unwrap();
+    let store = tauminus_store::JsonHostStore::new(config.join("hosts.json"));
+    tauri::async_runtime::block_on(async {
+        let (_, version) = store.load().await.unwrap();
+        store.save(&hosts, version).await.unwrap();
+    });
+    std::fs::write(
+        config.join("projects.json"),
+        serde_json::to_vec(
+            &json!({"version": 1, "projects": [{"id": "work", "name": "work",
+            "path": path, "host": "saved", "origin": {"kind": "manual"}, "order": 0}]}),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+}
+
+/// The captured connection a saved host's Inspector reads over implements
+/// only `open`: a linked project root and a link in an outside folder
+/// resolve over it, and a folder spelled another way resolves to the
+/// project's own root.
+#[cfg(unix)]
+#[test]
+fn saved_host_links_resolve_over_the_captured_connection() {
+    use std::os::unix::fs::symlink;
+    let connector = Arc::new(OneSlot::default());
+    let (app, _scratch) = app_with_builder(
+        "saved-links-preview",
+        |config| {
+            let work = config.join("work");
+            std::fs::create_dir_all(work.join("src")).unwrap();
+            symlink(&work, config.join("work-link")).unwrap();
+            symlink(&work, config.join("second-link")).unwrap();
+            std::fs::create_dir_all(config.join("outside/real")).unwrap();
+            symlink("real", config.join("outside/lib")).unwrap();
+            seed_saved_project(config, &config.join("work-link"));
+        },
+        tauri::test::mock_builder().manage(connector.clone() as Arc<dyn SshConnector>),
+    );
+    let stored = fs::resolve_scope(&app.state::<ProjectsState>(), "work")
+        .unwrap()
+        .root;
+    let config = PathBuf::from(stored.as_str()).parent().unwrap().to_owned();
+    let work = std::fs::canonicalize(config.join("work")).unwrap();
+    // Before the host is connected the root cannot be resolved: an error,
+    // never the stored root passed off as resolved.
+    assert!(call(&app, "inspector_project_root", json!({"projectId": "work"})).is_err());
+    call(&app, "fs_list", json!({"projectId": "work", "path": ""})).unwrap();
+    let root = call(&app, "inspector_project_root", json!({"projectId": "work"})).unwrap();
+    assert_eq!(root.as_str(), work.to_str());
+    let context = call(&app, "inspector_context", json!({"projectId": "work"})).unwrap();
+    let scope = |root: &std::path::Path| json!({"host": "saved", "root": root.to_str().unwrap(), "context": context});
+    let link = call(
+        &app,
+        "inspector_folder_link_target",
+        json!({"projectId": "work", "scope": scope(&config.join("outside")), "path": "lib"}),
+    )
+    .unwrap();
+    assert_eq!(link, json!({"path": "real", "directory": true}));
+    // The project's folder through a second link is the project's root.
+    let resolve = |folder: &std::path::Path| {
+        call(
+            &app,
+            "inspector_folder_resolve",
+            json!({"projectId": "work", "scope": scope(folder)}),
+        )
+    };
+    assert_eq!(
+        resolve(&config.join("second-link/src")).unwrap().as_str(),
+        work.join("src").to_str()
+    );
+    // In another letter case on a disk that ignores it, the disk's spelling.
+    let shouted = config.join("WORK");
+    if std::fs::metadata(&shouted).is_ok() {
+        assert_eq!(resolve(&shouted).unwrap().as_str(), work.to_str());
+    }
+    // A folder really outside stays itself; one that does not exist fails.
+    assert_eq!(
+        resolve(&config.join("outside")).unwrap().as_str(),
+        std::fs::canonicalize(config.join("outside"))
+            .unwrap()
+            .to_str()
+    );
+    assert!(resolve(&config.join("missing")).is_err());
+    assert_eq!(connector.logins.lock().unwrap().len(), 1);
+    assert_eq!(connector.opens.load(Ordering::SeqCst), 1);
+}

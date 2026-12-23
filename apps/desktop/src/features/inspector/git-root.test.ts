@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { expect, it } from "vitest";
-import { belowRoot } from "./git-root.ts";
+import { belowRoot, belowRoots } from "./git-root.ts";
 
 it("reads a path below a root, the root itself as empty", () => {
   expect(belowRoot("/repo", "/repo")).toBe("");
@@ -27,4 +27,13 @@ it("ignores letter case on a Windows root, as the host does", () => {
 
 it("keeps apart names NTFS keeps apart", () => {
   expect(belowRoot("D:/\u212Aey/a.ts", "D:/key")).toBeUndefined();
+});
+
+it("reads a path below the first root it is inside, a linked root's physical path too", () => {
+  const roots = ["/work", "/data/work"];
+  expect(belowRoots("/work/src", roots)).toBe("src");
+  expect(belowRoots("/data/work", roots)).toBe("");
+  expect(belowRoots("/data/work/src/deep", roots)).toBe("src/deep");
+  expect(belowRoots("/data/other", roots)).toBeUndefined();
+  expect(belowRoots("D:\\Data\\Work\\src", ["C:\\work", "d:\\data\\work\\"])).toBe("src");
 });

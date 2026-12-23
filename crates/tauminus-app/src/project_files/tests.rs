@@ -1179,6 +1179,66 @@ async fn a_failed_raw_snapshot_still_consumes_its_reserved_read_budget() {
 }
 
 #[tokio::test]
+async fn canonical_root_resolves_a_linked_project_root() {
+    let (fs, state) = FakeFs::new();
+    {
+        let mut s = state.lock().unwrap();
+        s.entries
+            .insert("/data/work".into(), (EntryKind::Dir, Vec::new(), None));
+        s.entries
+            .insert("/srv/plain".into(), (EntryKind::Dir, Vec::new(), None));
+        s.symlinks
+            .insert("/home/me/work".into(), "/data/work".into());
+    }
+    let files = project_files(fs);
+    let at = |root: &str| ProjectScope {
+        host: HostRef::Local,
+        root: HostPath::parse(OsFamily::Posix, root).unwrap(),
+    };
+    let linked = files.canonical_root(&at("/home/me/work")).await.unwrap();
+    assert_eq!(linked.as_str(), "/data/work");
+    let plain = files.canonical_root(&at("/srv/plain")).await.unwrap();
+    assert_eq!(plain.as_str(), "/srv/plain");
+    assert!(files.canonical_root(&at("/missing")).await.is_err());
+}
+
+#[tokio::test]
+async fn windows_directory_links_name_their_target_as_a_tree_path() {
+    for (root, link, target, want) in [
+        (r"C:\data", r"C:\data\link", r"C:\data\lib", "lib"),
+        (r"C:\data", r"C:\data\link", r"C:\data\a\b", "a/b"),
+        (r"C:\", r"C:\link", r"C:\lib", "lib"),
+        (r"C:\", r"C:\link", r"C:\a\b", "a/b"),
+        (
+            r"\\server\share",
+            r"\\server\share\link",
+            r"\\server\share\a\b",
+            "a/b",
+        ),
+    ] {
+        let (fs, state) = FakeFs::new();
+        {
+            let mut s = state.lock().unwrap();
+            s.family = Some(OsFamily::Windows);
+            for path in [root, target] {
+                s.entries
+                    .insert(path.into(), (EntryKind::Dir, Vec::new(), None));
+            }
+            s.symlinks.insert(link.into(), target.into());
+        }
+        let scope = ProjectScope {
+            host: HostRef::Local,
+            root: HostPath::parse(OsFamily::Windows, root).unwrap(),
+        };
+        assert_eq!(
+            project_files(fs).link_target(&scope, "link").await.unwrap(),
+            (want.to_owned(), true),
+            "{link} -> {target}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn explicit_directory_links_reveal_canonical_targets_and_reject_escapes() {
     let (fs, state) = FakeFs::new();
     {

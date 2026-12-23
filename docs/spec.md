@@ -932,7 +932,10 @@ runtime reports):
   shell is in and moves with each `cd` inside the project. **Project root**
   shows the whole project again and holds for that project until the focused
   shell's folder changes, by a `cd` or by focusing a shell of the project in
-  another folder.
+  another folder. When that shell is in a folder outside the project, the
+  tree shows that folder read-only (ADR 0041): it lists, reads and opens
+  links inside it, but nothing there is written and Git does not run;
+  **Project root** goes back to the project.
 - **Collapse all** closes every folder down to the project root row.
   **Expand all folders** in the desktop project menu or the folded phone
   toolbar opens real directories breadth first. Respect hidden-file settings
