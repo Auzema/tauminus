@@ -30,7 +30,7 @@ import { OsMark } from "@/features/hosts/HostTree.tsx";
 import { ProjectIcon } from "@/features/hosts/ProjectIcon.tsx";
 import { TabAgentIcon } from "@/features/workspace/AgentTabStatus.tsx";
 import { orderHosts } from "@/features/hosts/reorder.ts";
-import { useOpenRow } from "@/features/agents/AgentsRegion.tsx";
+import { useOpenRow, useOpenRun } from "@/features/agents/AgentsRegion.tsx";
 import { inputCountLabel } from "@/features/agents/agents-list.ts";
 import type { ProjectView } from "@/ipc/index.ts";
 
@@ -141,6 +141,7 @@ export function Rail({ shell }: RailProps) {
     if (refocus && was?.isConnected) was.focus();
   }, []);
   const openAgentRow = useOpenRow(shell, () => closeAgents(false));
+  const openAgentRun = useOpenRun(shell, () => closeAgents(false));
   const focusFirst = useCallback(() => {
     const hostList = list.current;
     if (!hostList) return;
@@ -401,6 +402,7 @@ export function Rail({ shell }: RailProps) {
           shell={shell}
           opener={agentsFly.opener}
           open={openAgentRow}
+          openRun={openAgentRun}
           needsInput={needsInput}
           onPin={() => {
             closeAgents(false);

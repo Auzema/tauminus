@@ -15,9 +15,11 @@ import { openSettingsStorage } from "@/app/settings-storage.ts";
 import { startupNotices } from "@/app/startup-notices.ts";
 import { importLegacyWorkspaces } from "@/features/workspace/persist.ts";
 import { Workbench } from "@/app/workbench.ts";
+import { paneIds } from "@/features/workspace/layout.ts";
 import {
   type ForwardSpec,
   agentsClient,
+  observedAgentsSource,
   diffNotesClient,
   filesClient,
   migrationNoticeClient,
@@ -80,6 +82,7 @@ const storage = await openSettingsStorage(safeLocalStorage(), settingsStore);
 
 // Created outside React so StrictMode's double mount cannot open or close sessions.
 const inspector = new InspectorStore(await inspectorClient(), await gitClient());
+const observedAgents = await observedAgentsSource();
 const shell: Workbench = new Workbench({
   sessions: await sessionClient(),
   listCompletionDirectory: inspector.client.list,
@@ -92,6 +95,7 @@ const shell: Workbench = new Workbench({
   hostLinks: await hostLinksClient(),
   agentSessions: await agentsClient(),
   observedSessions: await observedSessionsClient(),
+  ...(observedAgents ? { observedAgents } : {}),
   vault: await vaultClient(),
   history: await historyClient(),
   commandOutputs: await commandOutputsClient(),
@@ -181,6 +185,17 @@ if (import.meta.env.MODE !== "e2e") {
 void shell.sync?.listen().catch((error: unknown) => console.warn("sync listen failed", error));
 void shell.triggers?.load();
 void shell.updates?.startup();
+if (import.meta.env.MODE === "e2e") {
+  void import("@/ipc/fake-observed-agents.ts").then(({ exposeObservedForTests }) =>
+    exposeObservedForTests(() =>
+      shell.workspace
+        .getSnapshot()
+        .tabs.map((tab) =>
+          paneIds(tab.root).map((id) => shell.workspace.terminal(id)?.sessionId ?? null),
+        ),
+    ),
+  );
+}
 // Only a benchmark build has this flag; other builds drop the import.
 if (import.meta.env.VITE_TAUMINUS_BENCH === "1") {
   void import("@/bench/run.ts").then(({ runBenchmark }) => runBenchmark(shell));

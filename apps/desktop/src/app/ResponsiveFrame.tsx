@@ -15,7 +15,7 @@ import {
   usePhoneComposer,
 } from "@/features/mobile/PhoneTerminal.tsx";
 import { Launcher } from "@/features/workspace/Launcher.tsx";
-import { AgentsList, useOpenRow } from "@/features/agents/AgentsRegion.tsx";
+import { AgentsList, useOpenRow, useOpenRun } from "@/features/agents/AgentsRegion.tsx";
 import { Frame, FrameContext, Mount, StatusLocation, slotHost, type FrameProps } from "./Frame.tsx";
 import { PhoneFrame, type PhoneTab } from "./PhoneFrame.tsx";
 import { phoneLayout, watchPhoneLayout } from "./phone-layout.ts";
@@ -151,6 +151,7 @@ function PhoneWorkspace({
   }, [screen]);
   const dismiss = () => go("Terminal");
   const open = useOpenRow(shell, dismiss);
+  const openRun = useOpenRun(shell, dismiss);
   const inspectorOverlay = frame.inspectorOverlay !== undefined && (
     <Sheet side="right" label="Inspector" onClose={() => frame.onCloseInspectorOverlay?.()}>
       <div className="flex h-full min-h-0 flex-col pt-10">{frame.inspectorOverlay}</div>
@@ -169,7 +170,7 @@ function PhoneWorkspace({
   else if (active === "Hosts") body = hosts;
   else if (active === "Agents")
     body = shell.agentSessions ? (
-      <AgentsList phone store={shell.agentSessions} shell={shell} open={open} />
+      <AgentsList phone store={shell.agentSessions} shell={shell} open={open} openRun={openRun} />
     ) : (
       <p className="p-4">Agent sessions unavailable</p>
     );

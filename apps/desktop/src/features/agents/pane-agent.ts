@@ -5,7 +5,9 @@ import type { Workbench } from "@/app/workbench.ts";
 import type { PaneId } from "@/features/workspace/layout.ts";
 import { agentKeyId } from "@/ipc/agents.ts";
 import type { ListedAgent } from "./agents-list.ts";
+import type { ObservedRun } from "./live-runs.ts";
 
+/** The managed agent row a pane holds, matched exactly by its session key. */
 export function paneAgent(
   shell: Workbench,
   id: PaneId,
@@ -19,4 +21,13 @@ export function paneAgent(
   if (spec.kind !== "plain-agent" || !spec.key) return undefined;
   const key = agentKeyId(spec.key);
   return rows.find((row) => agentKeyId(row.key) === key);
+}
+
+/**
+ * The run found in an ordinary terminal pane, through the shared selector:
+ * only in a live pane the managed path does not own. It is typed apart from
+ * {@link paneAgent}, so no managed action can take it.
+ */
+export function paneObservedRun(shell: Workbench, id: PaneId): ObservedRun | undefined {
+  return shell.observedRuns.getSnapshot().byPane.get(id);
 }

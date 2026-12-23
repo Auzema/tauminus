@@ -48,6 +48,7 @@ import { messageOf } from "@/features/hosts/hosts-store.ts";
 import type { ProjectsSnapshot } from "@/features/hosts/projects-store.ts";
 
 import {
+  AGENT_GROUPS,
   cliName,
   groupByHost,
   inputCountLabel,
@@ -57,6 +58,9 @@ import {
   waitingForInput,
 } from "./agents-list.ts";
 import { AgentStatusIcon } from "./AgentStatusIcon.tsx";
+import { type ObservedRun, type RunTarget, observedGroup } from "./live-runs.ts";
+import { activateRun } from "./run-activation.ts";
+import { ObservedAgentRow } from "./ObservedAgentRow.tsx";
 import { RegionHead } from "@/features/sidebar/RegionHead.tsx";
 import { cancelAgentAction, cancelReason } from "./cancel-action.tsx";
 import { AGENTS_DEFAULT, type AgentsStore } from "./agents-store.ts";
@@ -167,6 +171,19 @@ export function useOpenRow(shell: Workbench, dismiss: () => void) {
       shell.tabs.showTab(held.tab.id);
       shell.workspace.focusPane(held.pane);
       dismiss();
+    },
+    [dismiss, shell],
+  );
+}
+
+/**
+ * Focuses an observed run's pane when the user picks its row, and puts the
+ * surface away as {@link useOpenRow} does, but only when the focus happened.
+ */
+export function useOpenRun(shell: Workbench, dismiss: () => void) {
+  return useCallback(
+    (target: RunTarget) => {
+      if (activateRun(shell, target)) dismiss();
     },
     [dismiss, shell],
   );
@@ -442,12 +459,53 @@ const AgentRow = memo(function AgentRow({
   );
 });
 
+interface ListGroup {
+  readonly id: string;
+  readonly heading: string;
+  readonly colourToken: string;
+  readonly rows: readonly ListedAgent[];
+}
+
+/**
+ * `groups` with each observed run added to the group `place` names, after
+ * its managed rows. A group only observed runs fall in is added: in the
+ * fixed order of {@link AGENT_GROUPS} by status, after the hosts by host.
+ * O(g + r).
+ */
+function withObserved(
+  groups: readonly ListGroup[],
+  observed: readonly ObservedRun[],
+  place: (run: ObservedRun) => Omit<ListGroup, "rows">,
+): (ListGroup & { observed: ObservedRun[] })[] {
+  const merged = groups.map((group) => ({ ...group, observed: [] as ObservedRun[] }));
+  for (const run of observed) {
+    const at = place(run);
+    let group = merged.find((item) => item.id === at.id);
+    if (!group) {
+      group = { ...at, rows: [], observed: [] };
+      const order = AGENT_GROUPS.findIndex((item) => item.id === at.id);
+      const before =
+        order < 0
+          ? -1
+          : merged.findIndex(
+              (item) => AGENT_GROUPS.findIndex((fixed) => fixed.id === item.id) > order,
+            );
+      if (before < 0) merged.push(group);
+      else merged.splice(before, 0, group);
+    }
+    group.observed.push(run);
+  }
+  return merged;
+}
+
 interface AgentsListProps {
   byHost?: boolean;
   phone?: boolean;
   store: AgentsStore;
   shell: Workbench;
   open: (row: AgentRowView) => void;
+  /** Focuses an observed run's pane; see {@link useOpenRun}. */
+  openRun?: (target: RunTarget) => void;
   /** The flyout's menu id, so a row menu's portal does not read as outside it. */
   menuId?: string;
 }
@@ -463,6 +521,7 @@ export function AgentsList({
   store,
   shell,
   open,
+  openRun,
   menuId,
   phone = false,
 }: AgentsListProps) {
@@ -475,6 +534,11 @@ export function AgentsList({
     previousGrouping.current = byHost;
   }, [byHost, phone]);
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  // Runs found in ordinary terminals, each once, after the managed rows of its group.
+  const { runs: observed } = useSyncExternalStore(
+    shell.observedRuns.subscribe,
+    shell.observedRuns.getSnapshot,
+  );
   // Re-read the names around a row whenever the hosts or projects change.
   const hosts = useSyncExternalStore(shell.hosts.subscribe, shell.hosts.getSnapshot);
   const projects = useSyncExternalStore(shell.projects.subscribe, shell.projects.getSnapshot);
@@ -487,37 +551,52 @@ export function AgentsList({
   }, []);
   const at = Math.max(now, snapshot.at);
 
-  if (snapshot.error !== undefined)
-    // One line, as the reference: a small icon, the dim cause, a text Retry;
-    // the whole message in the tooltip.
-    return (
-      <div
-        role="alert"
-        className="flex min-w-0 items-center gap-2 px-3.5 py-1.5 text-[12px] text-muted"
-        data-tip={`Could not load agent sessions: ${snapshot.error}`}
+  // One line, as the reference: a small icon, the dim cause, a text Retry;
+  // the whole message in the tooltip. Observed runs still show under it.
+  const failed = snapshot.error !== undefined && (
+    <div
+      role="alert"
+      className="flex min-w-0 items-center gap-2 px-3.5 py-1.5 text-[12px] text-muted"
+      data-tip={`Could not load agent sessions: ${snapshot.error}`}
+    >
+      <Warning size={12} aria-hidden className="shrink-0 text-error" />
+      <span className="min-w-0 truncate">{snapshot.error}</span>
+      <button
+        type="button"
+        onClick={() => store.retry()}
+        className="h-5 shrink-0 rounded-sm px-1 text-[12px] font-medium text-accent hover:bg-hover hover:text-foreground"
       >
-        <Warning size={12} aria-hidden className="shrink-0 text-error" />
-        <span className="min-w-0 truncate">{snapshot.error}</span>
-        <button
-          type="button"
-          onClick={() => store.retry()}
-          className="h-5 shrink-0 rounded-sm px-1 text-[12px] font-medium text-accent hover:bg-hover hover:text-foreground"
-        >
-          Retry
-        </button>
-      </div>
-    );
-  if (!snapshot.loaded) return null;
-  if (snapshot.groups.length === 0)
+        Retry
+      </button>
+    </div>
+  );
+  if (failed && observed.length === 0) return failed;
+  if (!snapshot.loaded && observed.length === 0) return null;
+  if (snapshot.groups.length === 0 && observed.length === 0)
     return <p className="px-3.5 py-1.5 text-[12px] text-muted">No agent sessions</p>;
   // Sibling keys keep session controls mounted when a row changes group.
   // Phone groups keep their own surface and never switch to host ordering.
-  const groups = byHost ? groupByHost(snapshot.rows, labels.host) : snapshot.groups;
+  const groups = withObserved(
+    // A failed stream shows its error line in place of the managed rows, as before.
+    failed ? [] : byHost ? groupByHost(snapshot.rows, labels.host) : snapshot.groups,
+    observed,
+    byHost
+      ? (run) => {
+          const tab = shell.workspace.tab(run.tabId);
+          const host = tab ? shell.tabs.tabPlace(tab).host : null;
+          return {
+            id: host === null ? "local" : "host-" + encodeURIComponent(host),
+            heading: labels.host(host),
+            colourToken: "--tm-muted",
+          };
+        }
+      : (run) => AGENT_GROUPS.find((group) => group.id === observedGroup(run.row))!,
+  );
   const items = groups.flatMap((group) => {
     const heading = (
       <h3
         id={`agents-group-${group.id}`}
-        aria-label={`${group.heading} (${group.rows.length})`}
+        aria-label={`${group.heading} (${group.rows.length + group.observed.length})`}
         className={cx(
           "flex items-center gap-2 font-semibold",
           phone
@@ -528,7 +607,9 @@ export function AgentsList({
       >
         {phone ? group.heading : <span className="truncate">{group.heading}</span>}
         <span className="sr-only"> (</span>
-        <span className="ml-auto font-normal text-faint">{group.rows.length}</span>
+        <span className="ml-auto font-normal text-faint">
+          {group.rows.length + group.observed.length}
+        </span>
         <span className="sr-only">)</span>
       </h3>
     );
@@ -552,6 +633,20 @@ export function AgentsList({
         />
       );
     });
+    for (const run of group.observed) {
+      const rowId = listId + "-o-" + encodeURIComponent(run.row.observationId);
+      ids.push(rowId);
+      rows.push(
+        <ObservedAgentRow
+          key={"o:" + run.row.observationId}
+          rowId={rowId}
+          run={run}
+          shell={shell}
+          phone={phone}
+          {...(openRun ? { openRun } : {})}
+        />,
+      );
+    }
     if (phone)
       return [
         <section key={group.id} aria-labelledby={`agents-group-${group.id}`}>
@@ -571,11 +666,17 @@ export function AgentsList({
     return rows;
   });
   return phone ? (
-    <>{items}</>
-  ) : (
-    <ul ref={listRef} aria-label="Agent sessions" className="m-0 list-none p-0">
+    <>
+      {failed}
       {items}
-    </ul>
+    </>
+  ) : (
+    <>
+      {failed}
+      <ul ref={listRef} aria-label="Agent sessions" className="m-0 list-none p-0">
+        {items}
+      </ul>
+    </>
   );
 }
 
@@ -588,13 +689,22 @@ export function AgentsRegion({ store, shell }: { store: AgentsStore; shell: Work
   const { byHost } = chrome;
   const waiting = useSyncExternalStore(store.subscribe, () => store.getSnapshot().needsInput);
   // The count shows once the list has loaded; before that it would say 0 for a while.
-  const count = useSyncExternalStore(store.subscribe, () => {
+  const managedCount = useSyncExternalStore(store.subscribe, () => {
     const snapshot = store.getSnapshot();
     return snapshot.loaded ? snapshot.rows.length : undefined;
   });
+  const observedCount = useSyncExternalStore(
+    shell.observedRuns.subscribe,
+    () => shell.observedRuns.getSnapshot().runs.length,
+  );
+  const count =
+    managedCount === undefined && observedCount === 0
+      ? undefined
+      : (managedCount ?? 0) + observedCount;
   // The sheet's dismiss, so a successful open puts an open sheet away.
   const { dismiss } = useFrame();
   const open = useOpenRow(shell, dismiss);
+  const openRun = useOpenRun(shell, dismiss);
 
   const heading = (
     <RegionHead
@@ -637,7 +747,7 @@ export function AgentsRegion({ store, shell }: { store: AgentsStore; shell: Work
     <section aria-label="Agents" className="flex min-h-0 flex-1 flex-col bg-surface-1 text-[13px]">
       {heading}
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <AgentsList byHost={byHost} store={store} shell={shell} open={open} />
+        <AgentsList byHost={byHost} store={store} shell={shell} open={open} openRun={openRun} />
       </div>
     </section>
   );

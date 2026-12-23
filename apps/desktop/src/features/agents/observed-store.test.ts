@@ -101,6 +101,21 @@ describe("ObservedAgentsStore (#1047)", () => {
     },
   );
 
+  it("gives the views the same rows until a change, then the new ones (#1048)", async () => {
+    const { fake, store } = await started();
+    const before = store.getRows();
+    expect(before).toEqual([]);
+    expect(store.getRows()).toBe(before);
+    fake.send(upsert(1, row("1", 7, 1, 1)));
+    const after = store.getRows();
+    expect(after).not.toBe(before);
+    expect(after).toEqual([row("1", 7, 1, 1)]);
+    expect(Object.isFrozen(after)).toBe(true);
+    expect(store.getRows()).toBe(after);
+    store.stop();
+    expect(store.getRows()).toEqual([]);
+  });
+
   it("reconciles changes buffered during the snapshot against its watermark", async () => {
     const fake = new FakeObservedSessions().passive();
     fake.holdSnapshots = true;

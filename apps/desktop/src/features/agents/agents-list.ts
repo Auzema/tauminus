@@ -139,7 +139,9 @@ export function statusWord(row: Status): StatusWord {
 }
 
 /** The exact activity and last result for the row's tooltip and accessible name. */
-export function statusLabel(row: ListedAgent): string {
+export function statusLabel(
+  row: Pick<ListedAgent, "activity" | "result" | "inputKind" | "cancelling">,
+): string {
   const word = statusWord(row);
   if (row.cancelling) return word;
   const input = waitingForInput(row) ? inputKindText(row.inputKind) : null;
@@ -167,6 +169,11 @@ const CLI_NAME: Record<string, string> = {
   opencode: "OpenCode",
   "gemini-cli": "Gemini CLI",
   custom: "Custom",
+  // The other ids the local PTY recognizes (ADR 0051), as its tab mark names them.
+  hermes: "Hermes",
+  omp: "oh-my-pi",
+  pi: "Pi",
+  cursor: "Cursor",
 };
 
 /** The readable name of the CLI `cli` runs, or the raw id when it is not known. */

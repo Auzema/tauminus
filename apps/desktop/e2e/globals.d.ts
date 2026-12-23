@@ -9,4 +9,12 @@ interface Window {
   /** Everything the fake host received as input; see src/ipc/fake.ts. */
   tauminusSentToHost?: string[];
   tauminusTestDrop?: (paths: string[], x?: number, y?: number) => void;
+  /** Drives the observed agent runs; see src/ipc/fake-observed-agents.ts. */
+  tauminusObserved?: {
+    source: {
+      put(row: object): void;
+      remove(observationId: string): void;
+    };
+    paneSessions(): (number | null)[][];
+  };
 }

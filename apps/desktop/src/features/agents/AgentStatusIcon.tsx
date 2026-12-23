@@ -20,6 +20,8 @@ import {
   statusLabel,
   statusWord,
 } from "./agents-list.ts";
+import { observedGroup } from "./live-runs.ts";
+import type { ObservedAgentView } from "@/ipc/observed-agents.ts";
 
 /** The status icon: its own shape per status, with an accessible name and tooltip (9.2-R5). */
 const STATUS_ICON: Record<StatusWord, React.JSX.Element> = {
@@ -38,14 +40,23 @@ const STATUS_ICON: Record<StatusWord, React.JSX.Element> = {
 
 export type AgentStatus =
   | { readonly kind: "row"; readonly row: ListedAgent }
+  /** A run found in an ordinary terminal: shown, never controlled (ADR 0051). */
+  | { readonly kind: "observed"; readonly row: ObservedAgentView }
   | { readonly kind: "placeholder"; readonly word: "Starting" | "Unknown" };
 
 export function AgentStatusIcon({ status, id }: { status: AgentStatus; id?: string | undefined }) {
-  const row = status.kind === "row" ? status.row : undefined;
-  const word = status.kind === "row" ? statusWord(status.row) : status.word;
+  const row = status.kind === "placeholder" ? undefined : status.row;
+  const word = status.kind === "placeholder" ? status.word : statusWord(status.row);
   const description = row ? statusLabel(row) : word;
   const label = row?.stale ? `${description} (last known)` : description;
-  const group = row ? groupOf(row) : word === "Starting" ? "progress" : "unknown";
+  const group =
+    status.kind === "observed"
+      ? observedGroup(status.row)
+      : row
+        ? groupOf(row)
+        : word === "Starting"
+          ? "progress"
+          : "unknown";
   return (
     <span
       id={id}
@@ -56,10 +67,21 @@ export function AgentStatusIcon({ status, id }: { status: AgentStatus; id?: stri
       style={{ color: `var(--tm-status-${group})` }}
       className="inline-flex shrink-0 items-center gap-1"
     >
-      <span className="inline-flex size-3 items-center justify-center">{STATUS_ICON[word]}</span>
+      <span className="inline-flex size-3 items-center justify-center">
+        {
+          // An observed run on stale evidence may have ended: no spinner claims it works.
+          status.kind === "observed" && status.row.stale && word === "Working"
+            ? STATUS_ICON.Starting
+            : STATUS_ICON[word]
+        }
+      </span>
       <span
         aria-hidden="true"
-        className={row?.cancelling ? "text-muted" : "hidden text-muted any-pointer-coarse:inline"}
+        className={
+          status.kind === "row" && status.row.cancelling
+            ? "text-muted"
+            : "hidden text-muted any-pointer-coarse:inline"
+        }
       >
         {row && row.result !== null && row.activity !== "idle" ? description : word}
       </span>

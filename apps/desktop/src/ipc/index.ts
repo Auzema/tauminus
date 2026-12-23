@@ -4,6 +4,7 @@
 // The only entry point to the backend. Lint forbids importing @tauri-apps/*
 // anywhere else, so every IPC call goes through a typed port here.
 import type { AgentsClient } from "./agents.ts";
+import type { ObservedAgentSource } from "./observed-agents.ts";
 import type { GuardClient } from "./guard.ts";
 import type { InspectorClient } from "./inspector.ts";
 import type { HostLinkClient } from "./host-links.ts";
@@ -266,6 +267,18 @@ export async function agentsClient(): Promise<AgentsClient> {
     return (await import("./fake-agents.ts")).fakeAgents;
   }
   return (await import("./agents.ts")).tauriAgents;
+}
+
+/**
+ * The observed agent runs (ADR 0051) the views read in place of the
+ * observer's store: the `e2e` build replays recorded streams. The app has
+ * none, so its views read the store (#1047).
+ */
+export async function observedAgentsSource(): Promise<ObservedAgentSource | undefined> {
+  if (import.meta.env.MODE === "e2e") {
+    return (await import("./fake-observed-agents.ts")).fakeObservedAgents;
+  }
+  return undefined;
 }
 
 /** The guard client for this build; the `e2e` build keeps the guard in memory. */

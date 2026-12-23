@@ -5,6 +5,7 @@ import { useSyncExternalStore } from "react";
 import type { Workbench } from "@/app/workbench.ts";
 import { AgentsList, AgentGrouping } from "@/features/agents/AgentsRegion.tsx";
 import type { AgentRowView } from "@/ipc/agents.ts";
+import type { RunTarget } from "@/features/agents/live-runs.ts";
 import { inputCountLabel } from "@/features/agents/agents-list.ts";
 import type { AgentsStore } from "@/features/agents/agents-store.ts";
 
@@ -17,6 +18,8 @@ interface AgentsFlyoutProps {
   opener: HTMLElement;
   /** Opens a row; a successful open closes the flyout through the owner's dismiss. */
   open: (row: AgentRowView) => void;
+  /** Focuses an observed run's pane; a successful focus closes the flyout too. */
+  openRun?: (target: RunTarget) => void;
   /** How many sessions are waiting for input, shown in the head when above 0. */
   needsInput: number;
   /** Shows the full sidebar with the Agents region expanded, then closes. */
@@ -37,6 +40,7 @@ export function AgentsFlyout({
   shell,
   opener,
   open,
+  openRun,
   needsInput,
   onPin,
   onClose,
@@ -71,7 +75,14 @@ export function AgentsFlyout({
       }
     >
       {(menuId) => (
-        <AgentsList byHost={byHost} store={store} shell={shell} open={open} menuId={menuId} />
+        <AgentsList
+          byHost={byHost}
+          store={store}
+          shell={shell}
+          open={open}
+          {...(openRun ? { openRun } : {})}
+          menuId={menuId}
+        />
       )}
     </Flyout>
   );

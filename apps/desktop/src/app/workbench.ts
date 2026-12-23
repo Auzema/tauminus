@@ -49,6 +49,8 @@ import { StartStore } from "@/features/start/start-store.ts";
 import type { PaletteScope, WindowState, LocalOs, WorkbenchOptions } from "@/app/window-state.ts";
 import { legacySidebar, WindowLayout } from "@/features/sidebar/window-layout.ts";
 import { TabController } from "@/features/workspace/tab-controller.ts";
+import { ObservedRuns } from "@/features/agents/observed-runs.ts";
+import { NO_OBSERVED_AGENTS } from "@/ipc/observed-agents.ts";
 import { PreviewController } from "@/features/preview/preview-controller.ts";
 import { SavedWorkspaces } from "@/features/workspace/saved-workspaces.ts";
 import { HostActions } from "@/features/hosts/host-actions.ts";
@@ -252,6 +254,10 @@ export class Workbench {
       this.#stopScheme = () => scheme.removeEventListener("change", onScheme);
     }
     this.workspace = createWorkspace(this, options);
+    this.observedRuns = new ObservedRuns(
+      options.observedAgents ?? this.observedAgents ?? NO_OBSERVED_AGENTS,
+      this.workspace,
+    );
     if (options.layout)
       this.workspace.usePaneRatios(
         options.layout,
@@ -294,6 +300,8 @@ export class Workbench {
 
   /** What each tab is called in the strip and the host tree. */
   readonly tabNames: TabNames<TerminalController, SessionSpec>;
+  /** Agent runs found in ordinary terminals, matched to this window's panes. */
+  readonly observedRuns: ObservedRuns;
 
   readonly hosts: HostsStore;
   readonly cloudMachines: CloudMachinesStore | undefined;
@@ -474,6 +482,7 @@ export class Workbench {
     this.agentSessions?.dispose();
     this.observedAgents?.stop();
     this.tabNames.dispose();
+    this.observedRuns.dispose();
     this.workspace.dispose();
     this.#listeners.clear();
   }

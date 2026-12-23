@@ -45,6 +45,7 @@ import { LayoutMenu } from "./LayoutMenu.tsx";
 import { ShareMark } from "./ShareDialog.tsx";
 import { paneAgent } from "@/features/agents/pane-agent.ts";
 import { tabAgentName, tabAgentStatus } from "./AgentTabStatus.tsx";
+import { TabAttention, attentionDescription, useTabAttention } from "./TabAttention.tsx";
 import { AgentStatusIcon } from "@/features/agents/AgentStatusIcon.tsx";
 import { paneIds } from "./layout.ts";
 import { LIFECYCLE_LABEL, type OriginKind, tabLifecycleOf, tabOriginOf } from "./origin.ts";
@@ -410,15 +411,18 @@ function TabItem({
       const stopSpecs = subscribeSpecs(listener);
       const stopPanes = subscribePanes(listener);
       const stopStore = shell.agentSessions?.subscribe(listener);
+      const stopObserved = shell.observedRuns.subscribe(listener);
       return () => {
         stopSpecs();
         stopPanes();
         stopStore?.();
+        stopObserved();
       };
     },
     [subscribeSpecs, subscribePanes, shell],
   );
-  // An agent CLI typed in a plain local shell, which the agents list does not know.
+  // An agent CLI the legacy foreground watch saw in a plain local shell, for
+  // a pane the observer does not own; the shared selector's run comes first.
   const typedAgent = useSyncExternalStore(
     subscribePanes,
     () => workspace.terminal(tab.focused)?.foregroundAgent,
@@ -445,6 +449,11 @@ function TabItem({
     menu.at ? tabCancelReason(shell, tab, menuAgent) : undefined,
   );
   const agentStatusId = `tab-agent-status-${tab.id}`;
+  // Runs in the other panes that need input: told in the tab's description, so a
+  // background tab announces them too, and reached through the button beside it.
+  const attention = useTabAttention(shell, tab);
+  const attentionText = tab.kind === "preview" ? undefined : attentionDescription(attention);
+  const attentionId = `tab-attention-${tab.id}`;
   const origin =
     originKind === undefined || originLabel === undefined
       ? undefined
@@ -454,6 +463,7 @@ function TabItem({
   const described = [
     recording ? recordingId : undefined,
     agentStatus ? agentStatusId : undefined,
+    attentionText ? attentionId : undefined,
     origin ? originId : undefined,
     prod ? prodId : undefined,
     mark ? markId : undefined,
@@ -599,6 +609,11 @@ function TabItem({
               {ORIGIN_ICONS[origin.kind]({ size: 13, ...named(originId, origin.label) })}
             </span>
           )}
+          {attentionText && (
+            <span id={attentionId} className="sr-only">
+              {attentionText}
+            </span>
+          )}
           {prod && (
             <span data-prod id={prodId} className="sr-only">
               {PROD_LABEL}
@@ -616,6 +631,16 @@ function TabItem({
         </button>
       )}
       <span className="flex shrink-0 items-center pr-1">
+        {tab.kind !== "preview" && (
+          <TabAttention
+            shell={shell}
+            tab={tab}
+            targets={attention}
+            tabName={name}
+            tabIndex={selected ? 0 : -1}
+            className="size-5 [&_svg]:size-3"
+          />
+        )}
         <IconButton
           size="sm"
           tabIndex={selected ? 0 : -1}

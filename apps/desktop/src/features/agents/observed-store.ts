@@ -10,6 +10,8 @@ import type {
   PaneDetectorView,
 } from "@/ipc/sessions.ts";
 
+import type { ObservedAgentSource } from "@/ipc/observed-agents.ts";
+
 import { ObservedMirror } from "./observed-mirror.ts";
 
 /** What a session's pane shows from the observer. */
@@ -43,7 +45,7 @@ const LEGACY_OFF: PaneDetectorView = { detector: "legacy", reason: "disabled" };
  * past the page: no storage, notification, history or remote copy, and no
  * timer: it reads only when the backend sends.
  */
-export class ObservedAgentsStore {
+export class ObservedAgentsStore implements ObservedAgentSource {
   readonly #client: ObservedSessionsClient;
   readonly #mirror = new ObservedMirror();
   readonly #listeners = new Set<() => void>();
@@ -60,6 +62,9 @@ export class ObservedAgentsStore {
   /** The current subscription failed: nothing will arrive until a reconnect. */
   #watchFailed = false;
   #version = 0;
+  /** What {@link getRows} returned, and the version it was read at. */
+  #rows: readonly ObservedAgentView[] = Object.freeze([]);
+  #rowsAt = 0;
 
   constructor(client: ObservedSessionsClient) {
     this.#client = client;
@@ -121,6 +126,18 @@ export class ObservedAgentsStore {
   /** Every observed run, ordered by observation id. */
   rows(): ObservedAgentView[] {
     return this.#stopped ? [] : this.#mirror.rows();
+  }
+
+  /**
+   * {@link rows} for the views (#1048): the same frozen array until the
+   * store changes, so `useSyncExternalStore` can read it directly.
+   */
+  getRows(): readonly ObservedAgentView[] {
+    if (this.#rowsAt !== this.#version) {
+      this.#rows = Object.freeze(this.rows());
+      this.#rowsAt = this.#version;
+    }
+    return this.#rows;
   }
 
   /** What a session's pane shows from the observer: a run, a badge or nothing. */

@@ -3,19 +3,18 @@
 
 import { useCallback, useSyncExternalStore } from "react";
 import type { Workbench } from "@/app/workbench.ts";
-import { inputKindText, type ListedAgent } from "@/features/agents/agents-list.ts";
+import { cliName, inputKindText, type ListedAgent } from "@/features/agents/agents-list.ts";
+import { EVIDENCE_SOURCE_NAME, observedDetail } from "@/features/agents/live-runs.ts";
 import { isHiddenCodePoint, visibleText } from "@/features/terminal/visible-text.ts";
 import { tabAgentStatus } from "./AgentTabStatus.tsx";
 import { paneIds } from "./layout.ts";
 import type { Tab } from "./workspace.ts";
 
-const sources = {
-  hook: "Agent hook",
-  osc7501: "OSC 7501",
-  screen: "Screen rules",
-  process: "Process only",
-  weak: "Terminal notification",
-} as const;
+const sources = EVIDENCE_SOURCE_NAME;
+
+function capital(word: string): string {
+  return word[0]!.toUpperCase() + word.slice(1);
+}
 
 function time(ms: number | null | undefined) {
   if (ms == null || !Number.isFinite(ms)) return "Not recorded";
@@ -76,7 +75,10 @@ function Evidence({ report }: { report: Report }) {
 export function AgentSessionInfo({ shell, tab }: { shell: Workbench; tab: Tab }) {
   const subscribe = useCallback(
     (listener: () => void) => {
-      const stops = [shell.agentSessions?.subscribe(listener)];
+      const stops = [
+        shell.agentSessions?.subscribe(listener),
+        shell.observedRuns.subscribe(listener),
+      ];
       for (const id of paneIds(tab.root)) {
         const pane = shell.workspace.terminal(id);
         stops.push(pane?.subscribe(listener), pane?.subscribeSpec(listener));
@@ -93,7 +95,7 @@ export function AgentSessionInfo({ shell, tab }: { shell: Workbench; tab: Tab })
   if (!status) return null;
   const row = status.kind === "row" ? status.row : undefined;
   const evidence = row?.explanation;
-  const kind = inputKindText(row?.inputKind ?? null);
+  const kind = inputKindText(status.kind === "placeholder" ? null : status.row.inputKind);
   const activity =
     status.kind === "placeholder"
       ? status.word
@@ -101,8 +103,26 @@ export function AgentSessionInfo({ shell, tab }: { shell: Workbench; tab: Tab })
         ? kind
           ? `Needs input (${kind})`
           : "Needs input"
-        : status.row.activity[0]!.toUpperCase() + status.row.activity.slice(1);
+        : capital(status.row.activity);
   const result = row?.result;
+  if (status.kind === "observed") {
+    const found = status.row;
+    return (
+      <section aria-label="Agent status" className="mt-3">
+        <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[13px]">
+          {fields("Agent", cliName(found.cliId))}
+          {fields("Activity", activity)}
+          {fields("Last result", found.result ? capital(found.result) : "Not known")}
+          {fields("Source", found.source ? sources[found.source] : "None")}
+          {found.stale && fields("Freshness", "Last known")}
+        </dl>
+        <h3 className="mt-4 mb-1.5 text-[12px] font-semibold tracking-wide text-muted uppercase">
+          Explain status
+        </h3>
+        <p className="text-[13px] text-muted">{observedDetail(found)}</p>
+      </section>
+    );
+  }
   return (
     <section aria-label="Agent status" className="mt-3">
       <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[13px]">
