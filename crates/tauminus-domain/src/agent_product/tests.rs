@@ -642,3 +642,141 @@ fn windows_vendor_layouts_identify_their_product() {
         assert_eq!(launcher(path).len(), 0, "{path}");
     }
 }
+
+mod evidence_slots {
+    use super::super::evidence::{
+        Check, Expect, Fixture, NodeRole, Route, Verdict, observed, of, results_table, route, slots,
+    };
+    use super::*;
+
+    #[test]
+    fn each_product_has_one_slot_named_by_its_stable_id() {
+        assert_eq!(slots().len(), AgentProduct::ALL.len());
+        for (id, evidence) in slots() {
+            assert_eq!(*id, evidence.product.id(), "{id}.rs holds another product");
+        }
+        for product in AgentProduct::ALL {
+            assert!(of(product).is_some(), "{} has no slot", product.id());
+        }
+        // One file per product: the build collects the directory, so no
+        // table lists them.
+        let dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/agent_product/evidence");
+        let files = std::fs::read_dir(dir).unwrap().count();
+        assert_eq!(files, slots().len());
+    }
+
+    #[test]
+    fn every_observed_product_covers_every_check_with_a_sound_fixture() {
+        for (product, presence) in observed() {
+            let id = product.id();
+            for check in Check::ALL {
+                assert!(
+                    presence.cases.iter().any(|case| case.check == check),
+                    "{id} has no case for {check:?}"
+                );
+            }
+            for case in presence.cases {
+                let Fixture::Tree { processes, expect } = case.fixture else {
+                    continue;
+                };
+                assert!(!processes.is_empty(), "{id} {:?}", case.check);
+                for (at, process) in processes.iter().enumerate() {
+                    // Below the shell or a process listed before it.
+                    assert!(process.parent <= at, "{id} {:?}: parent", case.check);
+                }
+                if let Expect::Run(at) | Expect::RunThenIdle(at) = expect {
+                    assert!((1..=processes.len()).contains(&at), "{id} {:?}", case.check);
+                }
+            }
+            if let Some(signer) = presence.signer {
+                assert_eq!(signer.image, signer.image.to_ascii_lowercase());
+            }
+            let has_script = product
+                .profile()
+                .entry_points
+                .known()
+                .is_some_and(|e| e.iter().any(|e| e.kind == EntryKind::Script));
+            assert_eq!(
+                presence.node != NodeRole::None,
+                has_script,
+                "{id}: node role"
+            );
+        }
+    }
+
+    #[test]
+    fn the_eight_foreground_ids_each_take_one_route() {
+        let foreground: Vec<_> = AgentProduct::ALL
+            .into_iter()
+            .filter(|p| p.key(Key::Foreground).is_some())
+            .collect();
+        assert_eq!(foreground.len(), 8);
+        for product in foreground {
+            assert_ne!(route(product), Route::None, "{}", product.id());
+        }
+        let observed: Vec<_> = observed().map(|(p, _)| p).collect();
+        assert_eq!(observed, [AgentProduct::ClaudeCode, AgentProduct::Codex]);
+        for product in AgentProduct::ALL {
+            let expected = if observed.contains(&product) {
+                Route::Observed
+            } else if product.key(Key::Foreground).is_some() {
+                Route::Badge
+            } else {
+                Route::None
+            };
+            assert_eq!(route(product), expected, "{}", product.id());
+            // A slot's own words agree with its route.
+            for row in of(product).unwrap().results {
+                if let Verdict::Unsupported(why) = row.presence {
+                    assert_eq!(why.contains("badge"), expected == Route::Badge, "{why}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn one_shot_arguments_follow_the_help_text() {
+        let claude = of(AgentProduct::ClaudeCode)
+            .unwrap()
+            .presence
+            .unwrap()
+            .one_shot;
+        let words = |s: &str| s.split(' ').map(str::to_owned).collect::<Vec<_>>();
+        assert!(claude.matches(&words("mcp serve")));
+        assert!(claude.matches(&words("--model sonnet -p hello")));
+        assert!(claude.matches(&words("--print=json")));
+        assert!(!claude.matches(&words("--model sonnet")));
+        // A command counts only first; a flag only before `--`.
+        assert!(!claude.matches(&words("--model mcp")));
+        assert!(!claude.matches(&words("-- --help")));
+        let codex = of(AgentProduct::Codex).unwrap().presence.unwrap().one_shot;
+        assert!(!codex.matches(&words("-p work")));
+        assert!(codex.matches(&words("exec fix it")));
+    }
+
+    #[test]
+    fn the_results_table_has_a_row_for_every_product() {
+        let table = results_table();
+        for product in AgentProduct::ALL {
+            assert!(
+                table.contains(&format!("| {} |", product.name())),
+                "{}",
+                product.id()
+            );
+        }
+        assert_eq!(
+            table
+                .lines()
+                .filter(|l| l.starts_with("| ")
+                    && !l.starts_with("| Product")
+                    && !l.starts_with("| ---"))
+                .count(),
+            slots()
+                .iter()
+                .map(|(_, e)| e.results.len().max(1))
+                .sum::<usize>()
+        );
+        assert!(slots().iter().all(|(_, e)| !e.results.is_empty()));
+    }
+}

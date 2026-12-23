@@ -302,6 +302,45 @@ rule on evidence, including the interactive evidence it asks for and what an
 attach may use; a change that does so moves the slow windows and those
 checkpoints in the same pull request, with the reason.
 
+### Evidence slots
+
+What tells one product's interactive run from everything else that shares
+its process lives in that product's own slot (#1061):
+`crates/tauminus-domain/src/agent_product/evidence/<id>.rs`, named by the
+catalog's stable id. A slot holds:
+- the one-shot arguments taken from the product's own `--help`, with the
+  version they come from;
+- a native binary whose version resource names the product and its vendor,
+  where an install has no catalog path;
+- what Node running one of its scripts is: the session, or a launcher whose
+  native child is the session;
+- its fixtures, one or more for each shared check;
+- its measured results, per operating system.
+
+The domain's build script collects the directory, so an adapter change adds
+or edits one file and never a table another change also edits. A process
+adapter reads only the slots: Windows inspects the images the slots name
+and matches the signers they list, with no product named in its code.
+
+A product with a `Presence` is observed. One without it keeps the
+badge-only fallback when it has a foreground key, and shows nothing
+otherwise. Each of the eight foreground ids takes exactly one of those
+routes, so no product gets a second detector or a second indicator.
+
+Every observed slot covers the same eleven checks, or says why one cannot
+apply: interactive entry, wrapper and child, missing version, same-name
+program, generic interpreter, help or version, long one-shot, background
+job, helper, copied output, and verified exit. Each process adapter runs
+every slot's fixtures through its own walk. A new adapter (Linux, macOS)
+runs the same cases against its own fake process tree, and a new product
+brings its cases with its slot.
+
+`docs/agent-results.md` is assembled from the slots by `cargo xtask
+bindings` and checked like the bindings. Inventory, presence and activity
+are recorded separately, and each outcome is a native pass, fixtures only,
+failed, blocked or unsupported, with its reason. Activity stays blocked
+until #1049 measures it.
+
 ## Consequences
 
 - #1045 and the other native adapters implement `ForegroundProbe` and

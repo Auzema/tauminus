@@ -40,16 +40,14 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use tauminus_app::ports::{
     Candidate, CliId, ExitCallback, ExitWatch, ExitWatchError, ForegroundProbe, ForegroundRead,
     ObserverCapability, ProbeRoot, ProcessIdentity, ReadFailure, Unavailable,
 };
+use tauminus_domain::agent_product::evidence::{self, NodeRole, Presence};
 use tauminus_domain::agent_product::{AgentProduct, EntryKind, by_entry_point};
-
-/// The products this adapter verifies. Others stay on the legacy badge.
-const OBSERVED: [AgentProduct; 2] = [AgentProduct::ClaudeCode, AgentProduct::Codex];
 
 /// How deep a chain of shells, shims and interpreters may go below the root.
 const MAX_DEPTH: usize = 6;
@@ -430,15 +428,37 @@ fn combine(found: Vec<Found>) -> Found {
 
 /// The lowercase list names worth inspecting: an agent, a wrapper.
 fn interesting(name: &str) -> bool {
-    matches!(
-        name,
-        "claude.exe" | "codex.exe" | "node.exe" | "cmd.exe" | "powershell.exe" | "pwsh.exe"
-    )
+    matches!(name, "cmd.exe" | "powershell.exe" | "pwsh.exe") || wants_arguments(name)
 }
 
-/// Whether identifying a process of this list name needs its arguments.
+/// Whether identifying a process of this list name needs its arguments:
+/// Node, and the native images the observed products' slots name.
 fn wants_arguments(name: &str) -> bool {
-    matches!(name, "claude.exe" | "codex.exe" | "node.exe")
+    name == "node.exe" || agent_images().iter().any(|image| image == name)
+}
+
+/// The file names of the observed products' native entry points and
+/// signed binaries, lowercase, from their evidence slots.
+fn agent_images() -> &'static [String] {
+    static IMAGES: OnceLock<Vec<String>> = OnceLock::new();
+    IMAGES.get_or_init(|| {
+        let mut images = Vec::new();
+        for (product, presence) in evidence::observed() {
+            let natives = product.profile().entry_points.known().unwrap_or_default();
+            let names = natives
+                .iter()
+                .filter(|entry| entry.kind == EntryKind::Native)
+                .filter_map(|entry| entry.path.rsplit('/').next())
+                .chain(presence.signer.map(|signer| signer.image));
+            for name in names {
+                let name = name.to_ascii_lowercase();
+                if !images.contains(&name) {
+                    images.push(name);
+                }
+            }
+        }
+        images
+    })
 }
 
 /// What a process is, from its image path and arguments (`arguments[0]` is
@@ -452,15 +472,19 @@ fn identify(
     let lower = image.to_ascii_lowercase();
     let name = lower.rsplit(['\\', '/']).next().unwrap_or_default();
     let rest = arguments.get(1..).unwrap_or_default();
-    if let Some(product) = observed(by_entry_point(&lower, EntryKind::Native)) {
+    if let Some((product, _)) = observed(by_entry_point(&lower, EntryKind::Native)) {
+        return agent(product, rest);
+    }
+    // A vendor installer's copy has no catalog path; its version resource
+    // names it.
+    let vendor_copy =
+        evidence::observed().find(|(_, presence)| presence.signer.is_some_and(|s| s.image == name));
+    if let Some((product, _)) = vendor_copy
+        && signed(image) == Some(product)
+    {
         return agent(product, rest);
     }
     match name {
-        // Its own installer's copy has no catalog path; its version
-        // resource names it.
-        "claude.exe" if signed(image) == Some(AgentProduct::ClaudeCode) => {
-            agent(AgentProduct::ClaudeCode, rest)
-        }
         "cmd.exe" | "powershell.exe" | "pwsh.exe" => Kind::Wrapper,
         "node.exe" => node(rest),
         _ => Kind::Other,
@@ -475,113 +499,38 @@ fn node(arguments: &[String]) -> Kind {
     };
     let script = arguments[at].to_ascii_lowercase();
     match observed(by_entry_point(&script, EntryKind::Script)) {
-        // The npm package before 2.1.113 runs in Node itself.
-        Some(AgentProduct::ClaudeCode) => agent(AgentProduct::ClaudeCode, &arguments[at + 1..]),
-        // `codex.js` starts the native `codex.exe`, which is the agent.
-        Some(AgentProduct::Codex) => Kind::Wrapper,
-        _ => Kind::Other,
+        Some((product, presence)) => match presence.node {
+            // The script is the interactive session.
+            NodeRole::Agent => agent(product, &arguments[at + 1..]),
+            // It starts a native child, which is the session.
+            NodeRole::Launcher => Kind::Wrapper,
+            NodeRole::None => Kind::Other,
+        },
+        None => Kind::Other,
     }
 }
 
-fn observed(mut products: impl Iterator<Item = AgentProduct>) -> Option<AgentProduct> {
-    products.find(|product| OBSERVED.contains(product))
+/// The first of `products` an evidence slot verifies, with its presence.
+fn observed(
+    mut products: impl Iterator<Item = AgentProduct>,
+) -> Option<(AgentProduct, &'static Presence)> {
+    products.find_map(|product| {
+        evidence::observed().find_map(|(p, presence)| (p == product).then_some((p, presence)))
+    })
 }
 
+/// A run of `product`, unless its arguments run a one-shot command from
+/// its slot. What is not listed is taken as interactive, and the observer
+/// still needs a run's own interactive evidence.
 fn agent(product: AgentProduct, arguments: &[String]) -> Kind {
-    if one_shot(product, arguments) {
+    let one_shot = evidence::of(product)
+        .and_then(|e| e.presence)
+        .is_some_and(|presence| presence.one_shot.matches(arguments));
+    if one_shot {
         Kind::Other
     } else {
         Kind::Agent(product)
     }
-}
-
-/// Whether these arguments run a command that does not open the
-/// interactive session. A subcommand counts only as the first argument; a
-/// flag anywhere before `--`. What is not listed is taken as interactive,
-/// and the observer still needs a run's own interactive evidence.
-fn one_shot(product: AgentProduct, arguments: &[String]) -> bool {
-    let (flags, commands): (&[&str], &[&str]) = match product {
-        // `claude --help` on 2.1.355.
-        AgentProduct::ClaudeCode => (
-            &[
-                "-p",
-                "--print",
-                "-v",
-                "--version",
-                "-h",
-                "--help",
-                "--bg",
-                "--background",
-            ],
-            &[
-                "accept-program",
-                "auth",
-                "auto-mode",
-                "doctor",
-                "gateway",
-                "import",
-                "install",
-                "logs",
-                "mcp",
-                "plugin",
-                "plugins",
-                "purge",
-                "respawn",
-                "rm",
-                "setup-token",
-                "stop",
-                "kill",
-                "ultrareview",
-                "update",
-                "upgrade",
-            ],
-        ),
-        // `codex --help` on 0.179.0. `-p` is its profile, not a print mode.
-        AgentProduct::Codex => (
-            &["-h", "--help", "-V", "--version"],
-            &[
-                "exec",
-                "e",
-                "review",
-                "login",
-                "logout",
-                "mcp",
-                "mcp-server",
-                "plugin",
-                "app-server",
-                "remote-control",
-                "app",
-                "completion",
-                "update",
-                "doctor",
-                "sandbox",
-                "debug",
-                "queue",
-                "archive",
-                "delete",
-                "migrate-rollouts",
-                "migrate-nfs-db",
-                "unarchive",
-                "exec-server",
-                "features",
-                "help",
-                "apply",
-                "a",
-                "cloud",
-            ],
-        ),
-        _ => return false,
-    };
-    if arguments
-        .first()
-        .is_some_and(|first| commands.contains(&first.as_str()))
-    {
-        return true;
-    }
-    arguments
-        .iter()
-        .take_while(|a| a.as_str() != "--")
-        .any(|a| flags.contains(&a.split('=').next().unwrap_or(a)))
 }
 
 /// Splits a Windows command line the way the C runtime does for `argv`:

@@ -32,6 +32,8 @@
 use crate::agent_launch::AgentCli;
 use crate::agent_status::Source;
 
+pub mod evidence;
+
 /// One agent CLI product. The order is the catalog's: the first batch, then
 /// the two expansion batches of epic #1042.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

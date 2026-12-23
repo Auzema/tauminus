@@ -419,10 +419,70 @@ fn a_session_end_forgets_its_root() {
 
 #[test]
 fn candidates_carry_catalog_ids() {
-    for product in OBSERVED {
+    let observed: Vec<_> = evidence::observed().map(|(p, _)| p).collect();
+    for product in &observed {
         assert!(CliId::new(product.id()).is_some(), "{product:?}");
     }
-    assert_eq!(OBSERVED.map(AgentProduct::id), ["claude-code", "codex"],);
+    assert_eq!(
+        observed.iter().map(|p| p.id()).collect::<Vec<_>>(),
+        ["claude-code", "codex"]
+    );
+}
+
+/// Every case of every observed product's slot, through this adapter's walk
+/// (#1061): the shared table each process adapter runs.
+#[test]
+fn every_slot_case_reads_as_its_fixture_says() {
+    use tauminus_domain::agent_product::evidence::{Expect, Fixture};
+    let pid = |at: usize| 200 + u32::try_from(at).unwrap();
+    let created = |at: usize| 20 + at as u64;
+    let mut ran = 0;
+    for (product, presence) in evidence::observed() {
+        for case in presence.cases {
+            let Fixture::Tree { processes, expect } = case.fixture else {
+                continue;
+            };
+            let what = format!("{} {:?} {processes:?}", product.id(), case.check);
+            let mut fake = Fake::new();
+            fake.signed.clear();
+            for process in processes.iter().filter(|p| p.signed) {
+                fake.signed.insert(process.image.to_owned(), product);
+            }
+            let fake = Arc::new(fake);
+            let (probe, lease) = probe_with_shell(&fake);
+            for (at, process) in processes.iter().enumerate() {
+                let at = at + 1;
+                let parent = if process.parent == 0 {
+                    100
+                } else {
+                    pid(process.parent)
+                };
+                fake.add(
+                    pid(at),
+                    parent,
+                    created(at),
+                    process.image,
+                    process.arguments,
+                );
+            }
+            let run = |at: usize| candidate(product.id(), pid(at), created(at));
+            match expect {
+                Expect::Run(at) => assert_eq!(read(&probe, &lease), run(at), "{what}"),
+                Expect::Other => {
+                    assert_eq!(read(&probe, &lease), ForegroundRead::OtherProcess, "{what}");
+                }
+                Expect::RunThenIdle(at) => {
+                    assert_eq!(read(&probe, &lease), run(at), "{what}");
+                    for at in (1..=processes.len()).rev() {
+                        fake.remove(pid(at));
+                    }
+                    assert_eq!(read(&probe, &lease), ForegroundRead::NoForeground, "{what}");
+                }
+            }
+            ran += 1;
+        }
+    }
+    assert!(ran >= 2 * 10, "{ran} cases");
 }
 
 #[test]

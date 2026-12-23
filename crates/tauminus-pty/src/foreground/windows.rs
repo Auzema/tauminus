@@ -19,7 +19,7 @@ use std::sync::{Mutex, PoisonError};
 use tauminus_app::ports::{
     ExitCallback, ExitWatch, ExitWatchError, ProcessIdentity, ReadFailure, Unavailable,
 };
-use tauminus_domain::agent_product::AgentProduct;
+use tauminus_domain::agent_product::{AgentProduct, evidence};
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, FILETIME, GetLastError, HANDLE,
     INVALID_HANDLE_VALUE, STILL_ACTIVE, UNICODE_STRING,
@@ -31,11 +31,6 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use super::probe::{Inspected, Listed, Refused, System};
-
-/// Version resources that name a product and its vendor, as the vendor
-/// ships them. Claude Code 2.1.355's `claude.exe` carries these.
-const SIGNED: [(&str, &str, AgentProduct); 1] =
-    [("Claude Code", "Anthropic PBC", AgentProduct::ClaudeCode)];
 
 /// Images whose version resource was read, so a read does not open the
 /// same file again. Bounded: cleared when full.
@@ -94,10 +89,14 @@ impl System for Win32 {
             .then(|| version_strings(image))
             .flatten()
             .and_then(|(product, company)| {
-                SIGNED
-                    .iter()
-                    .find(|(p, c, _)| *p == product && *c == company)
-                    .map(|&(_, _, id)| id)
+                // The version resources the observed products' slots name.
+                evidence::observed()
+                    .find(|(_, presence)| {
+                        presence
+                            .signer
+                            .is_some_and(|s| s.product_name == product && s.company == company)
+                    })
+                    .map(|(id, _)| id)
             });
         if cache.len() >= SIGNED_CACHE {
             cache.clear();
