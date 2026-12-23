@@ -107,7 +107,7 @@ export class Workbench {
     this.agentContext = new AgentContext(this);
     this.serialPicker = new SerialPicker();
     this.platform = detectPlatform(options.userAgent);
-    this.hostSystems = new HostSystems(options.preflight);
+    this.hostSystems = new HostSystems(options.preflight, options.hostLinks);
     // Every inventory a check returns also tells the host rows its system.
     this.preflight = this.hostSystems.client;
     this.agents = options.agents ?? agentsClient;

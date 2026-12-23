@@ -6,12 +6,20 @@
 // environment picks the default shell, and Ready sums up what a terminal
 // will meet.
 
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
 import type { Workbench } from "@/app/workbench.ts";
 import { Button } from "@/design/Button.tsx";
-import { Field } from "@/design/Field.tsx";
-import { CheckCircle, Minus, Warning, WarningCircle } from "@/design/icons.tsx";
+import {
+  AgentMark,
+  ArrowLeft,
+  CheckCircle,
+  Minus,
+  Server,
+  TerminalMark,
+  Warning,
+  WarningCircle,
+} from "@/design/icons.tsx";
 import { Select } from "@/design/Select.tsx";
 import type { InventoryView, PromptHandler } from "@/ipc/index.ts";
 
@@ -28,6 +36,7 @@ import {
   shellToSave,
 } from "./add-host-environment.ts";
 import { messageOf } from "./hosts-store.ts";
+import "./add-host.css";
 
 type EnvironmentStep = "preflight" | "environment" | "ready";
 
@@ -82,6 +91,7 @@ export function useEnvironmentSteps({
   const [failure, setFailure] = useState<string>();
   const [openError, setOpenError] = useState<string>();
   const [busy, setBusy] = useState<string>();
+  const shellHintId = useId();
   const facts = inventory ? readPreflight(inventory) : undefined;
 
   const runs = useRef(0);
@@ -234,7 +244,7 @@ export function useEnvironmentSteps({
         {busy ? (
           <p className="m-0 text-sm text-muted">{busy}</p>
         ) : facts ? (
-          <PreflightList host={host} facts={facts} />
+          <PreflightList facts={facts} />
         ) : preflight ? null : (
           <p className="text-sm text-muted">Preflight is not available in this build.</p>
         )}
@@ -251,6 +261,8 @@ export function useEnvironmentSteps({
         <Button
           disabled={busy !== undefined}
           reason="Preflight is running"
+          variant="ghost"
+          icon={<ArrowLeft />}
           className="tm-step-back"
           onClick={back}
         >
@@ -276,32 +288,40 @@ export function useEnvironmentSteps({
   } else if (step === "environment" && facts && inventory) {
     body = (
       <>
-        <PreflightList host={host} facts={facts} />
-        <Field
-          label="Default shell"
-          hint={
-            facts.login
-              ? `Login shell on ${host.label}: ${facts.login.path}. New terminals start the shell chosen here; open ones keep theirs.`
-              : "New terminals start the shell chosen here; open ones keep theirs."
-          }
-        >
-          {(control) => (
-            <Select
-              {...control}
-              value={chosenShell}
-              disabled={busy !== undefined}
-              placeholder="Choose a shell"
-              options={facts.shells.map((s) => ({
-                value: s.path,
-                label: `${described(s)} (${s.path})`,
-              }))}
-              onChange={(path) => {
-                setChosenShell(path);
-                setFailure(undefined);
-              }}
-            />
-          )}
-        </Field>
+        <PreflightList
+          facts={facts}
+          extra={[
+            {
+              icon: <TerminalMark />,
+              term: "Default shell",
+              tone: "stacked",
+              value: (
+                <>
+                  <Select
+                    aria-label="Default shell"
+                    aria-describedby={shellHintId}
+                    value={chosenShell}
+                    disabled={busy !== undefined}
+                    placeholder="Choose a shell"
+                    options={facts.shells.map((s) => ({
+                      value: s.path,
+                      label: `${described(s)} (${s.path})`,
+                    }))}
+                    onChange={(path) => {
+                      setChosenShell(path);
+                      setFailure(undefined);
+                    }}
+                  />
+                  <p id={shellHintId} className="mt-1.5 mb-0 text-xs text-muted">
+                    {facts.login
+                      ? `Login shell on ${host.label}: ${facts.login.path}. New terminals start the shell chosen here; open ones keep theirs.`
+                      : "New terminals start the shell chosen here; open ones keep theirs."}
+                  </p>
+                </>
+              ),
+            },
+          ]}
+        />
         {busy && <p className="mt-3 mb-0 text-sm text-muted">{busy}</p>}
         {failure && (
           <div className="mt-3">
@@ -317,6 +337,8 @@ export function useEnvironmentSteps({
         <Button
           disabled={busy !== undefined}
           reason={busy ?? ""}
+          variant="ghost"
+          icon={<ArrowLeft />}
           className="tm-step-back"
           onClick={back}
         >
@@ -344,32 +366,21 @@ export function useEnvironmentSteps({
     body =
       ready && facts && confirmed ? (
         <>
-          <p className="mt-0 mb-3 flex items-center gap-1.5 text-sm">
-            <CheckCircle className="size-4 shrink-0 text-ok" aria-hidden />
-            {host.label} is ready.
-          </p>
-          <dl className="m-0 mb-3 grid">
-            {(
-              [
-                [
-                  "Target",
-                  <span key="target" className="font-mono">
-                    {host.target}
-                  </span>,
-                ],
-                ["Default shell", confirmed],
-                ["Agents", agentsSummary(facts)],
-              ] as const
-            ).map(([term, value]) => (
-              <div
-                key={term}
-                className="grid grid-cols-[150px_1fr] gap-3 border-b border-line py-1.5 text-sm"
-              >
-                <dt className="text-muted">{term}</dt>
-                <dd className="m-0 break-all">{value}</dd>
-              </div>
-            ))}
-          </dl>
+          <FactRows
+            rows={[
+              {
+                icon: <Server />,
+                term: "Target",
+                value: <span className="font-mono">{host.target}</span>,
+              },
+              {
+                icon: <TerminalMark />,
+                term: "Default shell",
+                value: <span className="font-mono">{confirmed}</span>,
+              },
+              { icon: <AgentMark />, term: "Agents", value: agentsSummary(facts) },
+            ]}
+          />
           {busy && <p className="m-0 text-sm text-muted">{busy}</p>}
           {openError && <Failure title={openError} />}
         </>
@@ -381,6 +392,8 @@ export function useEnvironmentSteps({
         <Button
           disabled={busy !== undefined}
           reason={busy ?? ""}
+          variant="ghost"
+          icon={<ArrowLeft />}
           className="tm-step-back"
           onClick={back}
         >
@@ -428,60 +441,77 @@ function Failure({ title }: { title: string }) {
   );
 }
 
-/** What preflight found, one line per kind; a failed check names its reason. */
-function PreflightList({ host, facts }: { host: AddedHost; facts: PreflightFacts }) {
-  const shells = facts.shells.map((s) => s.name).join(", ");
-  return (
-    <div className="mb-3">
-      <p className="mt-0 mb-2 text-sm text-muted">
-        {host.target}
-        {facts.os ? ` running ${facts.os}` : ""}
-      </p>
-      <ul aria-label="Preflight results" className="m-0 grid list-none gap-1 p-0 text-sm">
-        {facts.shells.length > 0 && (
-          <Found>
-            Shells: {shells}
-            {facts.login ? ` (login: ${facts.login.name})` : ""}
-          </Found>
-        )}
-        {facts.agents.length > 0 && (
-          <Found>
-            Agent CLIs:{" "}
-            {facts.agents.map((a) => `${a.name}${a.version ? ` ${a.version}` : ""}`).join(", ")}
-          </Found>
-        )}
-        {facts.unsupported.map((u) => (
-          <Absent key={u.check}>
-            {u.check}: unsupported, {u.reason}
-          </Absent>
-        ))}
-        {facts.failed.map((f) => (
-          <li key={f.check} className="flex items-start gap-1.5 text-danger">
-            <WarningCircle className="mt-0.5 size-4 shrink-0" aria-hidden />
-            <span>
-              {f.check}: check failed, {f.reason}
-            </span>
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
+/**
+ * What preflight found, one row per kind. A check that could not run on this
+ * host names why, and a failed check names its reason.
+ */
+function PreflightList({
+  facts,
+  extra = NO_ROWS,
+}: {
+  facts: PreflightFacts;
+  /** Rows to add after the facts, such as the default shell's picker. */
+  extra?: readonly FactRow[];
+}) {
+  const shells = facts.shells
+    .map((s) => (s.name === facts.login?.name ? `${s.name} (login)` : s.name))
+    .join(", ");
+  const rows: FactRow[] = [];
+  if (facts.os)
+    rows.push({ icon: <CheckCircle className="text-ok" />, term: "System", value: facts.os });
+  if (facts.shells.length > 0)
+    rows.push({ icon: <CheckCircle className="text-ok" />, term: "Shells", value: shells });
+  if (facts.agents.length > 0)
+    rows.push({
+      icon: <CheckCircle className="text-ok" />,
+      term: "Agent CLIs",
+      value: facts.agents.map((a) => `${a.name}${a.version ? ` ${a.version}` : ""}`).join(", "),
+    });
+  for (const u of facts.unsupported)
+    rows.push({
+      id: `unsupported:${u.check}`,
+      icon: <Minus />,
+      term: u.check,
+      value: `Not supported here: ${u.reason}`,
+      tone: "muted",
+    });
+  for (const f of facts.failed)
+    rows.push({
+      id: `failed:${f.check}`,
+      icon: <WarningCircle className="text-danger" />,
+      term: f.check,
+      value: `Check failed: ${f.reason}`,
+      tone: "danger",
+    });
+  rows.push(...extra);
+  return <FactRows label="Preflight results" rows={rows} />;
 }
 
-function Found({ children }: { children: ReactNode }) {
-  return (
-    <li className="flex items-start gap-1.5">
-      <CheckCircle className="mt-0.5 size-4 shrink-0 text-ok" aria-hidden />
-      <span>{children}</span>
-    </li>
-  );
+const NO_ROWS: readonly FactRow[] = [];
+
+interface FactRow {
+  /** Unique among the rows; the term when omitted. */
+  id?: string;
+  icon: ReactNode;
+  term: string;
+  value: ReactNode;
+  /** `muted` for a check that could not run here, `stacked` for a value over several lines. */
+  tone?: "danger" | "muted" | "stacked";
 }
 
-function Absent({ children }: { children: ReactNode }) {
+/** Facts as quiet rows: a mark, a name and its value, without rules between them. */
+function FactRows({ rows, label }: { rows: readonly FactRow[]; label?: string }) {
   return (
-    <li className="flex items-start gap-1.5 text-muted">
-      <Minus className="mt-0.5 size-4 shrink-0" aria-hidden />
-      <span>{children}</span>
-    </li>
+    <dl className="add-host-facts" {...(label && { "aria-label": label })}>
+      {rows.map((row) => (
+        <div key={row.id ?? row.term} data-tone={row.tone}>
+          <dt>
+            <span aria-hidden="true">{row.icon}</span>
+            {row.term}
+          </dt>
+          <dd>{row.value}</dd>
+        </div>
+      ))}
+    </dl>
   );
 }

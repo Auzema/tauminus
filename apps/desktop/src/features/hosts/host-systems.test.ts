@@ -3,7 +3,10 @@
 
 import { describe, expect, test, vi } from "vitest";
 
-import type { InventoryView, PreflightClient } from "@/ipc/index.ts";
+import type { ConnectionDefaults } from "@/features/settings-dialog/hub.ts";
+import type { HostLinkClient } from "@/ipc/host-links.ts";
+import { fakeHosts } from "@/ipc/fake-hosts.ts";
+import type { InventoryView, LinkView, PreflightClient } from "@/ipc/index.ts";
 
 import { HostSystems, RETRY_MS, SYSTEM_REQUESTS, systemOf } from "./host-systems.ts";
 
@@ -49,15 +52,17 @@ interface Pending {
 function client() {
   const reads: Pending[] = [];
   const runs: Pending[] = [];
+  const oses: Pending[] = [];
   const shells: Pending[] = [];
   const pending = (list: Pending[], host: string | null) =>
     new Promise<InventoryView>((resolve, reject) => list.push({ host, resolve, reject }));
   const fake: PreflightClient = {
     get: (host) => pending(reads, host),
     run: (host) => pending(runs, host),
+    os: (host) => pending(oses, host),
     setDefaultShell: (host) => pending(shells, host),
   };
-  return { fake, reads, runs, shells };
+  return { fake, reads, runs, oses, shells };
 }
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -93,7 +98,182 @@ describe("systemOf", () => {
   });
 });
 
+const noDefaults = (): ConnectionDefaults => ({ identity: "", jump: "" });
+
+/** A link client whose statuses the test sends. */
+function links() {
+  const listeners = new Map<string, (view: LinkView) => void>();
+  let stops = 0;
+  const fake: HostLinkClient = {
+    subscribe: (id, status) => {
+      listeners.set(id, status);
+      return () => {
+        stops++;
+        listeners.delete(id);
+      };
+    },
+    reconnect: async () => {},
+    cancel: async () => {},
+    disable: async () => {},
+  };
+  const send = (id: string, kind: "connected" | "disconnected") =>
+    listeners.get(id)?.({
+      kind: "status",
+      // Only whether the link is up matters here.
+      connection: kind === "connected" ? { kind } : { kind: "connecting", syncing: false },
+      freshness: { kind: "neverRead" },
+      unconfirmed: null,
+    });
+  return { fake, send, listening: (id: string) => listeners.has(id), stops: () => stops };
+}
+
 describe("HostSystems", () => {
+  test("reads only the system of a never-checked host once, when it connects", async () => {
+    const { fake, reads, runs, oses } = client();
+    const link = links();
+    const systems = new HostSystems(fake, link.fake);
+    systems.watch("oci", () => {});
+    reads[0]?.resolve({ ...inventory(undefined), probes: [] });
+    await settle();
+    expect(link.listening("oci")).toBe(true);
+    link.send("oci", "disconnected");
+    expect(oses).toHaveLength(0);
+    link.send("oci", "connected");
+    // The OS-only check, never the full preflight with its sign-in probes.
+    expect(oses.map((r) => r.host)).toEqual(["oci"]);
+    expect(runs).toHaveLength(0);
+    expect(link.listening("oci")).toBe(false);
+    oses[0]?.resolve(inventory("Linux", "ol"));
+    await settle();
+    expect(systems.system("oci")).toBe("Linux");
+    // Never twice in a run, even when a row asks again.
+    systems.watch("oci", () => {});
+    link.send("oci", "connected");
+    expect(oses).toHaveLength(1);
+    expect(runs).toHaveLength(0);
+  });
+
+  test("waits for the link again when a never-checked host's row comes back", async () => {
+    const { fake, reads, oses } = client();
+    const link = links();
+    const systems = new HostSystems(fake, link.fake);
+    const unwatch = systems.watch("oci", () => {});
+    reads[0]?.resolve({ ...inventory(undefined), probes: [] });
+    await settle();
+    expect(link.listening("oci")).toBe(true);
+    // The narrow sidebar closes on Connect: the last row goes away first.
+    unwatch();
+    expect(link.listening("oci")).toBe(false);
+    systems.watch("oci", () => {});
+    await settle();
+    expect(link.listening("oci")).toBe(true);
+    link.send("oci", "connected");
+    expect(oses.map((r) => r.host)).toEqual(["oci"]);
+  });
+
+  test("asks a host pointed somewhere new again, once it connects", async () => {
+    const { fake, reads, oses } = client();
+    const link = links();
+    const systems = new HostSystems(fake, link.fake);
+    const hosts = fakeHosts();
+    const pointAt = async (address: string) => {
+      await hosts.saveHost({ id: "oci", label: "OCI", address });
+      systems.retain(await hosts.list(), noDefaults, new Map());
+    };
+    await pointAt("10.0.0.1");
+    systems.watch("oci", () => {});
+    reads[0]?.resolve({ ...inventory(undefined), probes: [] });
+    await settle();
+    link.send("oci", "connected");
+    expect(oses).toHaveLength(1);
+    oses[0]?.reject(new Error("timed out"));
+    await settle();
+
+    await pointAt("10.0.0.2");
+    await settle();
+    reads.at(-1)?.resolve({ ...inventory(undefined), probes: [] });
+    await settle();
+    link.send("oci", "connected");
+    expect(oses).toHaveLength(2);
+  });
+
+  test("a full check of a never-checked host ends the wait: no second check", async () => {
+    const { fake, reads, runs, oses } = client();
+    const link = links();
+    const systems = new HostSystems(fake, link.fake);
+    systems.watch("new", () => {});
+    reads[0]?.resolve({ ...inventory(undefined), probes: [] });
+    await settle();
+    expect(link.listening("new")).toBe(true);
+    // Add host runs its own check before the link reports connected.
+    const check = systems.client!.run("new");
+    runs[0]!.resolve(inventory("Darwin"));
+    await check;
+    expect(link.listening("new")).toBe(false);
+    link.send("new", "connected");
+    expect(oses).toHaveLength(0);
+    expect(runs).toHaveLength(1);
+    expect(systems.system("new")).toBe("Darwin");
+  });
+
+  test.each([true, false])(
+    "a full check in flight when the OS-only check answers keeps its system (OS-only found: %s)",
+    async (osFound) => {
+      const { fake, reads, runs, oses } = client();
+      const link = links();
+      const systems = new HostSystems(fake, link.fake);
+      systems.watch("new", () => {});
+      reads[0]?.resolve({ ...inventory(undefined), probes: [] });
+      await settle();
+      // Add host starts its check, then the link comes up and the OS-only check goes out.
+      const check = systems.client!.run("new");
+      link.send("new", "connected");
+      expect(oses).toHaveLength(1);
+      oses[0]!.resolve(inventory(osFound ? "Linux" : "failed"));
+      await settle();
+      runs[0]!.resolve(inventory("Darwin"));
+      await check;
+      // A found answer that came later wins; a failed one never hides the full check.
+      expect(systems.system("new")).toBe(osFound ? "Linux" : "Darwin");
+      expect(oses).toHaveLength(1);
+      expect(runs).toHaveLength(1);
+    },
+  );
+
+  test("without an OS-only check it never falls back to the full preflight", async () => {
+    const { fake, reads, runs } = client();
+    delete fake.os;
+    const link = links();
+    const systems = new HostSystems(fake, link.fake);
+    systems.watch("oci", () => {});
+    reads[0]?.resolve({ ...inventory(undefined), probes: [] });
+    await settle();
+    expect(link.listening("oci")).toBe(false);
+    expect(runs).toHaveLength(0);
+  });
+
+  test("leaves a host with a kept os check, even a failed one, to explicit checks", async () => {
+    const { fake, reads, runs } = client();
+    const link = links();
+    const systems = new HostSystems(fake, link.fake);
+    systems.watch("web", () => {});
+    reads[0]?.resolve(inventory("failed"));
+    await settle();
+    expect(link.listening("web")).toBe(false);
+    expect(runs).toHaveLength(0);
+  });
+
+  test("stops waiting for the link when the last row goes", async () => {
+    const { fake, reads } = client();
+    const link = links();
+    const systems = new HostSystems(fake, link.fake);
+    const unwatch = systems.watch("oci", () => {});
+    reads[0]?.resolve({ ...inventory(undefined), probes: [] });
+    await settle();
+    unwatch();
+    expect(link.listening("oci")).toBe(false);
+  });
+
   test("reads a host's kept checks once, however many rows ask", async () => {
     const { fake, reads } = client();
     const systems = new HostSystems(fake);

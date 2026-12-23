@@ -3278,6 +3278,28 @@ describe("a cached pane on a host link", () => {
     );
   });
 
+  it("lays the Cached bar out as text over one row of buttons, in the pane's own fill", async () => {
+    let el: Element;
+    try {
+      ({ mounted: el } = await cachedLateAtNight());
+    } finally {
+      vi.useRealTimers();
+    }
+    await vi.waitFor(() => expect(el.querySelectorAll("button").length).toBeGreaterThan(1));
+    if (!(el instanceof HTMLElement)) throw new Error("no bar");
+    // A narrow pane: the text keeps the full width rather than a column.
+    el.style.width = "320px";
+    const text = el.querySelector("output")!.getBoundingClientRect();
+    expect(text.width).toBeGreaterThan(260);
+    const buttons = Array.from(el.querySelectorAll("button"), (b) => b.getBoundingClientRect());
+    for (const button of buttons) {
+      expect(button.top).toBeGreaterThanOrEqual(text.bottom);
+      expect(button.top).toBe(buttons[0]!.top);
+    }
+    // No fill of its own: the pane's terminal fill shows through.
+    expect(getComputedStyle(el).backgroundColor).toBe("rgba(0, 0, 0, 0)");
+  });
+
   /** A pane cached at 22:56 on 2026-12-13, its link reconnecting, on a frozen clock. */
   async function cachedLateAtNight() {
     const links = linked();

@@ -143,6 +143,13 @@ describe.each([".dark", ".light"])("%s", (selector) => {
 
   test("buttons, chips and banners keep their text readable", () => {
     expect(contrast(color("--tm-on-accent"), color("--tm-accent"))).toBeGreaterThanOrEqual(4.5);
+    // A filled danger button, at rest and on hover.
+    expect(contrast(color("--tm-on-danger"), color("--tm-danger-fill"))).toBeGreaterThanOrEqual(
+      4.5,
+    );
+    expect(
+      contrast(color("--tm-on-danger"), color("--tm-danger-fill-hover")),
+    ).toBeGreaterThanOrEqual(4.5);
     expect(contrast(color("--tm-on-primary"), color("--tm-primary"))).toBeGreaterThanOrEqual(4.5);
     expect(contrast(color("--tm-on-primary"), color("--tm-prod-fill"))).toBeGreaterThanOrEqual(4.5);
     expect(

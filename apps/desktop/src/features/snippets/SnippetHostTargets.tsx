@@ -34,8 +34,8 @@ function SessionOption({
       />{" "}
       {target.label} ({target.project && <>{target.project}, </>}pane {target.pane})
       {selected && selected.session !== session
-        ? " — Selected session ended. Deselect to choose the current session."
-        : status.kind !== "running" && " — Session unavailable"}
+        ? ". Selected session ended. Deselect to choose the current session."
+        : status.kind !== "running" && " (session unavailable)"}
     </label>
   );
 }

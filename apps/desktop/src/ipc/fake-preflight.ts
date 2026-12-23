@@ -126,6 +126,32 @@ export class FakeInventory implements PreflightClient {
     return Promise.resolve(this.#view(host));
   }
 
+  /** Reads only the system. A failure is answered but not kept, as in the backend. */
+  os(host: string | null): Promise<InventoryView> {
+    this.now += 1000;
+    const before = this.#hosts.get(host) ?? { probes: [], defaultShell: null };
+    if (this.failChecksWith !== undefined) {
+      const old = before.probes.find((p) => p.group === "os");
+      const failed: ProbeView = {
+        group: "os",
+        status: "failed",
+        reason: this.failChecksWith,
+        checkedMs: this.now,
+        observedMs: old?.observedMs ?? null,
+        data: old?.data ?? [],
+      };
+      const view = this.#view(host);
+      view.probes = [...view.probes.filter((p) => p.group !== "os"), failed];
+      return Promise.resolve(view);
+    }
+    const os = foundProbes(host, this.now).find((p) => p.group === "os")!;
+    this.#hosts.set(host, {
+      ...before,
+      probes: [...before.probes.filter((p) => p.group !== "os"), os],
+    });
+    return Promise.resolve(this.#view(host));
+  }
+
   setDefaultShell(host: string | null, path: string | null): Promise<InventoryView> {
     const stored = this.#hosts.get(host);
     const shells = stored?.probes.find((p) => p.group === "shells");

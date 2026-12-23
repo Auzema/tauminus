@@ -3324,6 +3324,225 @@ async fn local_agent_probe_rechecks_only_one_cli_without_replacing_saved_results
     assert_eq!(inventory.probes, [] as [ProbeResult; 0]);
 }
 
+/// Holds every probe until the test lets it answer, so a test can look at the Preflight while
+/// a probe is still running.
+struct Gate {
+    started: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+    requests: Mutex<Vec<ExecRequest>>,
+}
+impl HostExec for Gate {
+    fn run<'a>(
+        &'a self,
+        _: &'a HostRef,
+        request: ExecRequest,
+    ) -> BoxFuture<'a, Result<ExecOutput, ExecError>> {
+        self.requests.lock().unwrap().push(request);
+        Box::pin(async move {
+            self.started.notify_one();
+            self.release.notified().await;
+            output("found\tLinux\tx86_64\t6.12\tunknown\tno\tubuntu\n")
+        })
+    }
+}
+
+#[tokio::test]
+async fn the_os_check_reads_only_the_system_without_holding_the_writer_lock() {
+    let (preflight, _, bind) = setup_bound(Vec::new());
+    bind.set("endpoint");
+    let gate = gate();
+    let checked = os_check_around(&preflight, &gate, async {
+        // A check or a shell choice on another host could take the lock now.
+        assert!(
+            preflight.writer.try_lock().is_ok(),
+            "the probe ran under the writer lock"
+        );
+    })
+    .await;
+    let checked = checked.unwrap();
+    let requests = gate.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 1, "only the os group is probed");
+    assert_eq!(
+        requests[0].argv,
+        scripts::argv_for(OsFamily::Posix, "os", None)
+    );
+    assert!(requests[0].live_only, "the probe never logs in");
+    assert_eq!(checked.probes.len(), 1);
+    let os = checked.probe("os").unwrap();
+    assert_eq!(os.status, CheckStatus::Found);
+    assert_eq!(os.data[0].name, "Linux");
+    assert_eq!(os.data[0].distro_id.as_deref(), Some("ubuntu"));
+    assert_eq!(preflight.inventory_get(&saved()).await.unwrap(), checked);
+}
+
+#[tokio::test]
+async fn the_os_check_keeps_the_other_groups_of_the_same_endpoint() {
+    let mut responses = round("found\tfish\t/bin/fish\t4\tunknown\tyes\n");
+    responses.push(output("found\tDarwin\tarm64\t24.0\tunknown\tno\n"));
+    let (preflight, fake, bind) = setup_bound(responses);
+    bind.set("endpoint");
+    let full = checked_under(&preflight, "endpoint", 1).await;
+    preflight
+        .set_default_shell(&saved(), Some("/bin/fish"), 2)
+        .await
+        .unwrap();
+    let after = preflight
+        .os_check(
+            &saved(),
+            OsFamily::Posix,
+            3,
+            Some("endpoint".into()),
+            &*fake,
+        )
+        .await
+        .unwrap();
+    assert_eq!(after.probe("os").unwrap().data[0].name, "Darwin");
+    assert_eq!(after.probe("shells"), full.probe("shells"));
+    assert_eq!(after.default_shell.as_deref(), Some("/bin/fish"));
+    assert_eq!(preflight.inventory_get(&saved()).await.unwrap(), after);
+}
+
+#[tokio::test]
+async fn a_failed_os_check_is_answered_but_never_stored() {
+    let (preflight, fake, bind) = setup_bound(vec![Err(ExecError::Unreachable("gone".into()))]);
+    bind.set("endpoint");
+    let failed = preflight
+        .os_check(
+            &saved(),
+            OsFamily::Posix,
+            3,
+            Some("endpoint".into()),
+            &*fake,
+        )
+        .await
+        .unwrap();
+    assert_eq!(failed.probe("os").unwrap().status, CheckStatus::Failed);
+    let stored = preflight.inventory_get(&saved()).await.unwrap();
+    assert_eq!(
+        stored.probes,
+        Vec::new(),
+        "a never-checked host stays never checked"
+    );
+}
+
+#[tokio::test]
+async fn an_unreached_os_check_runs_nothing_and_stores_nothing() {
+    let (preflight, fake, bind) = setup_bound(Vec::new());
+    bind.set("endpoint");
+    let answer = preflight
+        .os_unreached(&saved(), Reason::NotConnected, 4)
+        .await
+        .unwrap();
+    let os = answer.probe("os").unwrap();
+    assert_eq!(os.status, CheckStatus::Failed);
+    assert_eq!(os.reason.as_deref(), Some(Reason::NotConnected.message()));
+    assert!(fake.requests.lock().unwrap().is_empty());
+    let stored = preflight.inventory_get(&saved()).await.unwrap();
+    assert_eq!(stored.probes, Vec::new());
+}
+
+fn gate() -> Gate {
+    Gate {
+        started: tokio::sync::Notify::new(),
+        release: tokio::sync::Notify::new(),
+        requests: Mutex::new(Vec::new()),
+    }
+}
+
+/// Runs an OS-only check of the saved host over `gate`, and `meanwhile` while its probe runs.
+async fn os_check_around(
+    preflight: &Preflight,
+    gate: &Gate,
+    meanwhile: impl Future<Output = ()>,
+) -> Result<HostInventory, StateError> {
+    let host = saved();
+    let (checked, ()) = tokio::join!(
+        preflight.os_check(&host, OsFamily::Posix, 20, Some("endpoint".into()), gate),
+        async {
+            gate.started.notified().await;
+            meanwhile.await;
+            gate.release.notify_one();
+        }
+    );
+    checked
+}
+
+#[tokio::test]
+async fn an_os_check_keeps_the_os_group_another_check_stored_while_it_probed() {
+    let (preflight, _, bind) = setup_bound(Vec::new());
+    bind.set("endpoint");
+    let gate = gate();
+    let answer = os_check_around(&preflight, &gate, async {
+        preflight
+            .failed(
+                &saved(),
+                Reason::ConnectFailed,
+                30,
+                Ok(Some("endpoint".into())),
+            )
+            .await
+            .unwrap();
+    })
+    .await
+    .unwrap();
+    let stored = preflight.inventory_get(&saved()).await.unwrap();
+    assert_eq!(answer, stored);
+    let os = stored.probe("os").unwrap();
+    assert_eq!(os.status, CheckStatus::Failed, "the later write stays");
+    assert_eq!(os.checked_ms, 30);
+}
+
+#[tokio::test]
+async fn an_os_check_keeps_a_shell_chosen_while_it_probed() {
+    let (preflight, _, bind) = setup_bound(round("found\tfish\t/bin/fish\t4\tunknown\tyes\n"));
+    bind.set("endpoint");
+    let full = checked_under(&preflight, "endpoint", 1).await;
+    let gate = gate();
+    let after = os_check_around(&preflight, &gate, async {
+        preflight
+            .set_default_shell(&saved(), Some("/bin/fish"), 2)
+            .await
+            .unwrap();
+    })
+    .await
+    .unwrap();
+    assert_eq!(after.default_shell.as_deref(), Some("/bin/fish"));
+    assert_eq!(after.probe("shells"), full.probe("shells"));
+    let os = after.probe("os").unwrap();
+    assert_eq!(os.checked_ms, 20);
+    assert_eq!(os.data[0].distro_id.as_deref(), Some("ubuntu"));
+    assert_eq!(preflight.inventory_get(&saved()).await.unwrap(), after);
+}
+
+#[tokio::test]
+async fn an_os_check_of_an_endpoint_edited_while_it_probed_stores_nothing() {
+    let (preflight, _, bind) = setup_bound(Vec::new());
+    bind.set("endpoint");
+    let gate = gate();
+    let answer = os_check_around(&preflight, &gate, async { bind.set("endpoint-b") }).await;
+    assert!(answer.is_err(), "the edited endpoint's lease never writes");
+    bind.set("endpoint");
+    let stored = preflight.inventory_get(&saved()).await.unwrap();
+    assert_eq!(stored.probes, Vec::new());
+}
+
+#[tokio::test]
+async fn an_os_check_over_a_stale_lease_probes_nothing() {
+    let (preflight, fake, bind) = setup_bound(Vec::new());
+    bind.set("endpoint");
+    let stale = preflight
+        .os_check(
+            &saved(),
+            OsFamily::Posix,
+            11,
+            Some("endpoint-a".into()),
+            &*fake,
+        )
+        .await;
+    assert!(stale.is_err(), "a lease for an edited endpoint never reads");
+    assert!(fake.requests.lock().unwrap().is_empty());
+}
+
 /// The agent probe groups are the catalog's, so the saved inventory keys
 /// (`claude`, `gemini`) keep naming the same products.
 #[test]

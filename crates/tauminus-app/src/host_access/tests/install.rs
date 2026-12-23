@@ -25,6 +25,21 @@ async fn an_install_lease_never_logs_in_and_needs_a_connection_that_is_open() {
     assert_eq!(r.connector.logins.load(Ordering::SeqCst), logins);
 }
 
+/// The OS-only background check reads over this lease: it must never open a connection.
+#[tokio::test]
+async fn a_background_live_lease_never_logs_in_and_needs_a_connection_that_is_open() {
+    let r = rig();
+    let failure = r.hosts.live_lease(&r.web).await.unwrap_err();
+    assert_eq!(failure.reason, crate::preflight::Reason::NotConnected);
+    assert_eq!(r.connector.logins.load(Ordering::SeqCst), 0);
+    assert!(r.conn.commands.lock().unwrap().is_empty());
+    let r = connected().await;
+    let logins = r.connector.logins.load(Ordering::SeqCst);
+    let lease = r.hosts.live_lease(&r.web).await.unwrap();
+    assert_eq!(lease.family, OsFamily::Posix);
+    assert_eq!(r.connector.logins.load(Ordering::SeqCst), logins);
+}
+
 /// The helper's link on a connection with no family known yet reads it over
 /// SFTP. A refused SFTP channel there leaves the helper unchecked while the SSH
 /// connection is up, and the next link over the same connection works; once

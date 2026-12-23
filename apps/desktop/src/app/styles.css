@@ -118,9 +118,15 @@
     background: var(--tm-line-strong) padding-box;
   }
 
+  /* Focus a script moves after a press, such as into a sheet or flyout the
+     press opened, shows no ring: WebKit treats it as keyboard focus. The
+     root mark clears on the next key (useFieldFocus), so keys still ring. */
   :focus-visible {
     outline: var(--tm-focus-ring);
     outline-offset: 1px;
+  }
+  :where(:root[data-pointer-focus]) :focus-visible {
+    outline: none;
   }
 
   /*
@@ -400,9 +406,17 @@
   .tm-flyout-item > .tm-flyout-row:is(:hover, .is-selected) {
     background: transparent;
   }
-  .tm-flyout-row:focus-visible {
+  /* A flyout focuses its current row as it opens, so the ring shows only
+     once a key is used: a press marks the root with data-pointer-focus
+     (useFieldFocus). A row with a More action rings as one item, the same
+     shape its fill takes. */
+  :root:not([data-pointer-focus]) .tm-flyout-row:focus-visible:not(.tm-flyout-item > *),
+  :root:not([data-pointer-focus]) .tm-flyout-item:has(> .tm-flyout-row:focus-visible) {
     outline: var(--tm-focus-ring);
     outline-offset: -1px;
+  }
+  .tm-flyout-row:focus-visible {
+    outline: none;
   }
   .tm-flyout-tab {
     padding-left: 28px;
@@ -494,7 +508,7 @@
     inset: 0 auto 0 50%;
     width: 2px;
     margin-left: -1px;
-    background: var(--tm-line-strong);
+    background: var(--tm-line);
     opacity: 0;
     transition: opacity var(--tm-dur-fast) ease;
     content: "";
@@ -506,6 +520,13 @@
   .tm-inspector-edge:focus-visible::after,
   .tm-inspector-edge:active::after {
     opacity: 1;
+  }
+  /* Focused from the keyboard it reads as focus, in the accent, not as a
+     dark rule left between the sidebar and the work area. */
+  .tm-sidebar-edge:focus-visible:not(:hover, :active)::after,
+  .tm-inspector-edge:focus-visible:not(:hover, :active)::after {
+    background: var(--tm-accent);
+    opacity: 0.6;
   }
 
   .text-error {

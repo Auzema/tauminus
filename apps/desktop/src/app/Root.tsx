@@ -83,6 +83,7 @@ import { Palette } from "./Palette.tsx";
 import { WindowControls } from "./WindowControls.tsx";
 import { useKeymap } from "./use-keymap.ts";
 import { useFrame } from "./Frame.tsx";
+import { type FollowInput, nextFollows } from "./followed-folder.ts";
 import { phoneLayout, watchPhoneLayout } from "./phone-layout.ts";
 import type { PhoneTab } from "./PhoneFrame.tsx";
 import { ResponsiveFrame } from "./ResponsiveFrame.tsx";
@@ -205,6 +206,36 @@ function WorkbenchView({ shell, inspector, editor }: RootProps) {
   const place = active && shell.tabs.tabPlace(active);
   // The project the Inspector shows, and whose open file covers the work area.
   const project = picked ?? projects.projects.find((p) => p.id === place?.project);
+  // The folder the focused shell's prompt reported (OSC 7). The Files tree
+  // follows it while that shell belongs to the project the Inspector shows.
+  const terminalFolder = useSyncExternalStore(
+    subscribeFocused,
+    () => focusedController?.trustedFolder,
+  );
+  const focusedShell = useSyncExternalStore(
+    subscribeFocused,
+    () => focusedController?.hasShell === true,
+  );
+  // Whether the project shown still has a shell pane, in any tab.
+  const projectShells = useSyncExternalStore(
+    workspace.subscribe,
+    () =>
+      project !== undefined &&
+      workspace
+        .getSnapshot()
+        .tabs.some(
+          (tab) =>
+            shell.tabs.tabPlace(tab).project === project.id &&
+            paneIds(tab.root).some((id) => workspace.terminal(id)?.hasShell === true),
+        ),
+  );
+  const followFolder = useFollowedFolder({
+    projectId: project?.id,
+    focusedShell,
+    ownShell: project !== undefined && place?.project === project.id,
+    shellFolder: terminalFolder,
+    projectShells,
+  });
   const editing = useSyncExternalStore(
     editor?.subscribe ?? noSubscribe,
     () => project !== undefined && editor?.getSnapshot().docs.has(project.id) === true,
@@ -608,6 +639,7 @@ function WorkbenchView({ shell, inspector, editor }: RootProps) {
             <Inspector
               store={inspector}
               project={project}
+              followFolder={followFolder}
               shell={shell}
               visible={!startOpen}
               onOpenFile={showFile}
@@ -1355,4 +1387,20 @@ function UnmountedPanePrompts({
     );
   }
   return null;
+}
+
+/**
+ * The folder the Files tree follows for the project shown: the focused
+ * shell's, while that shell belongs to the project. A pane without a shell
+ * (a diff, a preview, an agent) keeps the project's last followed folder, so
+ * the tree and its Project root choice stay put, until the project has no
+ * shell pane left.
+ */
+function useFollowedFolder(input: FollowInput): string | undefined {
+  const [follows, setFollows] = useState<ReadonlyMap<string, string | undefined>>(() => new Map());
+  const next = nextFollows(follows, input);
+  if (next !== follows) setFollows(next);
+  const { projectId, focusedShell, ownShell, shellFolder } = input;
+  if (focusedShell) return ownShell && projectId !== undefined ? shellFolder : undefined;
+  return projectId === undefined ? undefined : next.get(projectId);
 }

@@ -38,6 +38,13 @@ interface TreeSnapshot {
   readonly skipped: number;
 }
 
+/** A plain path below the project: no empty, `.` or `..` part, no backslash. */
+export const projectRelative = (path: string): boolean =>
+  !!path &&
+  !path.startsWith("/") &&
+  !path.includes("\\") &&
+  !path.split("/").some((p) => !p || p === ".." || p === ".");
+
 /** One project/root generation. No I/O in the constructor; the visible pane calls load. */
 export class ProjectTree {
   readonly project: ProjectView;
@@ -86,12 +93,90 @@ export class ProjectTree {
     return () => this.#listeners.delete(fn);
   };
   getSnapshot = (): TreeSnapshot => this.#state;
+  /** The folder the rows start at (the shell's), relative to the project. */
+  #start = "";
+  /** The shell's folder the tree moves to once it is listed. */
+  #next = "";
+  /**
+   * Starts the tree at `path`: it is indexed, refreshed and expanded like the
+   * root, so a folder the shell entered through a link, or made after its
+   * parent was listed, shows its files.
+   */
+  setStart(path: string): void {
+    // A start that is not a plain project-relative path shows the project
+    // root: a forged prompt report must never break the tree.
+    const start = path && projectRelative(path) ? path : "";
+    if (start === this.#start) return;
+    const left = this.#start;
+    this.#start = start;
+    if (this.#next === start) this.#next = "";
+    // The folder the tree no longer starts at was listed for the shell, not
+    // opened: a failure to list it (say, Permission denied) says nothing
+    // about the folder shown now, so its card goes. Opening it lists it
+    // again. A connection failure stays: it tells the host is down.
+    const leftFolder = left ? this.#state.folders.get(left) : undefined;
+    if (leftFolder?.state === "failed" && !leftFolder.offline && !this.#state.open.has(left)) {
+      const folders = new Map(this.#state.folders);
+      folders.set(left, {
+        entries: leftFolder.entries,
+        state: "stale",
+        more: leftFolder.more ?? 0,
+      });
+      this.#state = { ...this.#state, folders };
+    }
+    this.#set({
+      index: createTreeIndex(this.#state.folders, this.#state.changes, undefined, start),
+    });
+  }
+  get start(): string {
+    return this.#start;
+  }
+  /**
+   * Lists the shell's folder the tree is about to start at, without opening
+   * or saving it. Until then it is kept as the start is: a listing above it
+   * cannot mark it stale, so a link shows once the tree moves there.
+   */
+  async follow(path: string): Promise<boolean> {
+    if (!projectRelative(path)) return false;
+    if (path !== this.#start) this.#next = path;
+    // The shell is in this folder whatever the person did since: a Refresh
+    // or Collapse all while an older listing was in flight must not drop
+    // the listing that replaces it, or the folder stays stale and the tree
+    // never moves there. So an older listing is waited out and the folder
+    // listed afresh, without the intent check a chained listing makes.
+    const activation = this.#activation;
+    for (;;) {
+      const pending = this.#pending.get(path);
+      if (!pending || pending.revision === this.#revision) return this.list(path);
+      await pending.task.catch(() => false);
+      if (this.#disposed || !this.#active || activation !== this.#activation) return false;
+    }
+  }
+  /**
+   * Whether `child` is the start folder (or the next one) or below it while
+   * `path` is above it. A listing of `path` proves nothing about them: the
+   * start is a root, which its parent may list as a link or not list yet.
+   */
+  #startBelow(path: string, child: string): boolean {
+    return [this.#start, this.#next].some(
+      (start) =>
+        !!start &&
+        start !== path &&
+        (!path || start.startsWith(`${path}/`)) &&
+        (child === start || child.startsWith(`${start}/`)),
+    );
+  }
   #set(next: Partial<TreeSnapshot>, publish = true) {
     this.#state = { ...this.#state, ...next };
     if (next.folders || next.changes)
       this.#state = {
         ...this.#state,
-        index: createTreeIndex(this.#state.folders, this.#state.changes, this.#state.index),
+        index: createTreeIndex(
+          this.#state.folders,
+          this.#state.changes,
+          this.#state.index,
+          this.#start,
+        ),
       };
     if (publish) for (const fn of this.#listeners) fn();
   }
@@ -181,8 +266,15 @@ export class ProjectTree {
     if (snapshot) this.#unreadClosed.clear();
     if (!current()) return;
     const pass = this.#pass([...this.#state.folders.values()].some((folder) => folder.offline));
-    if (!(await this.list("", this.project.host !== null, activation)) || !pass.current()) return;
-    if (await this.#restore(pass)) this.#finish(pass);
+    const remote = this.project.host !== null;
+    const ok = await this.list("", remote, activation);
+    if (!pass.current()) return;
+    // The folder the tree starts at is listed whether or not it is open, and
+    // a project root that cannot be listed does not stop it, as in Refresh.
+    const start = this.#start;
+    const started = start ? await this.list(start, remote, activation) : ok;
+    if (!pass.current() || (!ok && !started)) return;
+    if ((await this.#restore(pass, ok ? "" : start, start)) && ok && started) this.#finish(pass);
   }
   #pass(retire = false, scope = ""): ListingPass {
     const revision = this.#revision;
@@ -216,24 +308,29 @@ export class ProjectTree {
       )
         this.#verified.delete(path);
   }
-  /** Lists saved open folders whose parents are listed; stops on any cancellation. */
-  async #restore(pass: ListingPass, parentPath = ""): Promise<boolean> {
+  /**
+   * Lists saved open folders whose parents are listed; stops on any
+   * cancellation. `done` was just listed by the caller and is not asked again.
+   */
+  async #restore(pass: ListingPass, parentPath = "", done = ""): Promise<boolean> {
     let complete = true;
     for (const path of [...this.#state.open]
       .filter((candidate) => !parentPath || candidate.startsWith(`${parentPath}/`))
+      .filter((candidate) => !done || candidate !== done)
       .toSorted((a, b) => a.split("/").length - b.split("/").length)) {
       if (!pass.current()) return false;
       const parent = path.slice(0, Math.max(0, path.lastIndexOf("/")));
       if (
         path &&
         this.#state.open.has(path) &&
-        (!parent || this.#state.open.has(parent)) &&
-        this.#state.folders.get(parent)?.state === "ready" &&
-        this.#state.folders
-          .get(parent)
-          ?.entries.some(
-            (e) => e.kind === "dir" && e.rawName === path.slice(path.lastIndexOf("/") + 1),
-          )
+        (path === this.#start ||
+          ((!parent || this.#state.open.has(parent)) &&
+            this.#state.folders.get(parent)?.state === "ready" &&
+            this.#state.folders
+              .get(parent)
+              ?.entries.some(
+                (e) => e.kind === "dir" && e.rawName === path.slice(path.lastIndexOf("/") + 1),
+              )))
       ) {
         const listed = await this.list(path);
         if (!pass.current()) return false;
@@ -245,22 +342,31 @@ export class ProjectTree {
   /** Force-lists a folder; on success resumes restoring saved open folders beneath it. */
   async relist(path: string): Promise<boolean> {
     this.cancelExpansion();
-    const targetCurrent = this.captureIntent();
+    let targetCurrent = this.captureIntent();
     const recovery = [...this.#state.folders.values()].some((folder) => folder.offline);
     const pass = this.#pass(recovery);
     // A child Reconnect cannot certify the child through disconnected ancestors.
+    // The start folder is a root: below it the chain starts again from it.
+    const start = this.#start;
+    const from = start && (path === start || path.startsWith(`${start}/`)) ? start : "";
     const paths = recovery
       ? [
-          "",
-          ...path
-            .split("/")
-            .filter(Boolean)
-            .map((_, i, parts) => parts.slice(0, i + 1).join("/")),
+          ...new Set([
+            "",
+            from,
+            ...path
+              .slice(from.length)
+              .split("/")
+              .filter(Boolean)
+              .map((_, i, parts) => join(from, parts.slice(0, i + 1).join("/"))),
+          ]),
         ]
       : [path];
+    let rootFailed = false;
     for (const target of paths) {
       if (!pass.current() || !targetCurrent(path)) return false;
-      if (target) {
+      // The start folder lists without its parent naming it as a folder.
+      if (target && target !== start) {
         const parent = target.slice(0, Math.max(0, target.lastIndexOf("/")));
         const folder = this.#state.folders.get(parent);
         if (
@@ -274,11 +380,26 @@ export class ProjectTree {
           return false;
       }
       const ok = await this.list(target, true);
-      if (!ok || !pass.current() || !targetCurrent(path)) return false;
+      if (!pass.current()) return false;
+      // The start is a root of its own: a project root that cannot be listed
+      // does not stop it, as in Refresh. That failure closes what was opened
+      // below the root, so intent is taken again from here.
+      if (!ok && !target && from) {
+        rootFailed = true;
+        targetCurrent = this.captureIntent();
+        continue;
+      }
+      if (!ok || !targetCurrent(path)) return false;
+    }
+    // A listing above the start leaves it alone, so a Reconnect through
+    // another folder lists it too: it is neither offline nor kept from Refresh.
+    if (recovery && start && !paths.includes(start)) {
+      await this.list(start, true);
+      if (!pass.current() || !targetCurrent(path)) return false;
     }
     const restored = await this.#restore(pass, recovery ? "" : path);
     if (!targetCurrent(path)) return false;
-    if (restored) this.#finish(pass);
+    if (restored && !rootFailed) this.#finish(pass);
     return pass.current();
   }
   list(path: string, force = false, activation?: number, batch?: number): Promise<boolean> {
@@ -333,6 +454,7 @@ export class ProjectTree {
         );
         for (const child of folders.keys()) {
           if (child === path || (path && !child.startsWith(`${path}/`))) continue;
+          if (this.#startBelow(path, child)) continue;
           const relative = child.slice(path ? path.length + 1 : 0);
           const name = relative.split("/")[0];
           if (!dirs.has(name!)) {
@@ -344,12 +466,22 @@ export class ProjectTree {
         }
         // Online revalidation cannot certify cached descendants from the disconnected session.
         for (const [child, folder] of folders)
-          if (child !== path && (!path || child.startsWith(`${path}/`)) && folder.offline)
+          if (
+            child !== path &&
+            (!path || child.startsWith(`${path}/`)) &&
+            !this.#startBelow(path, child) &&
+            folder.offline
+          )
             folders.set(child, {
               ...folder,
               state: folder.state === "failed" ? "failed" : "stale",
               offline: false,
             });
+        // A listing that answers proves the host is up: a connection failure
+        // elsewhere is past, so that folder offers Retry, not Reconnect.
+        for (const [child, folder] of folders)
+          if (child !== path && folder.state === "failed" && folder.offline)
+            folders.set(child, { ...folder, offline: false });
         folders.set(path, {
           entries,
           state: "ready",
@@ -374,7 +506,10 @@ export class ProjectTree {
         const cached = connectionCache.get(path);
         if (!offline)
           for (const [child, folder] of folders)
-            if (!path || child === path || child.startsWith(`${path}/`)) {
+            if (
+              (!path || child === path || child.startsWith(`${path}/`)) &&
+              !this.#startBelow(path, child)
+            ) {
               this.#verified.delete(child);
               if (child !== path) this.#pending.delete(child);
               folders.set(child, { ...folder, state: "stale", offline: false });
@@ -449,15 +584,20 @@ export class ProjectTree {
   /** Breadth first. Rebuild the queue from verified listings on continuation:
    * already open folders cost no requests and no stale paths survive a refresh. */
   async expandAll(hidden: boolean, matches?: ReadonlySet<string>): Promise<void> {
-    if (this.#state.expansion === "running" || this.#state.folders.get("")?.state !== "ready")
+    const start = this.#start;
+    if (this.#state.expansion === "running" || this.#state.folders.get(start)?.state !== "ready")
       return;
     const pass = this.#pass();
     if (!pass.current()) return;
     const run = ++this.#expandRun;
     const before = this.#state.open;
     const current = () => run === this.#expandRun && pass.current() && this.#state.open === before;
-    const open = new Set(before);
-    const parents = [""];
+    // From a followed folder, it and its parents are saved too, as a toggle
+    // saves them: a saved folder whose parent is not saved is dropped at the
+    // next start and skipped by Reconnect.
+    let open = start ? this.#opening(start, true) : new Set(before);
+    if (start && this.#limits && !this.#canOpen(open)) open = new Set(before);
+    const parents = [start];
     let remaining = EXPAND_LIMIT;
     let partial = false;
     this.#set({ expansion: "running" });
@@ -627,7 +767,7 @@ export class ProjectTree {
     if (eligible.has(path)) return eligible.get(path);
     const listing = fallback.get(path);
     if (!listing || this.#verified.get(path) !== listing) return undefined;
-    if (path) {
+    if (path && path !== this.#start) {
       const parent = path.slice(0, Math.max(0, path.lastIndexOf("/")));
       if (
         !this.#cached(fallback, parent, eligible)?.dirs.has(
@@ -664,15 +804,31 @@ export class ProjectTree {
     const open = [...this.#state.open].toSorted(
       (a, b) => a.split("/").length - b.split("/").length,
     );
-    const current = this.captureIntent();
+    const captured = this.captureIntent();
     const ok = await this.list("", true);
-    if (!ok || !pass.current()) return;
-    let complete = true;
-    const reachable = new Set([""]);
-    const unavailable = new Set<string>();
+    // A root that cannot be listed cancels what was opened below it, but the
+    // start is a root of its own: its open folders are listed as usual.
+    const current = ok ? captured : this.captureIntent();
+    // The folder the tree starts at is listed again whether or not it is open
+    // (Collapse all closes it), and below it the open folders as usual. It is
+    // a root, so a project root that cannot be listed does not stop it.
+    const start = this.#start;
+    if (!pass.current() || (!ok && !start)) return;
+    let complete = ok;
+    const reachable = new Set<string>(ok ? [""] : []);
+    const unavailable = new Set<string>(ok ? [] : [""]);
+    if (start) {
+      const listed = await this.list(start, true);
+      if (!pass.current()) return;
+      if (listed) reachable.add(start);
+      else {
+        unavailable.add(start);
+        complete = false;
+      }
+    }
     for (const path of open) {
       if (!pass.current()) return;
-      if (!current(path) || !this.#state.open.has(path)) continue;
+      if (path === start || !current(path) || !this.#state.open.has(path)) continue;
       const parent = path.slice(0, Math.max(0, path.lastIndexOf("/")));
       // A failed ancestor proves nothing about its descendants; retain their saved intent.
       if (unavailable.has(parent)) {
@@ -694,7 +850,9 @@ export class ProjectTree {
           unavailable.add(path);
           complete = false;
         }
-      } else {
+      } else if (!start.startsWith(`${path}/`)) {
+        // A parent of the start stays saved even when its own parent names
+        // it as a link: the start is reached without it, as Expand all saved it.
         const folders = new Map(this.#state.folders);
         folders.delete(path);
         const next = new Set(this.#state.open);
@@ -729,13 +887,7 @@ export class ProjectTree {
     }
   }
   #checkRelative(path: string): void {
-    if (
-      !path ||
-      path.startsWith("/") ||
-      path.includes("\\") ||
-      path.split("/").some((p) => !p || p === ".." || p === ".")
-    )
-      throw new Error("Enter a project-relative path.");
+    if (!projectRelative(path)) throw new Error("Enter a project-relative path.");
   }
   /** Opens every ancestor of `path`; false if cancelled by a newer intent or a listing failed. */
   async #openParents(
@@ -744,8 +896,15 @@ export class ProjectTree {
     includeTarget = false,
   ): Promise<boolean> {
     if (!this.#canOpen(this.#opening(path, includeTarget))) return false;
-    let parent = "";
-    const parts = path.split("/").slice(0, includeTarget ? undefined : -1);
+    // Below the folder the tree starts at, the walk starts there: it is a
+    // root of its own, so a folder above it that cannot be listed is no stop.
+    const start = this.#start;
+    const from = start && path.startsWith(`${start}/`) ? start : "";
+    let parent = from;
+    const parts = path
+      .slice(from ? from.length + 1 : 0)
+      .split("/")
+      .slice(0, includeTarget ? undefined : -1);
     for (const part of parts) {
       if (!(await this.list(parent)) || !current(path)) return false;
       const ancestor = parent;
@@ -800,8 +959,40 @@ export class ProjectTree {
     return this.#openParents(path, current, true);
   }
 }
+/**
+ * Project root, pressed per project: it holds while that project's shell
+ * stays in the folder it was pressed in. It is kept outside the trees and
+ * panes, so a switch to another project and back, a new connection context
+ * or a remount keeps it.
+ */
+export class RootChoices {
+  #choices: ReadonlyMap<string, string> = new Map();
+  readonly #listeners = new Set<() => void>();
+  subscribe = (fn: () => void) => {
+    this.#listeners.add(fn);
+    return () => this.#listeners.delete(fn);
+  };
+  getSnapshot = (): ReadonlyMap<string, string> => this.#choices;
+  /** Shows `project` from its root while its shell is in `folder`. */
+  hold(project: string, folder: string): void {
+    if (this.#choices.get(project) === folder) return;
+    this.#set(new Map(this.#choices).set(project, folder));
+  }
+  /** The project's shell reported another folder: it is followed again. */
+  release(project: string, folder: string): void {
+    if (this.#choices.get(project) !== folder) return;
+    const next = new Map(this.#choices);
+    next.delete(project);
+    this.#set(next);
+  }
+  #set(next: ReadonlyMap<string, string>): void {
+    this.#choices = next;
+    for (const fn of this.#listeners) fn();
+  }
+}
 export class InspectorStore {
   readonly #trees = new Map<string, ProjectTree>();
+  readonly rootChoices = new RootChoices();
   readonly client: InspectorClient;
   readonly git: GitClient | undefined;
   constructor(client: InspectorClient, git?: GitClient) {

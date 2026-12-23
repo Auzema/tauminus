@@ -244,11 +244,15 @@ export function useFileActions(tree: ProjectTree, host: string, report: (s: stri
       }}
     >
       <label>
-        {edit.kind} {edit.row ? fullPath(edit.row.path) : fullPath(edit.folder)}
+        <span className="inspector-name-edit-label">
+          {edit.kind} {edit.row ? fullPath(edit.row.path) : fullPath(edit.folder)}
+        </span>
         <input
           ref={input}
           onClick={(event) => event.stopPropagation()}
           aria-label={edit.kind}
+          // In a row the label is hidden: this says what the empty input is for.
+          placeholder={edit.kind}
           value={value}
           disabled={pending}
           aria-invalid={!!nameError}

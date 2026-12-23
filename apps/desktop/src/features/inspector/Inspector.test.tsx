@@ -4,10 +4,10 @@
 import "@/app/styles.css";
 import { Root } from "@/app/Root.tsx";
 import { Frame, FrameContext } from "@/app/Frame.tsx";
-import { SessionCommandError } from "@/ipc/sessions.ts";
+import { SessionCommandError, type SessionClient, type SessionEvents } from "@/ipc/sessions.ts";
 import { afterEach, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
-import { userEvent } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { act } from "react";
 import { Workbench } from "@/app/workbench.ts";
 import { HostToolsDialog } from "@/features/hosts/HostToolsDialog.tsx";
@@ -49,7 +49,7 @@ const shells: Workbench[] = [];
 afterEach(() => {
   for (const shell of shells.splice(0)) shell.dispose();
 });
-async function fixture() {
+async function fixture({ sessions = fakeSessions }: { sessions?: SessionClient } = {}) {
   const files = new FakeProjectFilesClient();
   await files.create("p", "src", "dir");
   await files.create("p", "src/a.txt", "file");
@@ -82,7 +82,7 @@ async function fixture() {
   };
   const writeText = vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined);
   const shell = new Workbench({
-    sessions: fakeSessions,
+    sessions,
     hosts: fakeHosts(),
     vault: fakeVault(),
     forwards: fakeForwards((_host, rule) => rule),
@@ -143,6 +143,712 @@ it("does not list after a delayed branch response arrives while hidden", async (
   resolve(branches(["src"]));
   await new Promise((r) => setTimeout(r, 20));
   expect(f.client.list).not.toHaveBeenCalled();
+});
+
+const rootName = () => document.querySelector(".inspector-root-name")?.textContent;
+const rootPath = () => document.querySelector(".inspector-root-path")?.textContent;
+const note = () => document.body.textContent ?? "";
+
+it("starts the tree at the folder the focused shell moved to, keeping focus where it was", async () => {
+  const f = await fixture();
+  await f.files.create("p", "src/deep", "dir");
+  await f.files.create("p", "src/deep/inner.txt", "file");
+  const outside = document.createElement("button");
+  document.body.append(outside);
+  outside.focus();
+  const shown = (followFolder?: string) => (
+    <div style={{ height: 500, width: 340 }}>
+      <Inspector {...f} project={project} visible followFolder={followFolder} />
+    </div>
+  );
+  const view = await render(shown());
+  await expect.poll(() => row("src")).toBeTruthy();
+
+  await view.rerender(shown("/work/src/deep"));
+  await expect.poll(rootName).toBe("deep");
+  expect(rootPath()).toBe("/work/src/deep");
+  // Rows keep their project paths, so opening and Git work as before.
+  await expect.poll(() => row("src/deep/inner.txt")?.getAttribute("aria-level")).toBe("2");
+  expect(row("src")).toBeNull();
+  expect(row("README")).toBeNull();
+  expect(document.activeElement).toBe(outside);
+
+  // Project root shows the whole project until the shell moves again.
+  await view.getByRole("button", { name: "Project root" }).click();
+  await expect.poll(rootName).toBe("Work");
+  await expect.poll(() => row("README")).toBeTruthy();
+  await view.rerender(shown("/work/src"));
+  await expect.poll(rootName).toBe("src");
+
+  // While the next folder is listed the tree stays on the one it shows, so a
+  // cd never flashes an empty tree.
+  await f.files.create("p", "src/slow", "dir");
+  await f.files.create("p", "src/slow/late.txt", "file");
+  const slowList = deferred<void>();
+  const list = f.client.list;
+  vi.mocked(list).mockImplementation(async (p, path) => {
+    if (path === "src/slow") await slowList.promise;
+    return f.files.list(p, path);
+  });
+  await view.rerender(shown("/work/src/slow"));
+  await new Promise((done) => setTimeout(done, 50));
+  expect(rootName()).toBe("src");
+  expect(row("src/deep")).toBeTruthy();
+  slowList.resolve();
+  await expect.poll(rootName).toBe("slow");
+  await expect.poll(() => row("src/slow/late.txt")).toBeTruthy();
+  vi.mocked(list).mockImplementation((p, path) => f.files.list(p, path));
+
+  // A folder outside the project, or the project itself, shows the project.
+  await view.rerender(shown("/workshop"));
+  await expect.poll(rootName).toBe("Work");
+  await view.rerender(shown("/work"));
+  expect(rootName()).toBe("Work");
+  expect(view.getByRole("button", { name: "Project root" }).elements()).toHaveLength(0);
+  outside.remove();
+});
+
+it("shows the files of a shell folder however the shell reached it", async () => {
+  const f = await fixture();
+  const editor = new EditorStore();
+  const shown = (followFolder?: string) => (
+    <div style={{ height: 500, width: 340 }}>
+      <Inspector {...f} project={project} visible followFolder={followFolder} editor={editor} />
+    </div>
+  );
+  const view = await render(shown());
+  await expect.poll(() => row("README")).toBeTruthy();
+
+  // `mkdir -p a/b && cd a/b`: no listing names `a` yet.
+  await f.files.create("p", "a", "dir");
+  await f.files.create("p", "a/b", "dir");
+  await f.files.create("p", "a/b/made.txt", "file");
+  await view.rerender(shown("/work/a/b"));
+  await expect.poll(rootName).toBe("b");
+  await expect.poll(() => row("a/b/made.txt")).toBeTruthy();
+
+  // A folder reached through a link inside the project.
+  await f.files.create("p", "alias", "dir");
+  await f.files.create("p", "alias/linked.txt", "file");
+  const list = vi.mocked(f.client.list).getMockImplementation()!;
+  vi.mocked(f.client.list).mockImplementation(async (id, path) => {
+    const listing = await list(id, path);
+    if (path) return listing;
+    const entries = structuredClone(listing.entries);
+    const alias = entries.find((entry) => entry.rawName === "alias");
+    if (alias) Object.assign(alias, { kind: "link" });
+    return { ...listing, entries };
+  });
+  await view.getByRole("button", { name: "Refresh" }).click();
+  await view.rerender(shown("/work/alias"));
+  await expect.poll(rootName).toBe("alias");
+  await expect.poll(() => row("alias/linked.txt")).toBeTruthy();
+
+  // Collapse all, then Refresh, still lists the folder shown.
+  await view.rerender(shown("/work/src"));
+  await expect.poll(() => row("src/a.txt")).toBeTruthy();
+  await f.files.create("p", "src/later.txt", "file");
+  await view.getByRole("button", { name: "Collapse all folders" }).click();
+  await view.getByRole("button", { name: "Refresh" }).click();
+  await expect.poll(() => row("src/later.txt")).toBeTruthy();
+
+  // The folder menu acts on the folder shown: New file lands in it, and
+  // Copy absolute path copies it.
+  const copied = vi.spyOn(f.shell.terminalTools, "writeClipboardText").mockResolvedValue();
+  await view.getByRole("button", { name: "Project folder actions" }).click();
+  await page.getByRole("menuitem", { name: "Copy absolute path" }).click();
+  expect(copied).toHaveBeenCalledWith("/work/src");
+  await view.getByRole("button", { name: "Project folder actions" }).click();
+  await page.getByRole("menuitem", { name: "New file" }).click();
+  await userEvent.keyboard("fresh.txt{Enter}");
+  await expect.poll(() => row("src/fresh.txt")).toBeTruthy();
+  expect(row("fresh.txt")).toBeNull();
+
+  // Reveal in tree for a file outside the folder shows it from the project root.
+  editor.getSnapshot().navigators.get("p")?.reveal("a/b/made.txt");
+  await expect.poll(rootName).toBe("Work");
+  await expect.poll(() => row("a/b/made.txt")).toBeTruthy();
+
+  // Filtering inside a dot folder finds its files with hidden files off.
+  await f.files.create("p", ".github", "dir");
+  await f.files.create("p", ".github/ci.yml", "file");
+  await view.getByRole("button", { name: "Refresh" }).click();
+  await view.rerender(shown("/work/.github"));
+  await expect.poll(rootName).toBe(".github");
+  await expect.poll(() => row(".github/ci.yml")).toBeTruthy();
+  await view.getByRole("button", { name: "Filter files" }).click();
+  await userEvent.keyboard("ci");
+  await expect.poll(() => row(".github/ci.yml")).toBeTruthy();
+});
+
+it("moves focus to the root row when Project root is pressed", async () => {
+  const f = await fixture();
+  const shown = (followFolder?: string) => (
+    <div style={{ height: 500, width: 340 }}>
+      <Inspector {...f} project={project} visible followFolder={followFolder} />
+    </div>
+  );
+  const view = await render(shown("/work/src"));
+  await expect.poll(rootName).toBe("src");
+  await view.getByRole("button", { name: "Project root" }).click();
+  await expect.poll(rootName).toBe("Work");
+  await expect.poll(() => document.activeElement?.classList.contains("inspector-root")).toBe(true);
+});
+
+it("starts the tree at a shell folder that is large, unreadable or listed late", async () => {
+  const f = await fixture();
+  await f.files.create("p", "big", "dir");
+  await Promise.all(
+    Array.from({ length: 5_100 }, (_, i) => f.files.create("p", `big/f${i}.txt`, "file")),
+  );
+  const shown = (followFolder?: string) => (
+    <div style={{ height: 500, width: 340 }}>
+      <Inspector {...f} project={project} visible followFolder={followFolder} />
+    </div>
+  );
+  const view = await render(shown());
+  await expect.poll(() => row("README")).toBeTruthy();
+
+  // A folder past the listing limit still shows its first entries.
+  await view.rerender(shown("/work/big"));
+  await expect.poll(rootName).toBe("big");
+  await expect.poll(() => row("big/f0.txt")).toBeTruthy();
+  expect(note()).toContain("Only the first 5,000 entries");
+
+  // A folder made after its parent was listed (mkdir && cd) shows too, and the
+  // limit notice belongs to the big folder only.
+  await f.files.create("p", "src/late", "dir");
+  await f.files.create("p", "src/late/new.txt", "file");
+  await view.rerender(shown("/work/src/late"));
+  await expect.poll(rootName).toBe("late");
+  await expect.poll(() => row("src/late/new.txt")).toBeTruthy();
+  expect(note()).not.toContain("Only the first 5,000 entries");
+
+  // A folder that cannot be listed says so instead of showing nothing.
+  const list = f.client.list;
+  vi.mocked(list).mockImplementation(async (p, path) => {
+    if (path === "locked") throw new Error("Permission denied");
+    return f.files.list(p, path);
+  });
+  await f.files.create("p", "locked", "dir");
+  await view.rerender(shown("/work/locked"));
+  await expect.poll(rootName).toBe("locked");
+  await expect.poll(note).toContain("Permission denied");
+});
+
+it("follows a cd without saving the folder as opened, at the saved limit and below an unlistable parent", async () => {
+  const f = await fixture();
+  // Saved open folders at the limit: following must not need another one.
+  const full = Array.from({ length: 512 }, (_, i) => `saved${i}`);
+  vi.mocked(f.client.branches).mockResolvedValue(branches(full));
+  await f.files.create("p", "locked", "dir");
+  await f.files.create("p", "locked/inner", "dir");
+  await f.files.create("p", "locked/inner/in.txt", "file");
+  vi.mocked(f.client.list).mockImplementation(async (p, path) => {
+    if (path === "locked") throw new Error("Permission denied");
+    return f.files.list(p, path);
+  });
+  const shown = (followFolder?: string) => (
+    <div style={{ height: 500, width: 340 }}>
+      <Inspector {...f} project={project} visible followFolder={followFolder} />
+    </div>
+  );
+  const view = await render(shown());
+  await expect.poll(() => row("README")).toBeTruthy();
+  await view.rerender(shown("/work/src"));
+  await expect.poll(rootName).toBe("src");
+  await expect.poll(() => row("src/a.txt")).toBeTruthy();
+  // A folder that can be entered below one that cannot be listed.
+  await view.rerender(shown("/work/locked/inner"));
+  await expect.poll(rootName).toBe("inner");
+  await expect.poll(() => row("locked/inner/in.txt")).toBeTruthy();
+  expect(f.client.saveBranches).not.toHaveBeenCalled();
+});
+
+it("shows the target of a folder link that leads outside the followed folder", async () => {
+  const f = await fixture();
+  await f.files.create("p", "lib", "dir");
+  await f.files.create("p", "lib/l.txt", "file");
+  await f.files.create("p", "src/tolib", "file");
+  await f.files.create("p", "src/toroot", "file");
+  const list = vi.mocked(f.client.list).getMockImplementation()!;
+  vi.mocked(f.client.list).mockImplementation(async (id, path) => {
+    const listing = await list(id, path);
+    const entries = structuredClone(listing.entries);
+    for (const item of entries)
+      if (item.rawName === "tolib" || item.rawName === "toroot")
+        Object.assign(item, { kind: "link" });
+    return { ...listing, entries };
+  });
+  vi.spyOn(f.client, "linkTarget").mockImplementation(async (_project, path) => ({
+    path: path === "src/tolib" ? "lib" : "",
+    directory: true,
+  }));
+  const shown = (followFolder?: string) => (
+    <div style={{ height: 500, width: 340 }}>
+      <Inspector {...f} project={project} visible followFolder={followFolder} />
+    </div>
+  );
+  const view = await render(shown("/work/src"));
+  await expect.poll(rootName).toBe("src");
+  await expect.poll(() => row("src/tolib")).toBeTruthy();
+  // `../lib`: the tree shows it from the project root.
+  await userEvent.click(row("src/tolib"));
+  await expect.poll(rootName).toBe("Work");
+  await expect.poll(() => row("lib/l.txt")).toBeTruthy();
+  // The next cd follows again; a link to the project root shows it.
+  await view.rerender(shown("/work"));
+  await view.rerender(shown("/work/src"));
+  await expect.poll(rootName).toBe("src");
+  await expect.poll(() => row("src/toroot")).toBeTruthy();
+  await userEvent.click(row("src/toroot"));
+  await expect.poll(rootName).toBe("Work");
+  await expect.poll(() => row("README")).toBeTruthy();
+});
+
+it.each(["/work/./src", "/work//src", "/work/src/."])(
+  "shows the project root for a reported folder %s",
+  async (folder) => {
+    const f = await fixture();
+    await render(
+      <div style={{ height: 500, width: 340 }}>
+        <Inspector {...f} project={project} visible followFolder={folder} />
+      </div>,
+    );
+    await expect.poll(() => row("README")).toBeTruthy();
+    expect(rootName()).toBe("Work");
+  },
+);
+
+it("keeps the followed folder and the Project root choice while a pane without a shell is focused", async () => {
+  let events: SessionEvents | undefined;
+  const sessions: SessionClient = {
+    ...fakeSessions,
+    open: (spec, size, opened) => {
+      events = opened;
+      return fakeSessions.open(spec, size, opened);
+    },
+  };
+  const f = await fixture({ sessions });
+  const editor = new EditorStore();
+  vi.spyOn(f.shell.projects, "getSnapshot").mockReturnValue({
+    status: "ready",
+    projects: [project],
+  });
+  f.shell.workspace.newTab({ host: null, project: project.id, kind: "terminal" });
+  const terminal = f.shell.workspace.activeTab!.id;
+  const view = await render(
+    <div style={{ width: 1500, height: 800 }}>
+      <Root shell={f.shell} inspector={f.store} editor={editor} />
+    </div>,
+  );
+  await vi.waitFor(() => {
+    expect(f.shell.activeController()?.getStatus().kind).toBe("running");
+    expect(events).toBeDefined();
+  }, FIRST_REPLY);
+  const cd = (folder: string) =>
+    events!.onOutput(
+      new TextEncoder().encode(
+        `\r\n\u001b]133;A\u0007\u001b]7;file://localhost${folder}\u0007$ \u001b]133;B\u0007`,
+      ),
+    );
+  cd("/work/src");
+  await expect.poll(rootName).toBe("src");
+  // A diff tab has no shell: the tree stays on the folder it follows.
+  const diff = f.shell.workspace.openDiff(project, "src/a.txt", "head", "src/a.txt");
+  expect(diff).toBeDefined();
+  await expect.poll(() => f.shell.workspace.activeTab?.id).toBe(diff);
+  await new Promise((done) => setTimeout(done, 50));
+  expect(rootName()).toBe("src");
+  // Project root holds across the diff tab and back, until the next cd.
+  await view.getByRole("button", { name: "Project root" }).click();
+  await expect.poll(rootName).toBe("Work");
+  f.shell.workspace.activateTab(terminal);
+  await expect.poll(() => f.shell.workspace.activeTab?.id).toBe(terminal);
+  f.shell.workspace.activateTab(diff!);
+  await expect.poll(() => f.shell.workspace.activeTab?.id).toBe(diff);
+  f.shell.workspace.activateTab(terminal);
+  await new Promise((done) => setTimeout(done, 50));
+  expect(rootName()).toBe("Work");
+  // The next cd follows again.
+  await f.files.create("p", "src/deep", "dir");
+  cd("/work/src/deep");
+  await expect.poll(rootName).toBe("deep");
+});
+
+it("keeps each project's Project root choice through a switch to another project", async () => {
+  const f = await fixture();
+  const other: ProjectView = { ...project, id: "q", name: "Other" };
+  await f.files.create("q", "src", "dir");
+  await f.files.create("q", "src/q.txt", "file");
+  const shown = (p: ProjectView, followFolder?: string) => (
+    <div style={{ height: 500, width: 340 }}>
+      <Inspector {...f} project={p} visible followFolder={followFolder} />
+    </div>
+  );
+  const view = await render(shown(project, "/work/src"));
+  await expect.poll(rootName).toBe("src");
+  await view.getByRole("button", { name: "Project root" }).click();
+  await expect.poll(rootName).toBe("Work");
+  // Another project with a shell in the same folder path still follows it.
+  await view.rerender(shown(other, "/work/src"));
+  await expect.poll(rootName).toBe("src");
+  await expect.poll(() => row("src/q.txt")).toBeTruthy();
+  // And another project without a shell folder says nothing about A.
+  await view.rerender(shown(other));
+  await expect.poll(rootName).toBe("Other");
+  await view.rerender(shown(project, "/work/src"));
+  await expect.poll(rootName).toBe("Work");
+  await new Promise((done) => setTimeout(done, 50));
+  expect(rootName()).toBe("Work");
+  // The next cd in A follows again.
+  await view.rerender(shown(project, "/work"));
+  await view.rerender(shown(project, "/work/src"));
+  await expect.poll(rootName).toBe("src");
+});
+
+it("stays on the folder it shows until a folder that Refresh left stale is listed again", async () => {
+  const f = await fixture();
+  await f.files.create("p", "src/deep", "dir");
+  await f.files.create("p", "src/deep/inner.txt", "file");
+  const shown = (followFolder?: string) => (
+    <div style={{ height: 500, width: 340 }}>
+      <Inspector {...f} project={project} visible followFolder={followFolder} />
+    </div>
+  );
+  const view = await render(shown("/work/src/deep"));
+  await expect.poll(() => row("src/deep/inner.txt")).toBeTruthy();
+  await view.rerender(shown("/work/src"));
+  await expect.poll(rootName).toBe("src");
+  // Refresh leaves the folder followed before stale.
+  await view.getByRole("button", { name: "Refresh", exact: true }).click();
+  await new Promise((done) => setTimeout(done, 100));
+  const slow = deferred<void>();
+  vi.mocked(f.client.list).mockImplementation(async (p, path) => {
+    if (path === "src/deep") await slow.promise;
+    return f.files.list(p, path);
+  });
+  await view.rerender(shown("/work/src/deep"));
+  await new Promise((done) => setTimeout(done, 50));
+  expect(rootName()).toBe("src");
+  expect(row("src/deep")).toBeTruthy();
+  slow.resolve();
+  await expect.poll(rootName).toBe("deep");
+  await expect.poll(() => row("src/deep/inner.txt")).toBeTruthy();
+});
+
+it("moves to the shell's folder after a Refresh that lands while it is listed", async () => {
+  const f = await fixture();
+  await f.files.create("p", "src/deep", "dir");
+  await f.files.create("p", "src/deep/inner.txt", "file");
+  const shown = (followFolder?: string) => (
+    <div style={{ height: 500, width: 340 }}>
+      <Inspector {...f} project={project} visible followFolder={followFolder} />
+    </div>
+  );
+  const view = await render(shown("/work/src"));
+  await expect.poll(rootName).toBe("src");
+  const slow = deferred<void>();
+  let held = true;
+  vi.mocked(f.client.list).mockImplementation(async (p, path) => {
+    if (path === "src/deep" && held) {
+      held = false;
+      await slow.promise;
+    }
+    return f.files.list(p, path);
+  });
+  await view.rerender(shown("/work/src/deep"));
+  await new Promise((done) => setTimeout(done, 50));
+  await view.getByRole("button", { name: "Refresh", exact: true }).click();
+  await new Promise((done) => setTimeout(done, 50));
+  slow.resolve();
+  await expect.poll(rootName).toBe("deep");
+  await expect.poll(() => row("src/deep/inner.txt")).toBeTruthy();
+});
+
+it("shows one Reconnect card when a folder below the followed one loses the connection", async () => {
+  const f = await fixture();
+  await f.files.create("p", "src/deep", "dir");
+  const remote = { ...project, host: "saved" };
+  const view = await render(
+    <div style={{ height: 600, width: 340 }}>
+      <Inspector {...f} project={remote} visible followFolder="/work/src" />
+    </div>,
+  );
+  await expect.poll(() => row("src/deep")).toBeTruthy();
+  vi.mocked(f.client.list).mockImplementation(async (p, path) => {
+    if (path === "src/deep")
+      throw new SessionCommandError({ code: "connect_failed", message: "Connection reset." });
+    return f.files.list(p, path);
+  });
+  await userEvent.click(row("src/deep"));
+  await expect.element(view.getByRole("button", { name: "Reconnect", exact: true })).toBeVisible();
+  await new Promise((done) => setTimeout(done, 50));
+  expect(view.getByRole("button", { name: "Reconnect", exact: true }).elements()).toHaveLength(1);
+});
+
+it("offers Reconnect for a followed folder when the host drops, even if the project root stays unlistable", async () => {
+  const f = await fixture();
+  const remote = { ...project, host: "saved" };
+  vi.spyOn(f.shell.projects, "connect").mockResolvedValue(undefined);
+  const view = await render(
+    <div style={{ height: 600, width: 340 }}>
+      <Inspector {...f} project={remote} visible followFolder="/work/src" />
+    </div>,
+  );
+  await expect.poll(rootName).toBe("src");
+  await expect.poll(() => row("src/a.txt")).toBeTruthy();
+  const list = vi.mocked(f.client.list);
+  list.mockImplementation(async (p, path) => {
+    if (path === "")
+      throw new SessionCommandError({ code: "connect_failed", message: "Connection reset." });
+    return f.files.list(p, path);
+  });
+  await view.getByRole("button", { name: "Refresh", exact: true }).click();
+  // The card for the folder shown says why, with the root's error, and offers Reconnect.
+  await expect.element(view.getByRole("button", { name: "Reconnect", exact: true })).toBeVisible();
+  await expect.element(view.getByText("Connection reset.")).toBeVisible();
+  // The host is back, but the project root itself cannot be listed.
+  list.mockImplementation(async (p, path) => {
+    if (path === "") throw new Error("Permission denied");
+    return f.files.list(p, path);
+  });
+  await f.files.create("p", "src/new.txt", "file");
+  await view.getByRole("button", { name: "Reconnect", exact: true }).click();
+  await expect.poll(() => row("src/new.txt")).toBeTruthy();
+  await expect
+    .element(view.getByRole("button", { name: "Reconnect", exact: true }))
+    .not.toBeInTheDocument();
+  expect(note()).not.toContain("Offline; showing the last listing.");
+});
+
+/** The host dropped: listing `path` fails as `connect_failed`. */
+const dropped = (message = "Connection reset.") =>
+  new SessionCommandError({ code: "connect_failed", message });
+const savedHost = { ...project, host: "saved" };
+const remoteView = (
+  f: Awaited<ReturnType<typeof fixture>>,
+  followFolder?: string,
+  p: ProjectView = savedHost,
+) => (
+  <div style={{ height: 600, width: 340 }}>
+    <Inspector {...f} project={p} visible followFolder={followFolder} />
+  </div>
+);
+const cards = (name: "Reconnect" | "Retry") =>
+  page.getByRole("button", { name, exact: true }).elements().length;
+/** Waits for the tree to settle, then counts each kind of card. */
+async function settledCards() {
+  await new Promise((done) => setTimeout(done, 100));
+  return { reconnect: cards("Reconnect"), retry: cards("Retry") };
+}
+async function switchTabs(view: Awaited<ReturnType<typeof render>>) {
+  await view.getByRole("tab", { name: "Ports", exact: true }).click();
+  await view.getByRole("tab", { name: "Files", exact: true }).click();
+}
+
+it("keeps Reconnect through Refreshes for a followed folder never listed before the host dropped", async () => {
+  const f = await fixture();
+  vi.mocked(f.client.list).mockImplementation(async () => {
+    throw dropped();
+  });
+  const view = await render(remoteView(f, "/work/src"));
+  await expect.poll(rootName).toBe("src");
+  await expect.element(view.getByRole("button", { name: "Reconnect", exact: true })).toBeVisible();
+  await view.getByRole("button", { name: "Refresh", exact: true }).click();
+  expect(await settledCards()).toEqual({ reconnect: 1, retry: 0 });
+  await view.getByRole("button", { name: "Refresh", exact: true }).click();
+  expect(await settledCards()).toEqual({ reconnect: 1, retry: 0 });
+  await expect.element(view.getByText("Connection reset.")).toBeVisible();
+});
+
+it.each(["refresh", "tabs"] as const)(
+  "swaps a followed folder's Retry for Reconnect once the host drops (%s)",
+  async (after) => {
+    const f = await fixture();
+    const list = vi.mocked(f.client.list);
+    list.mockImplementation(async (p, path) => {
+      if (path === "src") throw new Error("Permission denied");
+      return f.files.list(p, path);
+    });
+    const view = await render(remoteView(f, "/work/src"));
+    await expect.element(view.getByText("Permission denied")).toBeVisible();
+    expect(await settledCards()).toEqual({ reconnect: 0, retry: 1 });
+    list.mockImplementation(async () => {
+      throw dropped();
+    });
+    await (after === "refresh"
+      ? view.getByRole("button", { name: "Refresh", exact: true }).click()
+      : switchTabs(view));
+    await expect
+      .element(view.getByRole("button", { name: "Reconnect", exact: true }))
+      .toBeVisible();
+    expect(await settledCards()).toEqual({ reconnect: 1, retry: 0 });
+  },
+);
+
+/** `src` followed and `docs`, outside it, saved open. */
+async function docsSaved() {
+  const f = await fixture();
+  await f.files.create("p", "docs", "dir");
+  await f.files.create("p", "docs/d.txt", "file");
+  vi.mocked(f.client.branches).mockResolvedValue(branches(["docs"]));
+  const failDocs = () =>
+    vi.mocked(f.client.list).mockImplementation(async (p, path) => {
+      if (path === "docs") throw dropped("Docs connection reset.");
+      return f.files.list(p, path);
+    });
+  return { f, failDocs };
+}
+async function expectDocsCause() {
+  await expect.element(page.getByRole("button", { name: "Reconnect", exact: true })).toBeVisible();
+  await expect.element(page.getByText("Docs connection reset.")).toBeVisible();
+  expect(await settledCards()).toEqual({ reconnect: 1, retry: 0 });
+  // The card is the one visible notice.
+  const notes = [...document.querySelectorAll(".inspector-note")].map((el) => el.textContent);
+  expect(notes).not.toContain("Offline; showing the last listing.");
+}
+
+it("offers Reconnect with the cause when only a saved folder outside the followed one drops on Refresh", async () => {
+  const { f, failDocs } = await docsSaved();
+  const view = await render(remoteView(f, "/work/src"));
+  await expect.poll(() => row("src/a.txt")).toBeTruthy();
+  expect(await settledCards()).toEqual({ reconnect: 0, retry: 0 });
+  failDocs();
+  await view.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expectDocsCause();
+});
+
+it("offers Reconnect with the cause when only a saved folder outside the followed one drops on restore", async () => {
+  const { f, failDocs } = await docsSaved();
+  failDocs();
+  await render(remoteView(f, "/work/src"));
+  await expect.poll(() => row("src/a.txt")).toBeTruthy();
+  await expectDocsCause();
+});
+
+/** The tree starts at the project root, with `name` saved open. */
+async function rootWithSaved(name: string) {
+  const f = await fixture();
+  await f.files.create("p", name, "dir");
+  await f.files.create("p", `${name}/d.txt`, "file");
+  vi.mocked(f.client.branches).mockResolvedValue(branches([name]));
+  const view = await render(remoteView(f));
+  await expect.poll(() => row("README")).toBeTruthy();
+  const drop = async () => {
+    vi.mocked(f.client.list).mockImplementation(async (p, path) => {
+      if (path === name) throw dropped();
+      return f.files.list(p, path);
+    });
+    await view.getByRole("button", { name: "Refresh", exact: true }).click();
+    await expect
+      .element(view.getByRole("button", { name: "Reconnect", exact: true }))
+      .toBeVisible();
+    expect(await settledCards()).toEqual({ reconnect: 1, retry: 0 });
+  };
+  return { view, drop };
+}
+
+it("offers Reconnect when the folder that dropped is a hidden file's folder", async () => {
+  const { drop } = await rootWithSaved(".cache");
+  expect(row(".cache")).toBeNull();
+  await drop();
+});
+
+it("offers Reconnect when the folder that dropped is filtered out of the tree", async () => {
+  const { view, drop } = await rootWithSaved("docs");
+  await expect.poll(() => row("docs/d.txt")).toBeTruthy();
+  await view.getByRole("button", { name: "Filter files", exact: true }).click();
+  await view.getByRole("textbox", { name: /^Filter files in / }).fill("README");
+  await expect.poll(() => row("docs")).toBeNull();
+  await drop();
+});
+
+it("shows one Reconnect card when an open folder below the followed one drops on Refresh", async () => {
+  const f = await fixture();
+  await f.files.create("p", "src/deep", "dir");
+  await f.files.create("p", "src/deep/d.txt", "file");
+  vi.mocked(f.client.branches).mockResolvedValue(branches(["src", "src/deep"]));
+  const view = await render(remoteView(f, "/work/src"));
+  await expect.poll(() => row("src/deep/d.txt")).toBeTruthy();
+  vi.mocked(f.client.list).mockImplementation(async (p, path) => {
+    if (path === "src/deep") throw dropped();
+    return f.files.list(p, path);
+  });
+  await view.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect.element(view.getByRole("button", { name: "Reconnect", exact: true })).toBeVisible();
+  expect(await settledCards()).toEqual({ reconnect: 1, retry: 0 });
+  expect(document.querySelectorAll(".inspector-error")).toHaveLength(1);
+});
+
+it("lists a never-listed followed folder on Reconnect while the project root stays unlistable", async () => {
+  const f = await fixture();
+  vi.spyOn(f.shell.projects, "connect").mockResolvedValue(undefined);
+  const list = vi.mocked(f.client.list);
+  list.mockImplementation(async () => {
+    throw dropped();
+  });
+  const view = await render(remoteView(f, "/work/src"));
+  await expect.element(view.getByRole("button", { name: "Reconnect", exact: true })).toBeVisible();
+  list.mockImplementation(async (p, path) => {
+    if (path === "") throw new Error("Permission denied");
+    return f.files.list(p, path);
+  });
+  await view.getByRole("button", { name: "Reconnect", exact: true }).click();
+  await expect.poll(() => row("src/a.txt")).toBeTruthy();
+  expect(await settledCards()).toEqual({ reconnect: 0, retry: 0 });
+});
+
+it("offers no Reconnect while the folder shown is listed, or for Permission denied", async () => {
+  const f = await fixture();
+  await f.files.create("p", "lib", "dir");
+  await f.files.create("p", "b", "dir");
+  const list = vi.mocked(f.client.list);
+  list.mockImplementation(async (p, path) => {
+    if (path === "lib") throw dropped();
+    if (path === "b") throw new Error("Permission denied");
+    return f.files.list(p, path);
+  });
+  const view = await render(remoteView(f, "/work/lib"));
+  await expect.element(view.getByRole("button", { name: "Reconnect", exact: true })).toBeVisible();
+  // The host is back: the shell moves to a folder that lists.
+  await view.rerender(remoteView(f, "/work/src"));
+  await expect.poll(() => row("src/a.txt")).toBeTruthy();
+  expect(await settledCards()).toEqual({ reconnect: 0, retry: 0 });
+  // A folder that cannot be read is not a host that is down, even after an
+  // older connection failure: Retry, with its own cause.
+  await view.rerender(remoteView(f, "/work/b"));
+  await expect.poll(rootName).toBe("b");
+  await expect.element(view.getByText("Permission denied")).toBeVisible();
+  expect(await settledCards()).toEqual({ reconnect: 0, retry: 1 });
+});
+
+it("drops the card of a followed folder that failed once the tree starts elsewhere", async () => {
+  const f = await fixture();
+  await f.files.create("p", "lib", "dir");
+  await f.files.create("p", "lib/l.txt", "file");
+  const list = vi.mocked(f.client.list);
+  list.mockImplementation(async (p, path) => {
+    if (path === "src") throw new Error("Permission denied");
+    return f.files.list(p, path);
+  });
+  const shown = (followFolder?: string) => (
+    <div style={{ height: 500, width: 340 }}>
+      <Inspector {...f} project={project} visible followFolder={followFolder} />
+    </div>
+  );
+  const view = await render(shown("/work/src"));
+  await expect.element(view.getByText("Permission denied")).toBeVisible();
+  await view.rerender(shown("/work/lib"));
+  await expect.poll(rootName).toBe("lib");
+  await view.getByRole("button", { name: "Project root" }).click();
+  await expect.poll(rootName).toBe("Work");
+  await expect.poll(() => row("src")).toBeTruthy();
+  expect(await settledCards()).toEqual({ reconnect: 0, retry: 0 });
+  expect(note()).not.toContain("Permission denied");
+  // Opening it lists it again, and its card comes back.
+  await userEvent.click(row("src"));
+  await expect.element(view.getByText("Permission denied")).toBeVisible();
 });
 
 it("keeps branches for unrelated metadata edits and invalidates a changed inherited account", async () => {
@@ -468,6 +1174,83 @@ it("disables remote OS Reveal and starts a new project with Files, not previous 
   await expect
     .element(view.getByRole("tab", { name: "Files", exact: true }))
     .toHaveAttribute("aria-selected", "true");
+});
+
+it("reads Git again once Reconnect brings the host back", async () => {
+  const f = await fixture();
+  const remote = { ...project, host: "saved" };
+  vi.mocked(f.client.list).mockRejectedValueOnce(
+    new SessionCommandError({
+      code: "connect_failed",
+      message: "File listing needs a connection.",
+    }),
+  );
+  f.gitStatus.mockRejectedValueOnce(new Error("not connected"));
+  vi.spyOn(f.shell.projects, "connect").mockResolvedValue(undefined);
+  const view = await render(
+    <div style={{ height: 600, width: 340 }}>
+      <Inspector {...f} project={remote} visible />
+    </div>,
+  );
+  await expect.element(view.getByRole("button", { name: "Reconnect" })).toBeVisible();
+  await vi.waitFor(() => expect(f.gitStatus).toHaveBeenCalledOnce());
+  await view.getByRole("button", { name: "Reconnect" }).click();
+  await vi.waitFor(() => expect(row("src")).not.toBeNull());
+  // Without a second read the note kept saying "not connected" beside a live listing.
+  await vi.waitFor(() => expect(f.gitStatus).toHaveBeenCalledTimes(2));
+  await expect.element(view.getByText("not connected")).not.toBeInTheDocument();
+  expect(view.getByRole("button", { name: "Retry Git status" }).query()).toBeNull();
+});
+
+it("marks a host without Git in the toolbar instead of above the files", async () => {
+  const f = await fixture();
+  const working = f.gitStatus.getMockImplementation()!;
+  f.gitStatus.mockRejectedValue(
+    new SessionCommandError({
+      code: "unavailable",
+      message: "Git isn't installed on this host. Install it, then retry",
+    }),
+  );
+  const view = await render(
+    <div style={{ height: 600, width: 340 }}>
+      <Inspector {...f} project={project} visible />
+    </div>,
+  );
+  const mark = view.getByRole("button", { name: "Git isn't installed on this host. Check again" });
+  await expect.element(mark).toBeVisible();
+  // No banner pushes the tree down, and no Retry button stands above it.
+  expect(view.getByRole("alert").query()).toBeNull();
+  expect(view.getByRole("button", { name: "Retry Git status" }).query()).toBeNull();
+  // Once Git is installed, the mark checks again and goes.
+  f.gitStatus.mockImplementation(working);
+  await mark.click();
+  await expect.element(mark).not.toBeInTheDocument();
+});
+
+it("says why a host is offline once, as sentences", async () => {
+  const f = await fixture();
+  const remote = { ...project, host: "saved" };
+  vi.mocked(f.client.list).mockRejectedValueOnce(
+    new SessionCommandError({
+      code: "connect_failed",
+      message:
+        "the host is not connected: host requires interactive sign-in; connect to the host first",
+    }),
+  );
+  const view = await render(
+    <div style={{ height: 600, width: 340 }}>
+      <Inspector {...f} project={remote} visible />
+    </div>,
+  );
+  await expect.element(view.getByRole("button", { name: "Reconnect" })).toBeVisible();
+  await expect
+    .element(view.getByText("Host requires interactive sign-in. Connect to the host first."))
+    .toBeVisible();
+  // The card's own line already says the host is not connected.
+  expect(view.getByText(/is not connected/iu).query()).toBeNull();
+  // Nothing was ever listed, so no files are shown from a last listing.
+  await expect.element(view.getByText("Not connected.", { exact: true })).toBeVisible();
+  expect(view.getByText(/from the last listing/u).query()).toBeNull();
 });
 
 it("shows denied Retry closed and reconnects an offline listing only on explicit action", async () => {
@@ -2111,7 +2894,7 @@ it("preserves a cached filter projection across Ports, offline Files activation,
   await view.unmount();
 });
 
-it("keeps a short Inspector sheet tree usable and the last overlapping disconnect Reconnect reachable", async () => {
+it("keeps a short Inspector sheet tree usable with one Reconnect for overlapping disconnects", async () => {
   const f = await fixture();
   const names = Array.from({ length: 8 }, (_, i) => `err${i}`);
   await Promise.all(
@@ -2144,26 +2927,22 @@ it("keeps a short Inspector sheet tree usable and the last overlapping disconnec
   for (const name of names) await userEvent.click(row(name));
   expect(releases.size).toBe(names.length);
   for (const release of releases.values()) release();
+  // The host being down is one cause: one card offers Reconnect.
   await vi.waitFor(() =>
-    expect(view.getByRole("button", { name: "Reconnect", exact: true }).elements()).toHaveLength(
-      names.length,
-    ),
+    expect(view.getByRole("button", { name: "Reconnect", exact: true }).elements()).toHaveLength(1),
   );
   const errors = document.querySelector<HTMLElement>(".inspector-errors")!;
   const tree = document.querySelector<HTMLElement>(".inspector-tree")!;
-  expect(errors.scrollHeight).toBeGreaterThan(errors.clientHeight);
   expect(errors.clientHeight).toBeGreaterThan(0);
   expect(tree.clientHeight).toBeGreaterThanOrEqual(56);
-  errors.scrollTop = errors.scrollHeight;
-  const last = [...errors.querySelectorAll<HTMLButtonElement>("button")].at(-1)!;
+  const reconnect = view.getByRole("button", { name: "Reconnect", exact: true }).element();
   const bounds = errors.getBoundingClientRect();
-  expect(last.getBoundingClientRect().top).toBeGreaterThanOrEqual(bounds.top);
-  expect(last.getBoundingClientRect().bottom).toBeLessThanOrEqual(bounds.bottom + 1);
-  await userEvent.click(last);
-  await vi.waitFor(() => expect(row("err7").getAttribute("aria-expanded")).toBe("true"));
-  expect(row("err7/leaf.txt")).not.toBeNull();
+  expect(reconnect.getBoundingClientRect().top).toBeGreaterThanOrEqual(bounds.top);
+  expect(reconnect.getBoundingClientRect().bottom).toBeLessThanOrEqual(bounds.bottom + 1);
+  await userEvent.click(reconnect);
+  await vi.waitFor(() => expect(row("err0").getAttribute("aria-expanded")).toBe("true"));
+  expect(row("err0/leaf.txt")).not.toBeNull();
   expect(connect).toHaveBeenCalledOnce();
-  expect(document.querySelectorAll(".inspector-row").length).toBeGreaterThan(names.length);
   await view.unmount();
 });
 

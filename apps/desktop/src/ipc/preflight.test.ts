@@ -14,6 +14,7 @@ vi.mock("./bindings.ts", () => ({
   commands: {
     inventoryGet: record("get"),
     preflightRun: record("run"),
+    preflightOs: record("os"),
     hostDefaultShellSet: record("shell"),
   },
 }));
@@ -29,11 +30,13 @@ describe("preflight IPC", () => {
     await client.get("web");
     expect(calls).toEqual([["get", ["web"]]]);
     await client.run("web");
+    await client.os?.("web");
     await client.setDefaultShell("web", "/bin/fish");
     await client.setDefaultShell(null, null);
     expect(calls).toEqual([
       ["get", ["web"]],
       ["run", ["web"]],
+      ["os", ["web"]],
       ["shell", ["web", "/bin/fish"]],
       ["shell", [null, null]],
     ]);

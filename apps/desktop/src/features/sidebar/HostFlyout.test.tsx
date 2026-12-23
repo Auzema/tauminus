@@ -59,6 +59,13 @@ async function box(): Promise<DOMRect> {
 /** An element's computed fill. */
 const fill = (el: Element) => getComputedStyle(el).backgroundColor;
 
+/** The whole row, name and More button, holding the button named `name`. */
+const item = (name: string) =>
+  page
+    .getByRole("button", { name, exact: true })
+    .element()
+    .closest<HTMLElement>("[data-flyout-item]")!;
+
 describe("HostFlyout", () => {
   it("says a host with nothing to list has no projects or tabs, and keeps focus inside", async () => {
     const button = opener(100);
@@ -192,6 +199,94 @@ describe("HostFlyout", () => {
     }
   });
 
+  const home: ProjectView = {
+    id: "home",
+    name: "Home",
+    path: "/home/me",
+    host: "web",
+    hostKnown: true,
+    home: true,
+    order: 0,
+    origin: { kind: "manual" },
+  };
+  const shell = { id: "t1", host: "web", project: "home" };
+  const clear = "rgba(0, 0, 0, 0)";
+
+  it("fills only the tab that shows, not its project as well", async () => {
+    await page.viewport(1000, 700);
+    const button = opener(100);
+    try {
+      await show({
+        opener: button,
+        entries: [{ kind: "project", project: home, tabs: [shell] }],
+        selectedProject: "home",
+        activeTab: "t1",
+        titleOf: () => "zsh",
+        renderProjectMenu: () => null,
+        renderTabMenu: () => null,
+      });
+      await userEvent.unhover(page.getByRole("dialog"));
+      await expect.poll(() => fill(item("zsh"))).not.toBe(clear);
+      expect(fill(item("Home"))).toBe(clear);
+    } finally {
+      button.remove();
+    }
+  });
+
+  it("fills its project when no tab of it shows", async () => {
+    await page.viewport(1000, 700);
+    const button = opener(100);
+    try {
+      await show({
+        opener: button,
+        entries: [{ kind: "project", project: home, tabs: [shell] }],
+        selectedProject: "home",
+        activeTab: undefined,
+        titleOf: () => "zsh",
+        renderProjectMenu: () => null,
+        renderTabMenu: () => null,
+      });
+      await userEvent.unhover(page.getByRole("dialog"));
+      await expect.poll(() => fill(item("Home"))).not.toBe(clear);
+      expect(fill(item("zsh"))).toBe(clear);
+    } finally {
+      button.remove();
+    }
+  });
+
+  it("rings the focused row only after a key, around the row and its More button", async () => {
+    await page.viewport(1000, 700);
+    const button = opener(100);
+    const root = document.documentElement;
+    try {
+      // Opened by a press: the row takes focus with no ring.
+      root.toggleAttribute("data-pointer-focus", true);
+      await show({
+        opener: button,
+        entries: [{ kind: "project", project: home, tabs: [shell] }],
+        selectedProject: "home",
+        activeTab: "t1",
+        titleOf: () => "zsh",
+        renderProjectMenu: () => null,
+        renderTabMenu: () => null,
+      });
+      const row = page.getByRole("button", { name: "zsh", exact: true }).element();
+      expect(document.activeElement).toBe(row);
+      expect(getComputedStyle(item("zsh")).outlineStyle).toBe("none");
+      expect(getComputedStyle(row).outlineStyle).toBe("none");
+      // A key shows the ring, on the whole item and not on the name alone.
+      root.removeAttribute("data-pointer-focus");
+      await userEvent.keyboard("{ArrowUp}");
+      await userEvent.keyboard("{ArrowDown}");
+      expect(document.activeElement).toBe(row);
+      await expect.poll(() => getComputedStyle(item("zsh")).outlineStyle).toBe("solid");
+      expect(getComputedStyle(row).outlineStyle).toBe("none");
+    } finally {
+      root.removeAttribute("data-pointer-focus");
+      button.remove();
+    }
+  });
+
   it("fills a project row as one while the pointer moves from its name to its More button", async () => {
     await page.viewport(1000, 700);
     const button = opener(100);
@@ -214,7 +309,6 @@ describe("HostFlyout", () => {
       const name = page.getByRole("button", { name: "Docs", exact: true });
       const more = page.getByRole("button", { name: "More actions for Docs" });
       const row = () => name.element().closest<HTMLElement>("[data-flyout-item]")!;
-      const clear = "rgba(0, 0, 0, 0)";
       await userEvent.unhover(name);
       await expect.poll(() => fill(row())).toBe(clear);
       await name.hover();

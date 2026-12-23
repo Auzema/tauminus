@@ -450,6 +450,11 @@ export class HostsStore {
     );
   }
 
+  /** A private key file the user picks; `null` when the dialog is cancelled. */
+  pickKeyFile(): Promise<string | null> {
+    return this.#client.pickKeyFile();
+  }
+
   async filePreview(kind: PreviewImportKind): Promise<CsvPreview | null> {
     let preview: CsvPreview | null = null;
     await this.#importOther(

@@ -36,24 +36,24 @@ test("M3 demo adds a host and keeps its selected terminal through a 30-second ou
   await wizard.getByRole("button", { name: "Method", exact: true }).click();
   await page.getByRole("option", { name: "SSH agent" }).click();
   await wizard.getByRole("button", { name: "Connect & check environment" }).click();
-  await expect(step).toHaveText("2Verify identity");
+  await expect(step).toHaveText("Verify identity");
   await expect(wizard.getByTestId("host-key-fingerprint")).toHaveText(/^SHA256:/u);
   await wizard.getByRole("button", { name: "Trust and continue" }).click();
 
   // A successful preflight advances immediately. Back opens its completed report.
-  await expect(step).toHaveText("4Choose environment");
+  await expect(step).toHaveText("Choose environment");
   await wizard.getByRole("button", { name: "Back" }).click();
-  await expect(step).toHaveText("3Preflight");
-  const facts = wizard.getByRole("list", { name: "Preflight results" });
-  await expect(facts).toContainText("Shells: bash, zsh (login: bash)");
+  await expect(step).toHaveText("Preflight");
+  const facts = wizard.getByLabel("Preflight results");
+  await expect(facts).toContainText("bash (login), zsh");
   await expect(facts).not.toContainText(/tmux|herdr/iu);
   await wizard.getByRole("button", { name: "Continue" }).click();
-  await expect(step).toHaveText("4Choose environment");
+  await expect(step).toHaveText("Choose environment");
   await wizard.getByRole("button", { name: "Default shell" }).click();
   await page.getByRole("option", { name: /zsh.*\/usr\/bin\/zsh/u }).click();
   await expect(wizard.getByRole("radio")).toHaveCount(0);
   await wizard.getByRole("button", { name: "Save and review" }).click();
-  await expect(step).toHaveText("5Ready");
+  await expect(step).toHaveText("Ready");
   await expect(wizard.getByText("/usr/bin/zsh", { exact: true })).toBeVisible();
   await wizard.getByRole("button", { name: "Open dev-box" }).click();
   await expect(wizard).toHaveCount(0);

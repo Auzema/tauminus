@@ -686,7 +686,9 @@ impl From<GitError> for CommandError {
             | GitError::InvalidPath(_)
             | GitError::InvalidSelection => ErrorCode::InvalidArgument,
             GitError::Unreachable(_) => ErrorCode::ConnectFailed,
-            GitError::Unavailable(_) | GitError::ScopeChanged(_) => ErrorCode::Unavailable,
+            GitError::Unavailable(_) | GitError::ScopeChanged(_) | GitError::NotInstalled => {
+                ErrorCode::Unavailable
+            }
             GitError::TimedOut => ErrorCode::TimedOut,
             GitError::CommitUnconfirmed(_) => ErrorCode::Unconfirmed,
             GitError::Parse(_) => ErrorCode::ProtocolError,

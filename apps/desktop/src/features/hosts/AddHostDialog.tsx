@@ -20,18 +20,22 @@ import {
 } from "react";
 
 import type { Workbench } from "@/app/workbench.ts";
-import { Button } from "@/design/Button.tsx";
+import { Button, IconButton } from "@/design/Button.tsx";
 import { cx } from "@/design/cx.ts";
 import { Dialog } from "@/design/Dialog.tsx";
 import { Field, FieldControl, TextInput, Textarea } from "@/design/Field.tsx";
 import {
+  ArrowLeft,
   Check,
   ChevronDown,
   ChevronRight,
+  Copy,
   KeyMark,
   FileLock,
+  FolderOpen,
   FileText,
   Fingerprint,
+  Preferences,
   TerminalMark,
   UserMark,
   Server,
@@ -490,10 +494,15 @@ export function AddHostDialog({
     body = environment.body;
     footer = environment.footer;
   } else if (step === "verify" && verify?.kind === "new") {
-    body = <FirstKey prompt={verify.prompt} />;
+    body = (
+      <FirstKey
+        prompt={verify.prompt}
+        copy={(text) => shell.terminalTools.writeClipboardText(text)}
+      />
+    );
     footer = (
       <>
-        <Button className="tm-step-back" onClick={back}>
+        <Button variant="ghost" icon={<ArrowLeft />} className="tm-step-back" onClick={back}>
           Back
         </Button>
         <Button
@@ -525,6 +534,8 @@ export function AddHostDialog({
         <Button
           disabled={busy !== undefined}
           reason="Replacing the saved key"
+          variant="ghost"
+          icon={<ArrowLeft />}
           className="tm-step-back"
           onClick={back}
         >
@@ -560,7 +571,14 @@ export function AddHostDialog({
       <output className="block text-sm text-muted">{busy ?? `Signing in to ${target}…`}</output>
     );
     footer = (
-      <Button disabled reason="Signing in" className="tm-step-back" data-autofocus>
+      <Button
+        disabled
+        reason="Signing in"
+        variant="ghost"
+        icon={<ArrowLeft />}
+        className="tm-step-back"
+        data-autofocus
+      >
         Back
       </Button>
     );
@@ -588,6 +606,7 @@ export function AddHostDialog({
         }}
         formId={formId}
         onSubmit={submit}
+        onPickKey={() => shell.hosts.pickKeyFile()}
       />
     );
     footer = (
@@ -660,11 +679,7 @@ export function AddHostDialog({
       size={inHostTools ? "lg" : "md"}
       {...(inHostTools ? { className: "tm-host-tools", label: "Host tools" } : {})}
       title={inHostTools ? "Host tools" : host ? `Check ${host.label}` : "Add host"}
-      description={
-        host
-          ? "Connect, verify its identity, and save what you changed."
-          : "Connect over SSH, check the environment, then open it as a host."
-      }
+      {...(host && { description: "Connect, verify its identity, and save what you changed." })}
       dirty={dirty && !replacing}
       dismissBlocked={savingImport ? "Waiting for the import result" : undefined}
       leaveRef={leave}
@@ -700,7 +715,22 @@ export function AddHostDialog({
               : ""}
           </output>
         )}
-        {mode === "create" && stepsShown && <Steps now={stepNow} failed={stepFailed} />}
+        {mode === "create" && stepsShown && (
+          <StepHero
+            now={stepNow}
+            failed={stepFailed}
+            title={stepNow === "ready" && added ? `${added.label} is ready` : undefined}
+            subtitle={
+              stepNow === "ready"
+                ? "Your SSH host is configured."
+                : stepNow === "verify" && verify?.kind === "new"
+                  ? `First connection to ${verify.prompt.port === 22 ? verify.prompt.host : `[${verify.prompt.host}]:${verify.prompt.port}`}.`
+                  : stepNow === "verify" && verify?.kind === "changed"
+                    ? "The host presented a different key."
+                    : (added?.target ?? target)
+            }
+          />
+        )}
         <div
           role={switchable ? "tabpanel" : undefined}
           className={grouped ? `tm-ah-panel tm-ah-${mode}` : undefined}
@@ -819,44 +849,65 @@ const shellWord = (text: string) => {
   return text.startsWith("~/") ? `~/${quoted(text.slice(2))}` : quoted(text);
 };
 
-function Steps({ now, failed }: { now: Step; failed: boolean }) {
+/** Each later step's mark and title, as its hero shows them. */
+const STEP_HERO: Record<Exclude<Step, "connection">, { icon: ReactNode; title: string }> = {
+  verify: { icon: <Fingerprint />, title: "Verify host identity" },
+  preflight: { icon: <Server />, title: "Preflight checks" },
+  environment: { icon: <Preferences />, title: "Choose environment" },
+  ready: { icon: <TerminalMark />, title: "Ready" },
+};
+
+/**
+ * The step's hero: its mark, its title and what it is about, with the step
+ * count beside it. The list keeps every step's name for assistive tech.
+ */
+function StepHero({
+  now,
+  failed,
+  title,
+  subtitle,
+}: {
+  now: Step;
+  failed: boolean;
+  title?: string | undefined;
+  subtitle: ReactNode;
+}) {
   const at = STEPS.indexOf(now);
+  const hero = now === "connection" ? undefined : STEP_HERO[now];
   return (
-    <ol
-      aria-label="Add host steps"
-      className="m-0 mb-3 flex list-none flex-wrap gap-3 border-b border-line p-0 pb-2"
+    <div
+      className="add-host-hero"
+      data-tone={failed ? "danger" : now === "ready" ? "ok" : undefined}
     >
-      {STEPS.map((step, i) => {
-        const done = i < at;
-        const current = i === at;
-        return (
-          <li
-            key={step}
-            aria-current={current ? "step" : undefined}
-            className={cx(
-              "inline-flex items-center gap-1 text-xs",
-              done && "text-muted",
-              current && (failed ? "font-semibold text-danger" : "font-semibold text-foreground"),
-              !done && !current && "text-faint",
-            )}
-          >
-            {done ? (
-              <Check className="size-3 text-ok" aria-hidden />
-            ) : current && failed ? (
-              <WarningCircle className="size-3" aria-hidden />
-            ) : (
-              <span
-                aria-hidden
-                className="inline-grid size-[15px] place-items-center rounded-full border border-current text-[9px]"
-              >
-                {i + 1}
-              </span>
-            )}
-            {STEP_LABEL[step]}
-          </li>
-        );
-      })}
-    </ol>
+      {hero && (
+        <>
+          <span className="add-host-hero-icon" aria-hidden="true">
+            {failed ? <WarningCircle /> : hero.icon}
+          </span>
+          <div className="add-host-hero-text">
+            <h3>{title ?? hero.title}</h3>
+            <p>{subtitle}</p>
+          </div>
+        </>
+      )}
+      <div className="add-host-progress">
+        <span className="add-host-step-count" aria-hidden="true">
+          Step {at + 1} of {STEPS.length}
+        </span>
+        <ol aria-label="Add host steps" className="add-host-dots">
+          {STEPS.map((step, i) => (
+            <li
+              key={step}
+              title={STEP_LABEL[step]}
+              data-state={i < at ? "done" : i === at ? "now" : undefined}
+              aria-current={i === at ? "step" : undefined}
+            >
+              <span className="sr-only">{STEP_LABEL[step]}</span>
+            </li>
+          ))}
+        </ol>
+      </div>
+    </div>
   );
 }
 
@@ -876,13 +927,11 @@ function InfoList({ rows }: { rows: readonly (readonly [string, ReactNode])[] })
   );
 }
 
-function FirstKey({ prompt }: { prompt: NewKey }) {
-  const host = prompt.port === 22 ? prompt.host : `[${prompt.host}]:${prompt.port}`;
+function FirstKey({ prompt, copy }: { prompt: NewKey; copy: (text: string) => Promise<void> }) {
   return (
     <>
-      <p className="mb-3 text-sm">
-        First connection to <strong>{host}</strong>. Compare this fingerprint with the one the host
-        owner gave you.
+      <p className="mt-0 mb-3 text-sm">
+        Compare this fingerprint with the one from the host owner.
       </p>
       {prompt.certificateExpected && (
         <p
@@ -894,18 +943,50 @@ function FirstKey({ prompt }: { prompt: NewKey }) {
           why.
         </p>
       )}
-      <InfoList
-        rows={[
-          ["Key type", prompt.algorithm],
-          [
-            "Fingerprint",
-            <code key="f" className="font-mono text-xs" data-testid="host-key-fingerprint">
-              {prompt.fingerprint}
-            </code>,
-          ],
-        ]}
-      />
+      <KeyCard algorithm={prompt.algorithm} fingerprint={prompt.fingerprint} copy={copy} />
     </>
+  );
+}
+
+/**
+ * A host key as one soft card: its type, a copy button, and the fingerprint.
+ * A copy that fails says so, so the person does not paste an old clipboard.
+ */
+function KeyCard({
+  algorithm,
+  fingerprint,
+  copy,
+}: {
+  algorithm: string;
+  fingerprint: string;
+  copy: (text: string) => Promise<void>;
+}) {
+  const [copied, setCopied] = useState<"copied" | "failed">();
+  return (
+    <div className="add-host-key">
+      <div className="add-host-key-head">
+        <span>{algorithm.replace(/^ssh-/u, "").toUpperCase()}</span>
+        <IconButton
+          size="sm"
+          label={copied === "copied" ? "Copied" : "Copy fingerprint"}
+          icon={copied === "copied" ? <Check /> : <Copy />}
+          onClick={() =>
+            void copy(fingerprint).then(
+              () => setCopied("copied"),
+              () => setCopied("failed"),
+            )
+          }
+        />
+      </div>
+      <code className="font-mono" data-testid="host-key-fingerprint">
+        {fingerprint}
+      </code>
+      {copied === "failed" && (
+        <p role="alert" className="mt-2 mb-0 text-sm text-danger">
+          The fingerprint could not be copied. Select it and copy it by hand.
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -1002,6 +1083,8 @@ interface ConnectionStepProps {
   onRetry: (next: HostForm) => void;
   formId: string;
   onSubmit: (event: FormEvent) => void;
+  /** Opens the system's file dialog for a private key; `null` when cancelled. */
+  onPickKey: () => Promise<string | null>;
 }
 
 function ConnectionStep({
@@ -1023,8 +1106,20 @@ function ConnectionStep({
   onRetry,
   formId,
   onSubmit,
+  onPickKey,
 }: ConnectionStepProps) {
   const validationId = useId();
+  const [pickError, setPickError] = useState<string>();
+  const pickKey = () => {
+    setPickError(undefined);
+    onPickKey().then(
+      (path) => {
+        if (path !== null) set({ keyFile: path });
+      },
+      (cause: unknown) =>
+        setPickError(cause instanceof Error ? cause.message : "Could not open the file dialog."),
+    );
+  };
   const quickError = shown("quick");
   const portError = shown("port");
   const methodId = useId();
@@ -1278,22 +1373,33 @@ function ConnectionStep({
           <Field
             className="mt-2"
             label="Key file"
-            error={shown("keyFile")}
+            error={shown("keyFile") ?? pickError}
             {...(order && !shown("identity") && { hint: order })}
           >
             {(control) => (
-              <FieldControl icon={<FileLock />}>
-                <TextInput
-                  {...control}
-                  readOnly={locked}
-                  className="font-mono"
-                  spellCheck={false}
-                  autoComplete="off"
-                  value={form.keyFile}
-                  onBlur={touch("keyFile")}
-                  onChange={(e) => set({ keyFile: e.target.value })}
-                />
-              </FieldControl>
+              <div className="add-host-key-file">
+                <FieldControl icon={<FileLock />}>
+                  <TextInput
+                    {...control}
+                    readOnly={locked}
+                    className="font-mono"
+                    spellCheck={false}
+                    autoComplete="off"
+                    value={form.keyFile}
+                    onBlur={touch("keyFile")}
+                    onChange={(e) => {
+                      // A failed Browse says nothing about a path typed after it.
+                      setPickError(undefined);
+                      set({ keyFile: e.target.value });
+                    }}
+                  />
+                </FieldControl>
+                {!locked && (
+                  <Button icon={<FolderOpen />} onClick={pickKey}>
+                    Browse…
+                  </Button>
+                )}
+              </div>
             )}
           </Field>
         )}
@@ -1333,24 +1439,12 @@ function ConnectionStep({
       >
         Advanced
       </Button>
-      <div className="tm-validation">
-        {quickError && (
-          <p id={`${validationId}-quick`} role="alert">
-            Quick connect · {quickError}
-          </p>
-        )}
-        {portError && (
-          <p id={`${validationId}-port`} role="alert">
-            {portError}
-          </p>
-        )}
-      </div>
       {advanced && (
         <div id={advancedId} className="mt-2 flex flex-col gap-3">
           {imported === undefined ? (
             <Field
               label="Jump host / proxy"
-              hint="Hosts as ssh -J takes them, or a SOCKS5 or HTTP proxy with its port"
+              hint="ssh -J hosts, or a SOCKS5 or HTTP proxy"
               error={shown("jump")}
             >
               {(control) => (
@@ -1377,35 +1471,27 @@ function ConnectionStep({
               )}
             </Field>
           )}
-          <div className="flex gap-3">
-            <Field
-              className="min-w-0 flex-1"
-              label="Keepalive (s)"
-              hint="Empty uses the Connections setting"
-              error={shown("keepalive")}
-            >
+          <div className="grid grid-cols-2 gap-3">
+            <Field className="min-w-0" label="Keepalive (s)" error={shown("keepalive")}>
               {(control) => (
                 <TextInput
                   {...control}
                   readOnly={locked}
                   inputMode="numeric"
+                  placeholder="From settings"
                   value={form.keepalive}
                   onBlur={touch("keepalive")}
                   onChange={(e) => set({ keepalive: e.target.value })}
                 />
               )}
             </Field>
-            <Field
-              className="min-w-0 flex-1"
-              label="Connect timeout (s)"
-              hint="Empty uses the Connections setting"
-              error={shown("timeout")}
-            >
+            <Field className="min-w-0" label="Connect timeout (s)" error={shown("timeout")}>
               {(control) => (
                 <TextInput
                   {...control}
                   readOnly={locked}
                   inputMode="numeric"
+                  placeholder="From settings"
                   value={form.timeout}
                   onBlur={touch("timeout")}
                   onChange={(e) => set({ timeout: e.target.value })}
@@ -1415,7 +1501,7 @@ function ConnectionStep({
           </div>
           <Field
             label="Other options"
-            hint="One per line: ForwardAgent, SetEnv or IdentityAgent"
+            hint="ForwardAgent, SetEnv or IdentityAgent, one per line"
             error={shown("options")}
           >
             {(control) => (
@@ -1435,6 +1521,19 @@ function ConnectionStep({
           </Field>
         </div>
       )}
+      {/* After Advanced, so an open Advanced follows its button directly. */}
+      <div className="tm-validation">
+        {quickError && (
+          <p id={`${validationId}-quick`} role="alert">
+            Quick connect: {quickError}
+          </p>
+        )}
+        {portError && (
+          <p id={`${validationId}-port`} role="alert">
+            {portError}
+          </p>
+        )}
+      </div>
     </form>
   );
 }

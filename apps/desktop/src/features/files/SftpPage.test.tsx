@@ -1240,6 +1240,89 @@ it("allows typing a different folder when the signed-in home cannot be listed", 
   await userEvent.keyboard("{Enter}");
   await expect.element(dest.getByRole("row").filter({ hasText: "run.sh" })).toBeVisible();
 });
+it("keeps a long path on one row, open at its end, so both lists line up", async () => {
+  const client = fakeFiles();
+  const folders = ["workplace", "projects-2026", "kkloudtarus", "tauminus", "screens"].map(
+    (_, i, all) => "/home/me/photos/" + all.slice(0, i + 1).join("/"),
+  );
+  await Promise.all(folders.map((path) => client.localChange({ kind: "mkdir", path })));
+  const deep = folders.at(-1) ?? "";
+  const page = await render(
+    <div style={{ width: 900, height: 640 }}>
+      <SftpPage
+        shell={shell}
+        client={client}
+        target="db"
+        hosts={hosts}
+        links={new Map()}
+        compact={false}
+      />
+    </div>,
+  );
+  const source = page.getByRole("region", { name: "Source", exact: true });
+  const dest = page.getByRole("region", { name: "Destination", exact: true });
+  await source.getByLabelText("Source path").fill(deep);
+  await source.getByLabelText("Source path").click();
+  await userEvent.keyboard("{Enter}");
+  const current = source.getByRole("button", { name: "screens", exact: true });
+  await expect.element(current).toHaveAttribute("aria-current", "location");
+  await dest.getByRole("button", { name: "Connect to browse" }).click();
+  await expect.element(dest.getByRole("row").filter({ hasText: "app.log" })).toBeVisible();
+  const trail = source.getByRole("navigation", { name: "Source breadcrumbs" }).element();
+  const other = dest.getByRole("navigation", { name: "Destination breadcrumbs" }).element();
+  // Before, a long path wrapped onto a second row and pushed its list down.
+  expect(trail.getBoundingClientRect().height).toBe(other.getBoundingClientRect().height);
+  const header = (pane: typeof source) =>
+    pane.getByRole("columnheader", { name: "Name" }).element().getBoundingClientRect().top;
+  expect(header(source)).toBe(header(dest));
+  // The path is longer than the row: it scrolls, the current folder shows
+  // and the hidden start fades.
+  expect(trail.scrollWidth).toBeGreaterThan(trail.clientWidth);
+  expect(current.element().getBoundingClientRect().right).toBeLessThanOrEqual(
+    trail.getBoundingClientRect().right + 1,
+  );
+  expect(trail.hasAttribute("data-clipped")).toBe(true);
+});
+it("keeps the current folder in view when a fitting path's pane narrows, and wheels sideways", async () => {
+  const client = fakeFiles();
+  const folders = ["workplace", "projects-2026", "screens"].map(
+    (_, i, all) => "/home/me/photos/" + all.slice(0, i + 1).join("/"),
+  );
+  await Promise.all(folders.map((path) => client.localChange({ kind: "mkdir", path })));
+  const page = await render(
+    <div data-testid="box" style={{ width: 1400, height: 640 }}>
+      <SftpPage
+        shell={shell}
+        client={client}
+        target="db"
+        hosts={hosts}
+        links={new Map()}
+        compact={false}
+      />
+    </div>,
+  );
+  const source = page.getByRole("region", { name: "Source", exact: true });
+  await source.getByLabelText("Source path").fill(folders.at(-1) ?? "");
+  await source.getByLabelText("Source path").click();
+  await userEvent.keyboard("{Enter}");
+  const current = source.getByRole("button", { name: "screens", exact: true });
+  await expect.element(current).toHaveAttribute("aria-current", "location");
+  const trail = source.getByRole("navigation", { name: "Source breadcrumbs" }).element();
+  expect(trail.scrollWidth).toBe(trail.clientWidth);
+  // The path fitted, then the window narrowed: before, the current folder was
+  // cut off on the right with no fade.
+  page.getByTestId("box").element().setAttribute("style", "width: 560px; height: 640px");
+  await vi.waitFor(() => {
+    expect(trail.scrollWidth).toBeGreaterThan(trail.clientWidth);
+    expect(current.element().getBoundingClientRect().right).toBeLessThanOrEqual(
+      trail.getBoundingClientRect().right + 1,
+    );
+    expect(trail.hasAttribute("data-clipped")).toBe(true);
+  });
+  const end = trail.scrollLeft;
+  trail.dispatchEvent(new WheelEvent("wheel", { deltaY: -40, bubbles: true }));
+  await vi.waitFor(() => expect(trail.scrollLeft).toBeLessThan(end));
+});
 it("saves a delayed destination rejection across a same-folder refresh", async () => {
   const client = fakeFiles();
   const reject = deferred<void>();

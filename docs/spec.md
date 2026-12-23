@@ -928,6 +928,11 @@ runtime reports):
 ## 11 Files and the light editor
 
 - Browse local and remote folders, open by path, refresh.
+- While a shell of the project has focus, the tree starts at the folder that
+  shell is in and moves with each `cd` inside the project. **Project root**
+  shows the whole project again and holds for that project until the focused
+  shell's folder changes, by a `cd` or by focusing a shell of the project in
+  another folder.
 - **Collapse all** closes every folder down to the project root row.
   **Expand all folders** in the desktop project menu or the folded phone
   toolbar opens real directories breadth first. Respect hidden-file settings
@@ -948,7 +953,8 @@ runtime reports):
 - The tree lists folders first, then files, each in alphabetical order.
   A single click on a folder expands it and on a file opens it;
   chevrons on folders only; indentation with faint guides; a path at the top
-  of the tree for its root. Keyboard: Up and Down move, Right expands or
+  of the tree for its root, or for the shell's folder while the tree follows
+  it. Keyboard: Up and Down move, Right expands or
   enters, Left collapses or goes to the parent, Enter opens. Names take the colour of
   their Git state (modified, added, deleted, renamed, unversioned,
   conflicted), and the row's name says the state; a folder takes the colour

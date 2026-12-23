@@ -195,7 +195,10 @@
   color: var(--tm-red);
 }
 
-.tm-editor-banner span {
+/* Only the banner's own text grows: a span inside it, such as the cause
+   under a failed save's title, sits in a column, where a 240 px basis
+   would make it 240 px tall. */
+.tm-editor-banner > span {
   flex: 1 1 240px;
 }
 
@@ -649,4 +652,57 @@
   border-radius: var(--tm-radius-sm);
   background: var(--tm-fill);
   font-size: var(--tm-fs-xs);
+}
+
+/* Unsaved changes: a file mark with an unsaved dot, where the file lives,
+   one warning line, and the answers on a soft footer with Discard apart. */
+.editor-unsaved .tm-dialog-icon {
+  position: relative;
+}
+.editor-unsaved .tm-dialog-icon::after {
+  content: "";
+  position: absolute;
+  right: 7px;
+  bottom: 7px;
+  width: 9px;
+  height: 9px;
+  border: 2px solid var(--tm-accent-soft);
+  border-radius: 50%;
+  background: var(--tm-amber);
+}
+.editor-unsaved-where {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+.editor-unsaved-where > .font-mono {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.editor-unsaved .editor-unsaved-warn {
+  display: flex;
+  align-items: center;
+  gap: var(--tm-space-2);
+  margin: 0;
+  padding: 9px var(--tm-space-3);
+  border-radius: var(--tm-field-radius);
+  background: var(--tm-warn-bg);
+  color: var(--tm-text);
+}
+.editor-unsaved .editor-unsaved-warn > svg {
+  color: var(--tm-amber);
+}
+.editor-unsaved .tm-dialog-foot {
+  margin-top: var(--tm-space-4);
+  border-top: 1px solid var(--tm-line);
+  background: var(--tm-elev);
+}
+.editor-unsaved .tm-dialog-foot > .editor-discard {
+  margin-inline-end: auto;
+  color: var(--tm-red);
+}
+.editor-unsaved .tm-dialog-foot > .editor-discard:hover {
+  background: var(--tm-danger-bg);
 }

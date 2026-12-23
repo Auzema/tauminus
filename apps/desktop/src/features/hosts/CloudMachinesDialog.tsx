@@ -142,10 +142,10 @@ export function CloudMachinesDialog({
   );
   const checkoutOptions = project
     ? [
-        { value: project.path, label: `Project checkout — ${project.path}` },
+        { value: project.path, label: `Project checkout (${project.path})` },
         ...(checkouts ?? []).map((task) => ({
           value: task.path,
-          label: `${task.branch} — ${task.path}`,
+          label: `${task.branch} (${task.path})`,
         })),
       ]
     : [];
@@ -339,7 +339,7 @@ export function CloudMachinesDialog({
                     placeholder="Choose a project folder"
                     options={local.map((entry) => ({
                       value: entry.id,
-                      label: `${entry.name} — ${entry.path}`,
+                      label: `${entry.name} (${entry.path})`,
                     }))}
                   />
                 )}
@@ -466,7 +466,7 @@ export function CloudMachinesDialog({
                     <span>
                       Worktree{" "}
                       {machine.checkout ??
-                        (worktree ? `${worktree.name} — ${worktree.path}` : machine.worktree)}
+                        (worktree ? `${worktree.name} (${worktree.path})` : machine.worktree)}
                     </span>
                     <span>
                       {machine.cleanupReason ? "Requested expiry" : "Expiry"}{" "}

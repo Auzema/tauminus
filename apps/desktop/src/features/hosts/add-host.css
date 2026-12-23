@@ -209,7 +209,7 @@
   flex: none;
   display: flex;
   gap: var(--tm-space-1);
-  margin-inline: 15px;
+  margin-inline: calc(var(--tm-ah-edge, 16px) - 1px);
   padding-bottom: 10px;
   background: var(--tm-dialog-surface);
 }
@@ -357,4 +357,171 @@
 .tm-path-field > :is(.tm-field-hint, .tm-field-error) {
   overflow-y: auto;
   overflow-wrap: anywhere;
+}
+
+/* A later step's hero: a soft tile with the step's mark, its title and
+   what it is about, and the step count at the right. */
+.add-host-hero {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin: 0 0 var(--tm-space-4);
+}
+.add-host-hero-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: var(--tm-radius-lg);
+  background: var(--tm-accent-soft);
+  color: var(--tm-accent);
+}
+.add-host-hero-icon > svg {
+  width: 24px;
+  height: 24px;
+}
+.add-host-hero[data-tone="ok"] .add-host-hero-icon {
+  background: color-mix(in oklch, var(--tm-green) 26%, transparent);
+  color: var(--tm-green);
+}
+.add-host-hero[data-tone="danger"] .add-host-hero-icon {
+  background: var(--tm-danger-bg);
+  color: var(--tm-red);
+}
+.add-host-hero-text {
+  flex: 1;
+  min-width: 0;
+}
+.add-host-hero-text > h3 {
+  margin: 0;
+  font-size: var(--tm-fs-lg);
+  font-weight: 600;
+  line-height: 1.3;
+}
+.add-host-hero-text > p {
+  margin: 2px 0 0;
+  color: var(--tm-muted);
+  font-size: var(--tm-fs-sm);
+  overflow-wrap: anywhere;
+}
+/* Where the wizard is: the count over one dot per step, done steps filled
+   and the current one drawn longer. */
+.add-host-progress {
+  display: grid;
+  flex: none;
+  align-self: flex-start;
+  justify-items: end;
+  gap: 6px;
+  margin-inline-start: auto;
+}
+.add-host-step-count {
+  /* Level with the title's first line. */
+  line-height: calc(var(--tm-fs-lg) * 1.3);
+  color: var(--tm-muted);
+  font-size: var(--tm-fs-xs);
+}
+.add-host-dots {
+  display: flex;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.add-host-dots > li {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--tm-line-strong);
+  transition: width var(--tm-dur) var(--tm-ease);
+}
+.add-host-dots > li[data-state="done"] {
+  background: color-mix(in oklch, var(--tm-accent) 55%, transparent);
+}
+.add-host-dots > li[data-state="now"] {
+  width: 18px;
+  background: var(--tm-accent);
+}
+
+/* Facts as quiet rows: a mark, the name, the value; no rules between. */
+/* Flush with the hero's tile, so the marks, the tile and Back share one edge;
+   the values start where the hero's title does. */
+.add-host-facts {
+  display: grid;
+  gap: var(--tm-space-1);
+  margin: 0 0 var(--tm-space-2);
+  font-size: var(--tm-fs-sm);
+}
+.add-host-facts > div {
+  display: grid;
+  grid-template-columns: 148px 1fr;
+  gap: var(--tm-space-3);
+  align-items: center;
+  min-height: 32px;
+}
+.add-host-facts dt {
+  display: flex;
+  align-items: center;
+  gap: var(--tm-space-2);
+  font-weight: 550;
+}
+.add-host-facts dt > span {
+  display: inline-flex;
+  color: var(--tm-muted);
+}
+.add-host-facts dt svg {
+  width: 16px;
+  height: 16px;
+}
+.add-host-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.add-host-facts > div[data-tone="danger"] dd {
+  color: var(--tm-red);
+}
+.add-host-facts > div[data-tone="muted"] dd {
+  color: var(--tm-muted);
+}
+/* A value over several lines starts at the top, its name level with the first. */
+.add-host-facts > div[data-tone="stacked"] {
+  align-items: start;
+}
+.add-host-facts > div[data-tone="stacked"] dt {
+  min-height: 32px;
+}
+
+/* A host key: its type and a copy button over the fingerprint, one soft card. */
+.add-host-key {
+  padding: 10px var(--tm-space-3) var(--tm-space-3);
+  border-radius: var(--tm-field-radius);
+  background: var(--tm-elev);
+}
+.add-host-key-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+  font-size: var(--tm-fs-sm);
+  font-weight: 600;
+}
+.add-host-key > code {
+  display: block;
+  font-size: var(--tm-fs-xs);
+  overflow-wrap: anywhere;
+}
+
+/* Back stands apart at the left of a step's footer. */
+.tm-dialog-foot > .tm-step-back {
+  margin-inline-start: -14px;
+  margin-inline-end: auto;
+}
+
+/* Key file: the path field takes the row, Browse sits at its end. */
+.add-host-key-file {
+  display: flex;
+  gap: var(--tm-space-2);
+}
+.add-host-key-file > .tm-field-control {
+  flex: 1;
 }

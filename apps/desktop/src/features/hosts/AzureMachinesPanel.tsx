@@ -146,7 +146,7 @@ export function AzureMachinesPanel({
                 placeholder="Choose a saved lab"
                 options={saved.map((s, i) => ({
                   value: String(i),
-                  label: `${s.lab} — ${s.group} — ${s.subscription}`,
+                  label: `${s.lab} (${s.group}, ${s.subscription})`,
                 }))}
                 onChange={(v) => {
                   const next = saved[Number(v)];

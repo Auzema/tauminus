@@ -488,6 +488,48 @@ pub(crate) async fn preflight_run(
     };
     result.map(Into::into).map_err(error)
 }
+/// Reads only the system of a host, over a connection that is already open. A background
+/// caller may run it without a click: it never logs in, never prompts, and stores only a
+/// found system. A saved host with no open connection answers `not connected`.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn preflight_os(
+    state: State<'_, PreflightState>,
+    host_id: Option<String>,
+) -> Result<InventoryView, CommandError> {
+    let (preflight, folders) = state.ready()?;
+    let host = host(host_id)?;
+    let result = if matches!(host, HostRef::Saved(_)) {
+        let access = state
+            .1
+            .as_ref()
+            .ok_or_else(|| error("SSH access unavailable"))?;
+        match access.live_lease(&host).await {
+            Ok(lease) => {
+                preflight
+                    .os_check(
+                        &host,
+                        lease.family,
+                        now(),
+                        Some(lease.binding.clone()),
+                        &lease,
+                    )
+                    .await
+            }
+            Err(failure) => preflight.os_unreached(&host, failure.reason, now()).await,
+        }
+    } else {
+        match folders.family_live(&host).await {
+            Ok(family) => preflight.os_check_local(&host, family, now()).await,
+            Err(_) => {
+                preflight
+                    .os_unreached(&host, Reason::Unreachable, now())
+                    .await
+            }
+        }
+    };
+    result.map(Into::into).map_err(error)
+}
 #[tauri::command]
 #[specta::specta]
 pub(crate) async fn host_default_shell_set(

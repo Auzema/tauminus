@@ -42,7 +42,7 @@ test("Quick connect fills the form, and Enter connects, verifies and saves", asy
   await page.keyboard.press("Enter");
 
   const steps = dialog(page).getByRole("list", { name: "Add host steps" });
-  await expect(steps.locator('[aria-current="step"]')).toHaveText("2Verify identity");
+  await expect(steps.locator('[aria-current="step"]')).toHaveText("Verify identity");
   await expect(dialog(page).getByTestId("host-key-fingerprint")).toHaveText(/^SHA256:/);
   await expect(button(page, "Trust and continue")).toBeFocused();
   await button(page, "Trust and continue").click();
@@ -50,9 +50,8 @@ test("Quick connect fills the form, and Enter connects, verifies and saves", asy
   const password = page.getByRole("dialog", { name: "Password for alice@prompt.test" });
   await password.getByLabel("Password", { exact: true }).fill("secret");
   await password.getByLabel("Password", { exact: true }).press("Enter");
-  await expect(
-    dialog(page).getByText("alice@prompt.test:22 running Linux 6.12 (x86_64)"),
-  ).toBeVisible();
+  await expect(dialog(page).getByText("alice@prompt.test:22", { exact: true })).toBeVisible();
+  await expect(dialog(page).getByText("Linux 6.12 (x86_64)", { exact: true })).toBeVisible();
   await dialog(page)
     .getByRole("button", { name: /^(Save and review|Review)$/u })
     .click();

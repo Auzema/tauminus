@@ -64,7 +64,7 @@ for (const theme of ["light", "dark"] as const) {
       await expect(error).toBeVisible();
       await settle(dialog);
       const tabs = dialog.getByRole("tab", { name: "Create connection" });
-      expect(await tabs.boundingBox()).toMatchObject({ x: 442, y: 193, width: 276, height: 32 });
+      expect(await tabs.boundingBox()).toMatchObject({ x: 460, y: 193, width: 258, height: 32 });
       await expect(dialog.getByRole("heading", { name: "Add host" })).toHaveCSS(
         "font-size",
         "15px",

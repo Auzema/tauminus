@@ -615,6 +615,7 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
       return view();
     },
     configAliases: async () => CONFIG.length,
+    pickKeyFile: async () => "~/.ssh/id_picked",
     importFrom: async (kind) => {
       const name = IMPORT_GROUPS[kind];
       let group = groups.find((g) => g.name === name);

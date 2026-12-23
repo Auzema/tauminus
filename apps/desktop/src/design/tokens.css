@@ -42,6 +42,9 @@
   --tm-check-fill: var(--tm-primary);
   --tm-check-mark: var(--tm-on-primary);
   --tm-danger-bg: oklch(0.96 0.02 20);
+  /* A destructive action's solid fill, with white text on it. */
+  --tm-danger-fill: oklch(0.55 0.19 25);
+  --tm-danger-fill-hover: oklch(0.5 0.19 25);
   --tm-danger: oklch(0.55 0.19 25);
   --tm-on-danger: oklch(0.99 0 0);
   --tm-warn-bg: oklch(0.97 0.03 85);
@@ -170,6 +173,9 @@
     --tm-check-fill: var(--tm-text);
     --tm-check-mark: var(--tm-bg);
     --tm-danger-bg: oklch(0.3 0.04 15);
+    /* A destructive action's solid fill, with white text on it. */
+    --tm-danger-fill: var(--tm-danger);
+    --tm-danger-fill-hover: oklch(0.51 0.17 25);
     --tm-danger: oklch(0.56 0.17 25);
     --tm-on-danger: oklch(0.99 0 0);
     --tm-warn-bg: oklch(0.29 0.03 80);
@@ -211,13 +217,14 @@
     --tm-status-completed: var(--tm-green);
     --tm-status-idle: oklch(0.685 0 0);
     --tm-status-unknown: oklch(0.78 0.08 300);
-    /* Vendor marks: a brand hex too dark to read here takes the text color. */
+    /* Vendor marks: a brand hex too dark to read here takes a lighter tint of
+       the same hue, so the mark keeps its color on a dark surface. */
     --tm-mark-ubuntu: #e95420;
-    --tm-mark-debian: currentColor;
-    --tm-mark-alpine: currentColor;
-    --tm-mark-raspberrypi: currentColor;
+    --tm-mark-debian: #e8506a;
+    --tm-mark-alpine: #4aa3d8;
+    --tm-mark-raspberrypi: #e4577b;
     --tm-mark-gitlab: #fc6d26;
-    --tm-mark-bitbucket: currentColor;
+    --tm-mark-bitbucket: #4c9aff;
     --tm-hover: oklch(1 0 0 / 0.055);
     --tm-pressed: oklch(1 0 0 / 0.09);
     --tm-off: oklch(0.34 0 0);
@@ -297,6 +304,9 @@
   --tm-check-fill: var(--tm-text);
   --tm-check-mark: var(--tm-bg);
   --tm-danger-bg: oklch(0.3 0.04 15);
+  /* A destructive action's solid fill, with white text on it. */
+  --tm-danger-fill: var(--tm-danger);
+  --tm-danger-fill-hover: oklch(0.51 0.17 25);
   --tm-danger: oklch(0.56 0.17 25);
   --tm-on-danger: oklch(0.99 0 0);
   --tm-warn-bg: oklch(0.29 0.03 80);
@@ -338,13 +348,14 @@
   --tm-status-completed: var(--tm-green);
   --tm-status-idle: oklch(0.685 0 0);
   --tm-status-unknown: oklch(0.78 0.08 300);
-  /* Vendor marks: a brand hex too dark to read here takes the text color. */
+  /* Vendor marks: a brand hex too dark to read here takes a lighter tint of
+     the same hue, so the mark keeps its color on a dark surface. */
   --tm-mark-ubuntu: #e95420;
-  --tm-mark-debian: currentColor;
-  --tm-mark-alpine: currentColor;
-  --tm-mark-raspberrypi: currentColor;
+  --tm-mark-debian: #e8506a;
+  --tm-mark-alpine: #4aa3d8;
+  --tm-mark-raspberrypi: #e4577b;
   --tm-mark-gitlab: #fc6d26;
-  --tm-mark-bitbucket: currentColor;
+  --tm-mark-bitbucket: #4c9aff;
   --tm-hover: oklch(1 0 0 / 0.055);
   --tm-pressed: oklch(1 0 0 / 0.09);
   --tm-off: oklch(0.34 0 0);
@@ -423,6 +434,9 @@
   --tm-check-fill: var(--tm-primary);
   --tm-check-mark: var(--tm-on-primary);
   --tm-danger-bg: oklch(0.96 0.02 20);
+  /* A destructive action's solid fill, with white text on it. */
+  --tm-danger-fill: oklch(0.55 0.19 25);
+  --tm-danger-fill-hover: oklch(0.5 0.19 25);
   --tm-danger: oklch(0.55 0.19 25);
   --tm-on-danger: oklch(0.99 0 0);
   --tm-warn-bg: oklch(0.97 0.03 85);

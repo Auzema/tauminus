@@ -151,6 +151,18 @@ it("a failed save shows the host's error, keeps the text and stops auto save unt
   await expect
     .element(editor.getByRole("alert").getByRole("button", { name: "Save as…" }))
     .toBeVisible();
+  // As tall as its two lines: the cause is not stretched into a 240 px
+  // column, and the text below stays in view. The icon sits by the title.
+  const banner = editor.getByRole("alert").element();
+  const box = banner.getBoundingClientRect();
+  expect(box.height).toBeLessThan(80);
+  const cause = editor
+    .getByText(/Permission denied/u)
+    .element()
+    .getBoundingClientRect();
+  expect(cause.height).toBeLessThan(40);
+  const icon = banner.querySelector("svg")!.getBoundingClientRect();
+  expect(icon.top - box.top).toBeLessThan(40);
   await expect.element(pill("Not saved")).toBeVisible();
   await expect.element(manualSave()).toBeVisible();
   await expect.element(editor.getByLabelText("Editor status")).toMatchTextContent(FAILED_SAVE);

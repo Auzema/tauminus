@@ -177,7 +177,9 @@ it("closing with unsaved text asks Keep editing, Discard, or Save and close", as
   await close.click();
   const dialog = page.getByRole("dialog", { name: "Unsaved changes in app.ts" });
   await expect.element(dialog).toBeVisible();
-  await expect.element(dialog).toMatchTextContent("This computer: src/app.ts");
+  await expect.element(dialog.getByRole("heading", { name: "Save changes?" })).toBeVisible();
+  await expect.element(dialog).toMatchTextContent("This computersrc/app.ts");
+  await expect.element(dialog).toMatchTextContent("Closing without saving drops your edits.");
   await expect.element(dialog.getByRole("button", { name: "Keep editing" })).toHaveFocus();
   await dialog.getByRole("button", { name: "Keep editing" }).click();
   await expect.element(dialog).not.toBeInTheDocument();

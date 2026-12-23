@@ -159,11 +159,11 @@
     }
   }
 
-  :where(.tm-btn, .tm-icon-btn, .tm-switch):focus-visible {
+  :where(:root:not([data-pointer-focus])) :where(.tm-btn, .tm-icon-btn, .tm-switch):focus-visible {
     outline: var(--tm-focus-ring);
     outline-offset: 1px;
   }
-  :where(.tm-checkbox, .tm-radio):focus-visible {
+  :where(:root:not([data-pointer-focus])) :where(.tm-checkbox, .tm-radio):focus-visible {
     outline: var(--tm-focus-ring);
     outline-offset: 2px;
   }
@@ -267,18 +267,16 @@
     filter: brightness(0.93);
   }
   /* Danger, as the reference: red text on a red line; the hover fills it faintly. */
+  /* Destructive: a solid red, as clear at rest as the primary action. */
   .tm-btn-danger {
-    border-color: var(--tm-danger-line);
-    background: transparent;
-    color: var(--tm-red);
+    border-color: transparent;
+    background: var(--tm-danger-fill);
+    color: var(--tm-on-danger);
   }
-  .tm-btn-danger:hover:not(:disabled, [aria-disabled="true"]) {
-    border-color: var(--tm-red);
-    background: var(--tm-danger-bg);
-  }
+  .tm-btn-danger:hover:not(:disabled, [aria-disabled="true"]),
   .tm-btn-danger:active:not(:disabled, [aria-disabled="true"]) {
-    border-color: var(--tm-red);
-    background: var(--tm-danger-bg);
+    border-color: transparent;
+    background: var(--tm-danger-fill-hover);
   }
   .tm-btn-ghost {
     border-color: transparent;
@@ -318,9 +316,6 @@
     gap: var(--tm-space-1-5);
     font-size: var(--tm-fs-md);
     font-weight: 550;
-  }
-  :where(.tm-dialog) .tm-btn-danger:not(:hover, :active) {
-    border-color: transparent;
   }
   :is(.tm-dialog, .tm-form-actions)
     .tm-btn:where(:not(.tm-btn-primary, .tm-btn-danger, .tm-btn-ghost, :hover, :active)) {
@@ -961,6 +956,9 @@
   }
   .tm-connection-dialog {
     --tm-form-header-gap: var(--tm-space-2);
+    /* The fields' edge, from the shell's outer edge: the title, the mode
+       tabs and the footer all line up on it. */
+    --tm-ah-edge: 34px;
     height: clamp(640px, calc(100cqh - 80px), 646px);
   }
   .tm-form-stacked {
@@ -973,7 +971,10 @@
   .tm-connection-dialog .tm-dialog-head {
     /* Measure from the shell edge, including its 1px border. */
     padding-block: calc(var(--tm-form-header-gap) - 1px) var(--tm-form-header-gap);
-    padding-inline: 19px calc(var(--tm-space-3) - 1px);
+    padding-inline: calc(var(--tm-ah-edge) - 1px) calc(var(--tm-ah-edge) - 8px);
+  }
+  .tm-form-dialog.tm-connection-dialog .tm-dialog-foot {
+    padding-inline: calc(var(--tm-ah-edge) - 1px);
   }
   .tm-connection-dialog .tm-dialog-head h2 {
     font-size: calc(var(--tm-fs-xl) - 1px);
@@ -1079,6 +1080,51 @@
   .tm-dialog-titles {
     flex: 1;
     min-width: 0;
+  }
+  /* A dialog's own mark: a soft accent tile beside the title. */
+  .tm-dialog-icon {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    margin-inline-end: var(--tm-space-2);
+    border-radius: var(--tm-radius-lg);
+    background: var(--tm-accent-soft);
+    color: var(--tm-accent);
+  }
+  .tm-dialog-icon > svg {
+    width: 22px;
+    height: 22px;
+  }
+  .tm-dialog-icon[data-tone="danger"] {
+    background: var(--tm-danger-bg);
+    color: var(--tm-red);
+  }
+  /* Asking to discard: the shell shrinks to the question, whatever the size
+     of the form it covers. */
+  .tm-dialog:has(> .tm-dialog-confirm:not([hidden])) {
+    --tm-dlg-w: 440px;
+    height: auto;
+  }
+  .tm-dialog-confirm > .tm-dialog-head {
+    align-items: flex-start;
+    padding: 20px 20px var(--tm-space-2) 20px;
+  }
+  .tm-dialog-confirm .tm-dialog-titles {
+    display: block;
+  }
+  .tm-dialog-confirm > .tm-dialog-foot {
+    padding: var(--tm-space-3) 20px 20px;
+    border: 0;
+    background: transparent;
+  }
+  .tm-dialog-confirm > .tm-dialog-foot > .tm-dialog-discard {
+    margin-inline-end: auto;
+    color: var(--tm-red);
+  }
+  .tm-dialog-confirm > .tm-dialog-foot > .tm-dialog-discard:hover {
+    background: var(--tm-danger-bg);
   }
   .tm-dialog-head h2 {
     margin: 0;
@@ -1205,6 +1251,12 @@
   }
   .tm-sheet-left:not(.tm-sheet-navigation) {
     border-right: 1px solid var(--tm-line-strong);
+  }
+  /* The sidebar sheet mirrors the Inspector's width and inner corners. It
+     stays borderless (#1034, #1036) and its content lines up with the dock. */
+  .tm-sheet-left.tm-sheet-navigation {
+    width: min(85%, clamp(272px, 36%, 340px));
+    border-radius: 0 var(--tm-workspace-radius) var(--tm-workspace-radius) 0;
   }
   .tm-sheet-bottom {
     inset: auto 0 0;

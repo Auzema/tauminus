@@ -123,9 +123,7 @@ export function TerminalView({
       style={{ minWidth: 0 }}
     >
       {taskPortConflict && (
-        <output className="border-b border-line bg-surface-1 px-3 py-1.5 text-xs">
-          {taskPortConflict}
-        </output>
+        <output className="border-b border-line px-3 py-1.5 text-xs">{taskPortConflict}</output>
       )}
       {/*
         Sized by the layout alone: with size containment the terminal's own
@@ -167,7 +165,7 @@ export function TerminalView({
           data-block-obstacle
           className="absolute right-2 bottom-2 flex items-center gap-2 rounded-md border border-line bg-surface-1 px-3 py-1 text-sm shadow"
         >
-          <output className="min-w-0 flex-1">
+          <output className={CACHED_TEXT}>
             {control.error ?? "Watching. Another device controls this terminal."}
           </output>
           <button
@@ -204,7 +202,7 @@ export function TerminalView({
       )}
       {status.kind === "cached" && <CachedPane status={status} controller={controller} />}
       {status.kind === "exited" && (
-        <output className="block border-t border-line bg-surface-1 px-3 py-1.5 text-xs text-muted">
+        <output className="block border-t border-line px-3 py-1.5 text-xs text-muted">
           {remote ? "Connection closed" : "Process exited"}
           {status.code === null ? "" : ` with code ${status.code}`}
         </output>
@@ -268,10 +266,7 @@ export function TerminalView({
             </button>
           </div>
         ) : status.agentLost === true ? (
-          <div
-            role="alert"
-            className="flex flex-wrap items-center gap-2 border-t border-line bg-surface-1 px-3 py-1 text-xs"
-          >
+          <div role="alert" className={CACHED_BAR}>
             <span className="min-w-0 flex-1">{status.message}</span>
             <button
               type="button"
@@ -291,8 +286,8 @@ export function TerminalView({
             {status.message}
           </output>
         ) : controller.spec.kind === "unavailable" && controller.openFresh ? (
-          <div className="flex items-center gap-2 border-t border-line bg-surface-1 px-3 py-1 text-xs">
-            <output className="min-w-0 flex-1">{status.message}</output>
+          <div className="flex items-center gap-2 border-t border-line px-3 py-1 text-xs">
+            <output className={CACHED_TEXT}>{status.message}</output>
             <button
               type="button"
               className="tm-btn tm-btn-ghost tm-btn-sm"
@@ -323,7 +318,7 @@ export function TerminalView({
               : {})}
           />
         ) : (
-          <output className="block border-t border-line bg-surface-1 px-3 py-1.5 text-xs text-error">
+          <output className="block border-t border-line px-3 py-1.5 text-xs text-error">
             Could not start the shell: {status.message}
             {(controller.restoredLocal ||
               (controller.spec.kind === "local" && status.code === "unavailable")) && (
@@ -413,7 +408,7 @@ function Receive({ controller, state }: { controller: TerminalController; state:
   return (
     <output
       data-testid="receive"
-      className="flex items-center gap-2 border-t border-line bg-surface-1 px-3 py-1 text-xs"
+      className="flex items-center gap-2 border-t border-line px-3 py-1 text-xs"
     >
       {state.kind === "offered" && (
         <>
@@ -584,18 +579,15 @@ function CachedPane({
   const at = status.since;
   const nowMs = useCurrentDay();
   return (
-    <div
-      data-testid="cached-terminal"
-      className="flex flex-wrap items-center gap-2 border-t border-line bg-surface-1 px-3 py-1 text-xs"
-    >
-      <output className="min-w-0 flex-1">
+    <div data-testid="cached-terminal" className={CACHED_BAR}>
+      <output className={CACHED_TEXT}>
         Cached at {observedAt(at, nowMs)}. Input is locked because this session ended with its
         connection. {notice}
       </output>
       {connection && canOpen && connection.kind !== "connecting" && (
         <button
           type="button"
-          className="tm-btn tm-btn-ghost tm-btn-sm"
+          className="tm-btn tm-btn-sm"
           onClick={() => controller.reconnectNow()}
         >
           Reconnect host
@@ -622,6 +614,16 @@ function CachedPane({
     </div>
   );
 }
+
+/**
+ * The bar under a cached screen: its text on a row of its own, then its
+ * buttons together on the next, so a narrow pane never squeezes the text
+ * into a tall column of words beside them. It takes the pane's own
+ * terminal fill, so it reads as part of the pane, inside its rounded edge.
+ */
+const CACHED_BAR =
+  "flex flex-wrap items-center gap-x-1 gap-y-1.5 border-t border-line px-3 py-2 text-xs leading-relaxed text-muted";
+const CACHED_TEXT = "min-w-0 basis-full";
 
 function cachedConnectionText(link: Extract<TerminalStatus, { kind: "cached" }>["link"]): string {
   if (link?.kind === "removed") return "The saved host was removed.";

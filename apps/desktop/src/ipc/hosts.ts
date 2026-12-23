@@ -130,6 +130,8 @@ export interface HostsClient {
   csvDiscard(token: number): Promise<void>;
   csvImport(token: number, chosen: number[]): Promise<CsvImported>;
   importFrom(kind: Exclude<ImportKind, PreviewImportKind>): Promise<ImportResult | null>;
+  /** A private key file the user picks in the system's dialog; `null` when cancelled. */
+  pickKeyFile(): Promise<string | null>;
   /**
    * Lists a cloud account through its provider's CLI and shows what an
    * import would do; nothing is saved.
@@ -187,6 +189,7 @@ export const tauriHosts: HostsClient = {
     return outcome.done;
   },
   importFrom: (kind) => unwrap(commands.hostsImportFrom(kind)),
+  pickKeyFile: () => unwrap(commands.keyFilePick()),
   csvPreview: () => unwrap(commands.csvPreview()),
   mobaPreview: () => unwrap(commands.mobaPreview()),
   puttyPreview: () => unwrap(commands.puttyPreview()),

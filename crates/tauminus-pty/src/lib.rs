@@ -29,6 +29,7 @@ mod local_fs;
 pub use bundled_helper::verified_bundled_helper;
 mod local_host;
 mod process;
+pub mod share_links;
 mod shells;
 
 use std::io::{self, Read, Write};

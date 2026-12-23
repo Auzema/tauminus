@@ -237,6 +237,36 @@ fn stderr_diagnostics_match_after_warnings_with_ascii_case_folding() {
 }
 
 #[test]
+fn a_host_without_git_reads_as_missing_and_a_failing_git_does_not() {
+    for missing in [
+        b"env: 'git': No such file or directory\n".as_slice(),
+        b"sh: 1: git: not found\n",
+        b"bash: git: command not found\n",
+        b"zsh:1: command not found: git\n",
+        "env: \u{2018}git\u{2019}: No such file or directory\n".as_bytes(),
+        b"env: can't execute 'git': No such file or directory\n",
+    ] {
+        assert!(is_git_missing(Some(127), missing));
+        assert!(!is_git_missing(Some(1), missing));
+        assert!(!is_git_missing(None, missing));
+    }
+    assert!(!is_git_missing(Some(127), b"sh: 1: hg: not found\n"));
+    // A hook that calls a missing tool names `.git/` in its path.
+    assert!(!is_git_missing(
+        Some(127),
+        b".git/hooks/pre-commit: 2: npx: not found\n"
+    ));
+    assert!(!is_git_missing(
+        Some(127),
+        b"/repo/.git/hooks/pre-commit: line 3: npx: command not found\n"
+    ));
+    assert!(!is_git_missing(
+        Some(128),
+        b"fatal: not a git repository (or any of the parent directories): .git\n"
+    ));
+}
+
+#[test]
 fn worktree_rename_keeps_source_and_flags_lossy_paths() {
     let status = parse_status(
         b"2 .R N... 100644 100644 100644 a b R100 new\0old\0? bad\xff.txt\0",

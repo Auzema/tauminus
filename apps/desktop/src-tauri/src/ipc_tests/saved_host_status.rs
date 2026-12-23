@@ -128,3 +128,27 @@ fn saved_host_views_hide_stale_paths() {
         assert_eq!(error["code"], "invalid_argument", "{cmd}");
     }
 }
+
+/// The OS-only check of a saved host with no open connection opens none: it answers
+/// `not connected` and leaves the host never checked.
+#[test]
+fn the_os_check_of_a_host_with_no_open_connection_opens_none_and_stores_nothing() {
+    let (app, _dir) = app("os-check-not-connected");
+    let saved = call(
+        &app,
+        "host_save",
+        json!({"host": {"id": null, "label": "Build", "address": "build.invalid", "settings": {"user": "ops"}}}),
+    )
+    .unwrap();
+    let id = saved["hosts"][0]["id"].as_str().unwrap();
+    let answer = call(&app, "preflight_os", json!({"hostId": id})).unwrap();
+    let probes = answer["probes"].as_array().unwrap();
+    assert_eq!(probes.len(), 1, "{answer}");
+    assert_eq!(probes[0]["group"], "os");
+    assert_eq!(probes[0]["status"], "failed");
+    assert_eq!(probes[0]["reason"], "not connected");
+    let stored = call(&app, "inventory_get", json!({"hostId": id})).unwrap();
+    assert_eq!(stored["probes"], json!([]));
+    let error = call(&app, "preflight_os", json!({"hostId": ""})).unwrap_err();
+    assert_eq!(error["code"], "invalid_argument");
+}

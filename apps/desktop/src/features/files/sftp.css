@@ -87,15 +87,21 @@
   --crumb-height: 28px;
   display: flex;
   flex: 1;
-  /* Start at the current directory without reversing the buttons or their tab order. */
-  flex-direction: column-reverse;
   min-width: 0;
-  max-height: calc(2 * var(--crumb-height));
-  scroll-snap-type: y mandatory;
-  overflow: auto;
+  /* One row in both panes, so their lists line up. A long path scrolls
+     sideways and opens at its end; the start fades while it is hidden. */
+  height: var(--crumb-height);
+  overflow-x: auto;
+  overflow-y: hidden;
   overscroll-behavior: contain;
-  font-family: var(--tm-font-mono);
+  scrollbar-width: none;
   font-size: var(--tm-fs-sm);
+}
+.sftp-crumbs::-webkit-scrollbar {
+  display: none;
+}
+.sftp-crumbs[data-clipped] {
+  mask-image: linear-gradient(to right, transparent, var(--tm-text) 24px);
 }
 @media (pointer: coarse) {
   .sftp-crumbs {
@@ -105,28 +111,26 @@
 .sftp-crumbs > div {
   display: flex;
   flex: none;
-  flex-wrap: wrap;
+  align-items: center;
 }
 .sftp-crumbs span {
-  scroll-snap-align: start;
   display: inline-flex;
-  max-width: 100%;
+  flex: none;
   align-items: center;
 }
 .sftp-crumbs svg {
   flex: none;
-  margin-inline-start: 2px;
-  width: 12px;
-  height: 12px;
+  width: 11px;
+  height: 11px;
   color: var(--tm-dim);
 }
 .sftp-crumbs button {
   height: var(--crumb-height);
-  min-width: 0;
+  max-width: 24ch;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  padding-inline: var(--tm-space-1-5);
+  padding-inline: var(--tm-space-1);
   border-radius: var(--tm-radius);
   color: var(--tm-muted);
 }

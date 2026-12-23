@@ -14,8 +14,8 @@ use tauminus_domain::git_status::{
     GIT_TIMEOUT_MS, GitBranch, GitFileState, GitMessageError, GitParseError, GitPathError,
     GitStatus, GitStatusEntry, MAX_COMMIT_MESSAGE_BYTES, MAX_DIFF_BYTES, MAX_STATUS_BYTES,
     MAX_STATUS_ENTRIES, MAX_STDERR_BYTES, REFRESH_DEBOUNCE_MS, RefreshDirective, RefreshSchedule,
-    RefreshTrigger, cap_stderr, is_not_a_repository, parse_diff_with_numstat, parse_status,
-    parse_tree_changes, validate_commit_message, validate_repo_path,
+    RefreshTrigger, cap_stderr, is_git_missing, is_not_a_repository, parse_diff_with_numstat,
+    parse_status, parse_tree_changes, validate_commit_message, validate_repo_path,
 };
 use tauminus_domain::{HostPath, HostRef, OsFamily, ProjectId};
 use thiserror::Error;
@@ -104,7 +104,9 @@ pub enum GitError {
     ScopeChanged(String),
     #[error("{0}")]
     Parse(String),
-    #[error("git exited with status {code:?}: {stderr}")]
+    #[error("Git isn't installed on this host. Install it, then retry")]
+    NotInstalled,
+    #[error("git {}: {stderr}", code.map_or_else(|| "stopped without an exit status".to_owned(), |code| format!("exited with status {code}")))]
     CommandFailed { code: Option<i32>, stderr: String },
 }
 
@@ -3177,7 +3179,7 @@ impl<'a> GitHost<'a> {
         let sign = self.commit_signing().await?;
         self.check_message_hooks().await?;
         self.project.mark_stale();
-        check_write(
+        check_hook(
             &self
                 .write_pinned(
                     &["hook", "run", "--ignore-missing", "pre-commit"],
@@ -6043,6 +6045,8 @@ fn check(output: ExecOutput, accept_one: bool) -> Result<ExecOutput, GitError> {
         Ok(output)
     } else if is_not_a_repository(output.code, &output.stderr) {
         Err(GitError::NotARepository)
+    } else if is_git_missing(output.code, &output.stderr) {
+        Err(GitError::NotInstalled)
     } else if ConversionConfig::rejected_by_git(&output) {
         Err(ConversionConfig::unavailable())
     } else {
@@ -6053,7 +6057,22 @@ fn check(output: ExecOutput, accept_one: bool) -> Result<ExecOutput, GitError> {
     }
 }
 
+/// A hook's status is the hook's own: Git ran it, so a 127 means the hook
+/// could not find a program, and its stderr says which.
+fn check_hook(output: &ExecOutput) -> Result<(), GitError> {
+    if output.code == Some(0) {
+        return Ok(());
+    }
+    Err(GitError::CommandFailed {
+        code: output.code,
+        stderr: cap_stderr(&output.stderr),
+    })
+}
+
 fn check_write(output: &ExecOutput) -> Result<(), GitError> {
+    if is_git_missing(output.code, &output.stderr) {
+        return Err(GitError::NotInstalled);
+    }
     if output.code != Some(0) {
         return Err(GitError::CommandFailed {
             code: output.code,

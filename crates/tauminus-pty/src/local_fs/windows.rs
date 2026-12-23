@@ -478,6 +478,10 @@ impl Root {
         if relative.as_os_str().is_empty() {
             return Ok(self.canonical.clone());
         }
+        // The open below follows links. One that leads to a network share
+        // would contact that server, with the user's credentials, before the
+        // final path could be checked; so links are walked first, unfollowed.
+        refuse_share_below(&self.canonical, relative)?;
         // Use a metadata-only handle to resolve in-root symlinks and junctions.
         // All subsequent I/O goes through locate(), which pins each ancestor.
         let candidate = self.canonical.join(relative);
@@ -1056,6 +1060,32 @@ fn file_stat(file: &File, path: &Path) -> Result<FsStat, FsError> {
 
 pub(super) fn is_reparse(metadata: &Metadata) -> bool {
     metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+/// Refuses `relative`, below the resolved root `canonical`, when a link in
+/// it leads to a network share, read before anything follows it.
+fn refuse_share_below(canonical: &Path, relative: &Path) -> Result<(), FsError> {
+    let candidate = canonical.join(relative);
+    let unreadable = || {
+        FsError::PermissionDenied(format!(
+            "{}: name is not valid Unicode",
+            candidate.display()
+        ))
+    };
+    let base = canonical.to_str().ok_or_else(unreadable)?;
+    let names = relative
+        .components()
+        .map(|part| part.as_os_str().to_str().map(str::to_owned))
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(unreadable)?;
+    match crate::share_links::reaches_network_below(base, &names, &crate::share_links::DiskLinks) {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(FsError::PermissionDenied(format!(
+            "{}: a link here leads to a network share, or to a place that could not be checked",
+            candidate.display()
+        ))),
+        Err(error) => Err(map_io(error, &candidate)),
+    }
 }
 
 fn lock_directory(path: &Path, list: bool) -> Result<File, FsError> {

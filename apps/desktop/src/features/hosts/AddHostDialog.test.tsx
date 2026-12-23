@@ -26,6 +26,8 @@ import {
   type SettingsClient,
 } from "@/ipc/index.ts";
 
+import type { TextClipboard } from "@/ipc/clipboard.ts";
+
 import { AddHostDialog } from "./AddHostDialog.tsx";
 
 const shells: Workbench[] = [];
@@ -59,6 +61,7 @@ async function setup(
   options: {
     saved?: HostInput;
     wrap?: (client: HostsClient) => HostsClient;
+    clipboard?: TextClipboard;
   } = {},
 ): Promise<Setup> {
   const hosts = fakeHosts();
@@ -83,7 +86,7 @@ async function setup(
     userAgent: "test",
     storage: localStorage,
     root: document.documentElement,
-    clipboard: undefined,
+    clipboard: options.clipboard,
   });
   shells.push(app);
   await app.hosts.load();
@@ -1010,6 +1013,38 @@ describe("Add host, Connection", () => {
       .toBeVisible();
   });
 
+  it("fills Key file from the system's file dialog, keeps it on cancel, and says why it could not open", async () => {
+    const picks: (string | null | Error)[] = [
+      "~/.ssh/lab_key",
+      null,
+      new Error("a file dialog is open already"),
+    ];
+    const made = await setup({
+      wrap: (client) => ({
+        ...client,
+        pickKeyFile: async () => {
+          const next = picks.shift();
+          if (next instanceof Error) throw next;
+          return next ?? null;
+        },
+      }),
+    });
+    await open(made);
+    await page.getByRole("button", { name: "Identity" }).click();
+    await page.getByRole("option", { name: "Key file on this computer" }).click();
+    await button("Browse…").click();
+    await expect.element(field("Key file")).toHaveValue("~/.ssh/lab_key");
+    // Cancelling the dialog leaves the path as it was.
+    await button("Browse…").click();
+    await expect.element(field("Key file")).toHaveValue("~/.ssh/lab_key");
+    await button("Browse…").click();
+    await expect.element(page.getByText("a file dialog is open already")).toBeVisible();
+    await expect.element(field("Key file")).toHaveValue("~/.ssh/lab_key");
+    // Typing a path clears what the failed Browse said.
+    await field("Key file").fill("~/.ssh/typed_key");
+    await expect.element(page.getByText("a file dialog is open already")).not.toBeInTheDocument();
+  });
+
   it("offers another identity or the agent after a refused key, and never switches by itself", async () => {
     const made = await setup();
     await open(made, { identities: [WORK] });
@@ -1100,6 +1135,65 @@ describe("Add host, Verify identity", () => {
     expect(savedHosts(made).map((h) => h.label)).toEqual(["prompt"]);
     expect(JSON.stringify(savedHosts(made))).not.toContain(FAKE_PASSWORD);
     expect(made.toasts).toEqual(["Saved prompt. Connect to run preflight."]);
+  });
+
+  it("copies the fingerprint through the app's clipboard", async () => {
+    const written: string[] = [];
+    const clipboard: TextClipboard = {
+      readText: async () => "",
+      writeText: async (text) => {
+        written.push(text);
+      },
+    };
+    const made = await setup({ clipboard });
+    await open(made);
+    await quick("vinh@prompt.test");
+    await connectButton().click();
+    await button("Copy fingerprint").click();
+    await expect.element(button("Copied")).toBeVisible();
+    expect(written).toEqual([FAKE_FINGERPRINT]);
+    await expect.element(page.getByText(/could not be copied/)).not.toBeInTheDocument();
+  });
+
+  it("says when the fingerprint could not be copied", async () => {
+    // No clipboard: the copy fails, and the dialog says so.
+    const made = await setup();
+    await open(made);
+    await quick("vinh@prompt.test");
+    await connectButton().click();
+    await button("Copy fingerprint").click();
+    await expect.element(button("Copy fingerprint")).toBeVisible();
+    await expect
+      .element(page.getByRole("alert").filter({ hasText: "could not be copied" }))
+      .toBeVisible();
+  });
+
+  it("names a host on another port as [host]:port, so an IPv6 address stays readable", async () => {
+    const made = await setup();
+    await open(made);
+    await quick("vinh@prompt.test:2222");
+    await connectButton().click();
+    await expect
+      .element(page.getByText("First connection to [prompt.test]:2222.", { exact: true }))
+      .toBeVisible();
+  });
+
+  it("moves the step dots at the app's own motion setting", async () => {
+    document.documentElement.setAttribute("data-motion", "reduced");
+    try {
+      const made = await setup();
+      await open(made);
+      await quick("vinh@prompt.test");
+      await connectButton().click();
+      const dot = page
+        .getByRole("list", { name: "Add host steps" })
+        .getByRole("listitem")
+        .first()
+        .element();
+      expect(getComputedStyle(dot).transitionDuration).toBe("0.001s");
+    } finally {
+      document.documentElement.removeAttribute("data-motion");
+    }
   });
 
   it("goes back to Connection, with nothing saved, when the user does not trust the key", async () => {

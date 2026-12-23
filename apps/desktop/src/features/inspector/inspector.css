@@ -172,8 +172,13 @@
 .inspector-tool-row .tm-icon-btn:where(:enabled:not([aria-disabled="true"])) {
   color: var(--tm-text);
 }
-.inspector-tool-row .inspector-refresh {
+.inspector-tool-row .inspector-refresh,
+.inspector-tool-row .inspector-no-git {
   margin-right: auto;
+}
+/* With no Git, the dimmed mark sits beside Refresh and the push moves to it. */
+.inspector-tool-row .inspector-refresh:has(+ .inspector-no-git) {
+  margin-right: 0;
 }
 .inspector-refresh
   ~ .tm-icon-btn:not(
@@ -396,12 +401,45 @@
 output.inspector-note {
   display: block;
 }
+/* Git status that could not be read: a muted line and its Retry, spaced
+   apart and kept off the file tree below by a rule. */
+.inspector-git-note {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--tm-space-2);
+  padding: var(--tm-space-2) var(--tm-space-3) var(--tm-space-3);
+  border-bottom: 1px solid var(--tm-line);
+  color: var(--tm-muted);
+  font-size: var(--tm-fs-sm);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.inspector-git-note p {
+  margin: 0;
+}
 .inspector-error {
-  border: 1px solid var(--color-line);
-  margin: 4px 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--tm-space-1);
+  margin: var(--tm-space-1) var(--tm-space-2);
+  border: 1px solid var(--tm-line);
+  border-radius: var(--tm-field-radius);
+  background: var(--tm-elev);
+  font-size: var(--tm-fs-sm);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 .inspector-error p {
-  margin: 6px 0;
+  margin: 0;
+}
+.inspector-error .inspector-error-detail {
+  color: var(--tm-muted);
+  font-size: var(--tm-fs-xs);
+}
+.inspector-error > .tm-btn {
+  margin-top: var(--tm-space-1);
 }
 .inspector-note ul {
   margin-top: 8px;
@@ -505,6 +543,16 @@ output.inspector-note {
   flex: 1;
   min-width: 0;
   padding: 0;
+}
+/* A row is one line: the input names what it edits, and a long path would
+   spill over the rows below. */
+.inspector-row .inspector-name-edit-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 .inspector-row .inspector-name-edit [role="alert"] {
   position: absolute;

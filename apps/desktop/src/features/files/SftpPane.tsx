@@ -21,7 +21,15 @@ import {
   Upload,
   Warning,
 } from "@/design/icons.tsx";
-import { useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from "react";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
 import { connectionOf } from "@/features/hosts/host-status.ts";
 import type { FilesClient, HostView, EntryView, ChangeSpec } from "@/ipc/index.ts";
@@ -73,6 +81,11 @@ function crumbs(path: string) {
   }
   return result;
 }
+/** Fades the crumbs' start while earlier folders are scrolled out of view. */
+function clipped(nav: HTMLElement) {
+  nav.toggleAttribute("data-clipped", nav.scrollLeft > 0);
+}
+
 export function FilePane({
   name,
   model,
@@ -109,10 +122,28 @@ export function FilePane({
     setEdit({ ...action, directory: side.path, originalText: action.text });
   if (edit && edit.directory !== side.path) setEdit(undefined);
   const trail = useRef<HTMLElement>(null);
+  const hasTrail = !model.host || store.session !== undefined;
   useLayoutEffect(() => {
-    // Reveal the new location without remounting the focused ancestor button.
-    if (side.path && trail.current) trail.current.scrollTop = 0;
+    // Reveal the new location without remounting the focused ancestor button:
+    // one row, scrolled to its end, so the last folders always show.
+    const nav = trail.current;
+    if (side.path && nav) {
+      nav.scrollLeft = nav.scrollWidth;
+      clipped(nav);
+    }
   }, [side.path]);
+  useEffect(() => {
+    // A narrower pane cuts the trail's end off: keep the current folder in
+    // view, unless a crumb has focus and the user is reaching for it.
+    const nav = trail.current;
+    if (!hasTrail || !nav || typeof ResizeObserver === "undefined") return undefined;
+    const observer = new ResizeObserver(() => {
+      if (!nav.contains(document.activeElement)) nav.scrollLeft = nav.scrollWidth;
+      clipped(nav);
+    });
+    observer.observe(nav);
+    return () => observer.disconnect();
+  }, [hasTrail]);
   const anchor = useRef<string | undefined>(undefined);
   const [active, setActive] = useState<string>();
   const [rowMenu, setRowMenu] = useState(false);
@@ -382,7 +413,7 @@ export function FilePane({
           <Refresh />
         </button>
       </div>
-      {(!model.host || store.session !== undefined) && (
+      {hasTrail && (
         <form
           className="sftp-where"
           onSubmit={(e) => {
@@ -390,7 +421,22 @@ export function FilePane({
             if (typed) go(typed);
           }}
         >
-          <nav ref={trail} className="sftp-crumbs" aria-label={name + " breadcrumbs"}>
+          <nav
+            ref={trail}
+            className="sftp-crumbs"
+            aria-label={name + " breadcrumbs"}
+            onScroll={(e) => clipped(e.currentTarget)}
+            onWheel={(event) => {
+              // A vertical wheel scrolls the trail sideways, as the tab strip does.
+              const el = event.currentTarget;
+              if (
+                Math.abs(event.deltaY) > Math.abs(event.deltaX) &&
+                el.scrollWidth > el.clientWidth
+              ) {
+                el.scrollLeft += event.deltaY;
+              }
+            }}
+          >
             <div>
               {crumbs(side.path).map((c, i, all) => (
                 <span key={c.path}>

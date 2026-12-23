@@ -345,16 +345,16 @@ test("the desktop uses feature controllers and current component classes", () =>
   }
 });
 
-test("a tooltip never changes the pointer and a danger button is outlined, as the reference", () => {
+test("a tooltip never changes the pointer and a danger button is a solid red", () => {
   const helped = files(src, /\.css$/u).filter((file) =>
     /cursor:\s*help/u.test(readFileSync(file, "utf8")),
   );
   expect(helped).toEqual([]);
   const primitives = readFileSync(join(src, "design", "primitives.css"), "utf8");
   const danger = /\.tm-btn-danger \{([^}]*)\}/u.exec(primitives)?.[1] ?? "";
-  expect(danger).toContain("border-color: var(--tm-danger-line);");
-  expect(danger).toContain("background: transparent;");
-  expect(danger).toContain("color: var(--tm-red);");
+  // A faint red outline read as disabled until pointed at; the fill reads at rest.
+  expect(danger).toContain("background: var(--tm-danger-fill);");
+  expect(danger).toContain("color: var(--tm-on-danger);");
 });
 
 test("the rail draws no edge line; a panel edge shows only while pointed at, focused or dragged", () => {
@@ -364,4 +364,40 @@ test("the rail draws no edge line; a panel edge shows only while pointed at, foc
   const line = /\.tm-sidebar-edge::after,[^{]*\{([^}]*)\}/u.exec(styles)?.[1] ?? "";
   expect(line).toContain("opacity: 0;");
   expect(styles).toMatch(/\.tm-sidebar-edge:hover::after,[^{]*\{\s*opacity: 1;/u);
+});
+
+/** The UI text in `source` that holds an em dash: string literals, template text and JSX text. */
+function emDashes(source: string): string[] {
+  const found: string[] = [];
+  const { program } = parseSync("view.tsx", source);
+  const check = (text: string) => {
+    if (text.includes("\u2014")) found.push(text.trim());
+  };
+  new Visitor({
+    Literal(node) {
+      if (typeof node.value === "string") check(node.value);
+    },
+    TemplateElement(node) {
+      check(node.value.cooked ?? node.value.raw);
+    },
+    JSXText(node) {
+      check(node.value);
+    },
+  }).visit(program);
+  return found;
+}
+
+test("the em dash check reads strings, templates and JSX text, not comments", () => {
+  expect(emDashes('const a = "Saved \u2014 done";')).toEqual(["Saved \u2014 done"]);
+  expect(emDashes("const a = `${x} \u2014 ${y}`;")).not.toEqual([]);
+  expect(emDashes("<p>Saved \u2014 done</p>")).not.toEqual([]);
+  expect(emDashes("// a comment \u2014 aside\nconst a = 1;")).toEqual([]);
+});
+
+test("no UI text writes an em dash", () => {
+  const offenders = files(src, /(?<!\.test)\.tsx?$/u)
+    .filter((path) => !path.endsWith("bindings.ts"))
+    .map((path) => [path, emDashes(readFileSync(path, "utf8"))] as const)
+    .filter(([, found]) => found.length > 0);
+  expect(offenders).toEqual([]);
 });

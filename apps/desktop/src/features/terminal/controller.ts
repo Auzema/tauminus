@@ -594,6 +594,12 @@ export class TerminalController {
   #directoryReportsAllowed = true;
   #nextDirectory: DirectoryReport | undefined;
   #promptDirectory: DirectoryReport | undefined;
+  /**
+   * The folder the last prompt reported. Unlike the prompt's own folder it
+   * stays while a command runs, so what follows the shell does not flicker
+   * back and forth with every command.
+   */
+  #shellFolder: DirectoryReport | undefined;
   #initialDirectoryHost: string | undefined;
   #firstDirectoryPrompt = true;
   #directoryStartInput = 0;
@@ -1133,6 +1139,7 @@ export class TerminalController {
         } else if (this.#marks.promptMarker && this.#marks.promptMarker !== previous) {
           this.#directoryReportsAllowed = false;
           this.#promptDirectory = this.#nextDirectory;
+          if (this.#nextDirectory) this.#shellFolder = this.#nextDirectory;
           // The login shell may report its machine name even for a local pane
           // or an SSH alias. Learn that spelling only from the first marked prompt
           // before user input, never from a later shell or a nested SSH command.
@@ -2992,6 +2999,34 @@ export class TerminalController {
     return placeOf(this.#promptDirectory?.path) || undefined;
   }
 
+  /** Whether the pane runs a shell, so it can report a folder. */
+  get hasShell(): boolean {
+    return SHELL_KINDS.has(this.#spec.kind);
+  }
+
+  /**
+   * The folder the shell's last prompt reported, checked for what the app
+   * opens without a click (the Files tree follows it). It holds while a
+   * command runs and changes only at the next prompt.
+   */
+  get trustedFolder(): string | undefined {
+    if (!SHELL_KINDS.has(this.#spec.kind)) return undefined;
+    const dir = this.#shellFolder;
+    // Only the shell's own machine: a nested SSH session reports another one.
+    if (
+      !dir ||
+      (dir.authority !== "" &&
+        dir.authority !== "localhost" &&
+        dir.authority !== this.#initialDirectoryHost)
+    )
+      return undefined;
+    // A backslash outside the `/C:/` drive form could name a network share
+    // (`/\server\share`), which output in the terminal must never make
+    // the app open.
+    if (dir.path.includes("\\")) return undefined;
+    return placeOf(dir.path) || undefined;
+  }
+
   /** The finished command at a point of the screen, for its hover actions. */
   blockAtPoint(clientX: number, clientY: number): BlockView | undefined {
     const screen = this.terminal.element?.querySelector(".xterm-screen");
@@ -3691,6 +3726,7 @@ export class TerminalController {
     this.#initialDirectoryHost = undefined;
     this.#nextDirectory = undefined;
     this.#promptDirectory = undefined;
+    this.#shellFolder = undefined;
     const epoch = ++this.#openEpoch;
     this.#desktopControl = undefined;
     this.#watchSize = undefined;

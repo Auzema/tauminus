@@ -66,7 +66,7 @@ export function ManagedMachinesPanel({
   const options = project
     ? [
         { value: project.path, label: project.path },
-        ...(tasks ?? []).map((t) => ({ value: t.path, label: t.branch + " — " + t.path })),
+        ...(tasks ?? []).map((t) => ({ value: t.path, label: `${t.branch} (${t.path})` })),
       ]
     : [];
   const checkout = options.find((o) => o.value === path);
@@ -173,7 +173,7 @@ export function ManagedMachinesPanel({
                     {...control}
                     value={project?.id}
                     placeholder="Choose a local project"
-                    options={local.map((p) => ({ value: p.id, label: p.name + " — " + p.path }))}
+                    options={local.map((p) => ({ value: p.id, label: `${p.name} (${p.path})` }))}
                     onChange={(id) => void choose(id)}
                   />
                 )}

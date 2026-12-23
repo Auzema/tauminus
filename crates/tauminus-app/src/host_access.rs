@@ -610,6 +610,12 @@ impl SshHosts {
         self.lease(host, true).await
     }
 
+    /// The lease of a background read: only a connection that is already open and
+    /// authorized, as [`Self::install_lease`]. It never logs in and never prompts.
+    pub async fn live_lease(&self, host: &HostRef) -> Result<PreflightLease, LeaseFailure> {
+        self.lease(host, true).await
+    }
+
     async fn lease(&self, host: &HostRef, live_only: bool) -> Result<PreflightLease, LeaseFailure> {
         let seen = Mutex::new(None);
         let outcome = tokio::time::timeout(

@@ -25,9 +25,11 @@ import {
   Copy,
   Download,
   Eye,
+  FileText,
   Locked,
   Reveal,
   SendTo,
+  Server,
   ShowDiff,
   SourceView,
   SplitPane,
@@ -596,20 +598,31 @@ function DocumentView({
       )}
       {asking && (
         <Dialog
-          size="sm"
-          title={`Unsaved changes in ${name}`}
-          description={`${plain(doc.host)}: ${plain(path)}`}
+          size="confirmation"
+          className="editor-unsaved"
+          title="Save changes?"
+          label={`Unsaved changes in ${name}`}
+          icon={<FileText />}
+          // Where the edits are: the host, then the file, with its folder when nested.
+          description={
+            <span className="editor-unsaved-where">
+              <Server className="size-3.5 shrink-0" aria-hidden />
+              <span>{plain(doc.host)}</span>
+              <ChevronRight className="size-3 shrink-0 text-faint" aria-hidden />
+              <span className="font-mono text-foreground">{plain(path)}</span>
+            </span>
+          }
           onClose={() => answer("keep")}
           {...(asking.fromPreviewClick && {
             onOpenerDoubleClick: () => store.keepPendingTab(projectId),
           })}
           footer={
             <>
+              <Button variant="ghost" className="editor-discard" onClick={() => answer("discard")}>
+                Discard
+              </Button>
               <Button data-autofocus onClick={() => answer("keep")}>
                 Keep editing
-              </Button>
-              <Button variant="danger" onClick={() => answer("discard")}>
-                Discard
               </Button>
               <Button variant="primary" busy={doc.saving} onClick={() => answer("save")}>
                 Save and close
@@ -617,11 +630,11 @@ function DocumentView({
             </>
           }
         >
-          <p>
+          <p className="editor-unsaved-warn">
+            <Warning className="size-4 shrink-0" aria-hidden />
             {next === undefined
               ? "Closing without saving drops your edits."
-              : `Opening ${plain(next.slice(next.lastIndexOf("/") + 1))} without saving drops your edits.`}{" "}
-            If saving fails, the editor stays open with your text.
+              : `Opening ${plain(next.slice(next.lastIndexOf("/") + 1))} without saving drops your edits.`}
           </p>
         </Dialog>
       )}

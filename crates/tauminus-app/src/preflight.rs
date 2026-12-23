@@ -240,6 +240,89 @@ impl Preflight {
         Ok((inventory, true))
     }
 
+    /// Reads only the `os` group of `host`, for a background caller that needs the system
+    /// and nothing else. `exec` must already be live: the probe runs `live_only` and never
+    /// logs in. The probe runs without the writer lock, so a slow host never delays a check or
+    /// a preference change of another host; the lock is taken only to store the result.
+    ///
+    /// Only a found system is stored, spliced into the stored inventory of the same binding,
+    /// and only when no other write changed the stored `os` group while the probe ran: a
+    /// check that held the lock meanwhile sampled no earlier than this probe began, so its
+    /// result stays. Every other result is returned unstored. Observers are not told: they
+    /// wait for groups this check does not read.
+    pub async fn os_check(
+        &self,
+        host: &HostRef,
+        family: OsFamily,
+        checked_ms: i64,
+        binding: Option<String>,
+        exec: &dyn HostExec,
+    ) -> Result<HostInventory, StateError> {
+        self.still_current(host, binding.as_deref()).await?;
+        let mut probed = Self::bound(Self::repairable(self.store.get(host).await)?, binding);
+        let before = probed.probe("os").cloned();
+        probe_inventory(host, family, checked_ms, exec, &mut probed, &["os"]).await;
+        let Some(os) = probed
+            .probe("os")
+            .filter(|p| p.status == CheckStatus::Found)
+            .cloned()
+        else {
+            return Ok(probed);
+        };
+        let _guard = self.writer.lock().await;
+        self.still_current(host, probed.host_binding.as_deref())
+            .await?;
+        let mut inventory = Self::bound(
+            Self::repairable(self.store.get(host).await)?,
+            probed.host_binding,
+        );
+        let stored = inventory.probes.iter().position(|p| p.group == "os");
+        if stored.map(|i| &inventory.probes[i]) != before.as_ref() {
+            return Ok(inventory);
+        }
+        match stored {
+            Some(i) => inventory.probes[i] = os,
+            None => inventory.probes.push(os),
+        }
+        self.store.put(host, &inventory, checked_ms).await?;
+        Ok(inventory)
+    }
+
+    /// [`Self::os_check`] over this Preflight's own runner, for This computer.
+    pub async fn os_check_local(
+        &self,
+        host: &HostRef,
+        family: OsFamily,
+        checked_ms: i64,
+    ) -> Result<HostInventory, StateError> {
+        self.os_check(host, family, checked_ms, None, &*self.exec)
+            .await
+    }
+
+    /// The answer of [`Self::os_check`] when it could not reach the host: the stored facts of
+    /// the current binding, with the `os` group failed for `reason`. Nothing is stored, so a
+    /// host that was never checked stays never checked.
+    pub async fn os_unreached(
+        &self,
+        host: &HostRef,
+        reason: Reason,
+        checked_ms: i64,
+    ) -> Result<HostInventory, StateError> {
+        let mut inventory = self.inventory_get(host).await?;
+        let previous = inventory.probes.iter().position(|p| p.group == "os");
+        let failed = merge_probe(
+            "os",
+            previous.map(|i| &inventory.probes[i]),
+            Err(reason),
+            checked_ms,
+        );
+        match previous {
+            Some(i) => inventory.probes[i] = failed,
+            None => inventory.probes.push(failed),
+        }
+        Ok(inventory)
+    }
+
     /// Changes the stored inventory of `host` under the writer lock, only while the host
     /// still resolves to `binding` and the stored row is for that binding. Returns the stored
     /// inventory, changed or not.

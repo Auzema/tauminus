@@ -113,7 +113,12 @@ export function HostFlyout({
                         selectedProject === entry.project.id &&
                         !entry.tabs.some((t) => t.id === activeTab)
                       }
-                      selected={selectedProject === entry.project.id}
+                      // One row fills, as in the docked tree: the project
+                      // only while none of its tabs is the one showing.
+                      selected={
+                        selectedProject === entry.project.id &&
+                        !entry.tabs.some((t) => t.id === activeTab)
+                      }
                       onPick={() => onPickProject(entry.project)}
                       {...(renderProjectMenu && {
                         menu: (props: MenuPresentation) => renderProjectMenu(entry.project, props),

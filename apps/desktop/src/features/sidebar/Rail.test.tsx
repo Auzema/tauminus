@@ -555,7 +555,7 @@ describe("Rail host marks", () => {
     await show(app);
     expect(markOf(hostButton("This computer"))).toEqual({
       mark: "Linux",
-      label: null,
+      label: "Linux",
       os: "Linux",
     });
     expect(markOf(hostButton("web"))).toEqual({ mark: null, label: null, os: "" });
@@ -574,13 +574,13 @@ describe("Rail host marks", () => {
     expect(markOf(hostButton("web"))).toEqual({ mark, label: mark, os: system });
   });
 
-  it("keeps the server icon for a saved host on Linux", async () => {
+  it("shows the Linux mark for a saved host on a Linux with no distribution mark", async () => {
     const systems: Record<string, string> = {};
     const { app, web } = await setup({ preflight: checkedSystems(systems) });
-    systems[web.id] = "Linux";
+    systems[web.id] = "Linux 6.12.76-linuxkit (aarch64)";
     await show(app);
-    await expect.poll(() => markOf(hostButton("web")).os).toBe("Linux");
-    expect(markOf(hostButton("web")).mark).toBeNull();
+    await expect.poll(() => markOf(hostButton("web")).mark).toBe("Linux");
+    expect(markOf(hostButton("web")).label).toBe("Linux");
   });
 
   it("shows the host's mark at the head of its flyout", async () => {

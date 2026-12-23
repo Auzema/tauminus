@@ -1086,7 +1086,7 @@ impl Files {
         let (host, login, _) = self.session_parts(id)?;
         let endpoint = &login.target.destination;
         Ok(format!(
-            "{} — {}@{}:{}",
+            "{} ({}@{}:{})",
             host, endpoint.user, endpoint.host, endpoint.port
         ))
     }

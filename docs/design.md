@@ -41,7 +41,7 @@ See [layout rules](#layout-rules) for clipping and spacing.
 | `--tm-prod-fill`, `--tm-prod-soft` | Production hosts only |
 | `--tm-red-soft`, `--tm-danger-line`, `--tm-warn-bg`, `--tm-warn-line`, `--tm-close-hover` | Error and warning banners, the close button hover |
 | `--tm-status-attention`, `--tm-status-progress`, `--tm-status-completed`, `--tm-status-idle` | Agents list headings (9.2): the attention color, the accent, aqua, grey |
-| `--tm-mark-*` | One-color vendor marks: the brand hex, or the text color on the dark theme where the hex would not read |
+| `--tm-mark-*` | One-color vendor marks: the brand hex, or on the dark theme a lighter tint of the same hue where the hex would not read |
 | `--tm-diff-*`, `--tm-git-*`, `--tm-syn-*`, `--tm-fi-*` | Diffs, git status, syntax, file types |
 | `--tm-tooltip-bg`, `--tm-tooltip-fg`, `--tm-scrim`, `--tm-elev-1` to `--tm-elev-3`, `--tm-shadow-lg` | Tooltips, modal backdrop, elevation |
 | `--tm-radius*`, `--tm-space-*`, `--tm-font-*`, `--tm-fs-*`, `--tm-ctl-h*`, `--tm-dur*` | Scales shared by both themes |
@@ -250,8 +250,12 @@ tools, Add host, the editor):
 - Status is colour: a tinted pill or a dot, green found/on/done, amber
   locked/waiting/attention, red failed, dim absent or off.
 - Each page has one filled primary action; secondary actions carry an icon;
-  row actions are 28–30 px ghost icon buttons with tooltips. Danger is red
-  text.
+  row actions are 28–30 px ghost icon buttons with tooltips. A danger action
+  is a red filled button with light text, at least 4.5:1 at rest and on hover.
+  The exception is Discard in the two "keep editing?" questions (unsaved
+  input in a dialog, unsaved changes in the editor): it is red text on a
+  ghost button, set apart on the left from **Keep editing**, the focused
+  safe answer.
 - Forms are short labels over fields, grouped into titled sections with a
   `--tm-line` rule above and a dim icon, related fields side by side (port
   88 px). Number fields hold their unit inside. Every dropdown is the

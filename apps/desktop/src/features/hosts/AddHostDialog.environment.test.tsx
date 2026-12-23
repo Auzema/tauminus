@@ -177,6 +177,11 @@ function open(made: Setup, saved?: boolean) {
 
 const button = (name: string) => page.getByRole("button", { name, exact: true });
 const steps = () => page.getByRole("list", { name: "Add host steps" });
+/** A fact's value in the preflight rows, matched as a whole. */
+const factValue = (text: string) =>
+  page
+    .getByRole("definition")
+    .filter({ hasText: new RegExp(`^${text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}$`, "u") });
 const current = (label: string) => steps().getByRole("listitem").filter({ hasText: label }).first();
 
 /** Connects a new host named lab. */
@@ -193,8 +198,12 @@ describe("Add host steps 3 to 5", () => {
     await connect();
     await expect.element(current("Choose environment")).toHaveAttribute("aria-current", "step");
     expect(preflight.runs).toEqual([HOST_ID]);
-    const results = page.getByRole("list", { name: "Preflight results" });
-    await expect.element(results.getByText("Shells: bash, zsh (login: bash)")).toBeVisible();
+    await expect.element(factValue("bash (login), zsh")).toBeVisible();
+    await expect
+      .element(page.getByRole("button", { name: "Default shell" }))
+      .toHaveAccessibleDescription(
+        /Login shell on lab: \/bin\/bash\. New terminals start the shell chosen here; open ones keep theirs\./u,
+      );
     expect(
       page
         .getByRole("dialog")
@@ -205,7 +214,7 @@ describe("Add host steps 3 to 5", () => {
     await button("Review").click();
 
     await expect.element(current("Ready")).toHaveAttribute("aria-current", "step");
-    await expect.element(page.getByText("lab is ready.")).toBeVisible();
+    await expect.element(page.getByText("lab is ready")).toBeVisible();
     await expect.element(page.getByText("vinh@lab.test:22")).toBeVisible();
     await expect.element(page.getByText("Codex 1.0 (signed in)")).toBeVisible();
     // New terminals start the login shell already, so nothing is saved.
@@ -247,17 +256,34 @@ describe("Add host steps 3 to 5", () => {
     await connect();
     await expect.element(current("Preflight")).toHaveAttribute("aria-current", "step");
     await expect.element(page.getByRole("alert")).toHaveTextContent("1 preflight check failed");
-    await expect
-      .element(
-        page
-          .getByRole("list", { name: "Preflight results" })
-          .getByText("Account: check failed, sudo -n timed out"),
-      )
-      .toBeVisible();
-    expect(page.getByText("lab is ready.").elements()).toHaveLength(0);
+    await expect.element(factValue("Check failed: sudo -n timed out")).toBeVisible();
+    expect(page.getByText("lab is ready").elements()).toHaveLength(0);
     await button("Retry preflight").click();
     await expect.element(current("Choose environment")).toHaveAttribute("aria-current", "step");
     expect(preflight.runs).toEqual([HOST_ID, HOST_ID]);
+  });
+
+  it("says why each check could not run on the host, beside the failure", async () => {
+    const reason = "the host has no POSIX shell";
+    const preflight = new ScriptedPreflight(
+      view([
+        probe("os", "unsupported", [], reason),
+        probe("shells", "unsupported", [], reason),
+        probe("codex", "unsupported", [], reason),
+      ]),
+    );
+    const made = await setup(preflight);
+    await open(made);
+    await connect();
+    await expect.element(current("Preflight")).toHaveAttribute("aria-current", "step");
+    await expect.element(factValue("Check failed: no shell found")).toBeVisible();
+    const terms = page
+      .getByRole("term")
+      .elements()
+      .map((term) => term.textContent);
+    expect(terms).toEqual(["System", "Shells", "Codex", "Shells"]);
+    await expect.element(factValue(`Not supported here: ${reason}`).nth(2)).toBeVisible();
+    expect(factValue(`Not supported here: ${reason}`).elements()).toHaveLength(3);
   });
 
   it("stays on Preflight when it cannot run, and Back keeps every entry on Connection", async () => {
@@ -425,7 +451,7 @@ describe("Add host steps 3 to 5", () => {
       .element(page.getByRole("alert"))
       .toHaveTextContent("The default shell was not saved: disk full");
     await button("Save and review").click();
-    await expect.element(page.getByText("lab is ready.")).toBeVisible();
+    await expect.element(page.getByText("lab is ready")).toBeVisible();
     await expect.element(button("Open lab")).not.toHaveAttribute("aria-disabled");
     expect(preflight.savedShells).toEqual(["/usr/bin/zsh"]);
   });

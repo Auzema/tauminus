@@ -18,7 +18,7 @@ test.beforeEach(async ({ page }) => {
   await expect(row(page, "Destination", "app.log")).toBeVisible();
 });
 for (const side of ["Source", "Destination"]) {
-  test(`bounds deep ${side} breadcrumbs to two rows without losing the path`, async ({ page }) => {
+  test(`keeps deep ${side} breadcrumbs on one row without losing the path`, async ({ page }) => {
     await page.setViewportSize({ width: 1080, height: 720 });
     const panel = pane(page, side);
     const trail = panel.getByRole("navigation", { name: side + " breadcrumbs" });
@@ -42,15 +42,18 @@ for (const side of ["Source", "Destination"]) {
     await folder(second);
     await folder(leaf);
     const current = trail.getByRole("button", { name: leaf });
-    await expect(current).toBeInViewport({ ratio: 1 });
+    // Scrolled to its end, the trail can still clip a fraction of a pixel.
+    await expect(current).toBeInViewport({ ratio: 0.99 });
     const size = await trail.evaluate((el) => [
       el.clientHeight,
       el.scrollHeight,
       el.scrollWidth - el.clientWidth,
     ]);
-    expect(size[0]).toBe(56);
-    expect(size[1]).toBeGreaterThan(56);
-    expect(size[2]).toBe(0);
+    // One row that scrolls sideways, open at its end, faded where cut off.
+    expect(size[0]).toBe(28);
+    expect(size[1]).toBe(28);
+    expect(size[2]).toBeGreaterThan(0);
+    await expect(trail).toHaveAttribute("data-clipped", "");
     await panel.getByRole("button", { name: "Type a path" }).click();
     await expect(input).toBeFocused();
     await expect(input).toHaveValue([base, first, second, leaf].join("/"));
@@ -62,7 +65,6 @@ for (const side of ["Source", "Destination"]) {
     await expect(ancestor).toBeFocused();
     await expect(ancestor).toBeInViewport({ ratio: 1 });
     await expect(ancestor).toHaveCSS("outline-offset", "-1px");
-    await expect.poll(() => trail.evaluate((el) => Math.abs(el.scrollTop) % 28)).toBe(0);
     await ancestor.press("Enter");
     await expect(input).toHaveValue(base + "/" + first);
     await expect(ancestor).toBeFocused();

@@ -14,6 +14,68 @@ export interface Folder {
 export const traversable = (folder: Folder | undefined): boolean =>
   folder?.state === "ready" || !!folder?.offline;
 
+/**
+ * The error cards above the tree: one for each failed folder on screen, the
+ * folder the tree starts at (`base`) first, then the `shown` rows.
+ *
+ * Any folder that failed offline means the host is down, whichever one it
+ * was and whether or not it is on screen. Unless `base` shows a current
+ * listing (or is listing), or a card on screen already offers Reconnect,
+ * `base` gets the card: offline, so it offers Reconnect, with the project
+ * root's cause if that failed offline, else another offline folder's. It
+ * replaces a Retry card for `base`.
+ *
+ * The host being down is one cause, so it shows once: only the first card
+ * that offers Reconnect stays. Other cards stay as they are.
+ */
+export function folderCards(
+  folders: ReadonlyMap<string, Folder>,
+  base: string,
+  shown: readonly string[],
+): (readonly [string, Folder])[] {
+  const failed = [...folders].filter(([, folder]) => folder.state === "failed");
+  if (failed.length === 0) return [];
+  const cards = oneOffline(
+    [base, ...shown].flatMap((path) => {
+      const folder = folders.get(path);
+      return folder?.state === "failed" ? [[path, folder] as const] : [];
+    }),
+  );
+  const down = failed.filter(([, folder]) => folder.offline);
+  const start = folders.get(base);
+  if (
+    down.length === 0 ||
+    start?.state === "ready" ||
+    start?.state === "loading" ||
+    cards.some(([, folder]) => folder.offline)
+  )
+    return cards;
+  const projectRoot = folders.get("");
+  const cause =
+    projectRoot?.state === "failed" && projectRoot.offline
+      ? projectRoot.error
+      : down.find(([, folder]) => folder.error !== undefined)?.[1].error;
+  const card: Folder = {
+    entries: start?.entries ?? [],
+    more: start?.more ?? 0,
+    state: "failed",
+    offline: true,
+    ...(cause === undefined ? {} : { error: cause }),
+  };
+  return oneOffline([[base, card] as const, ...cards.filter(([path]) => path !== base)]);
+}
+
+/** `cards` with only the first offline card of them. */
+function oneOffline(cards: readonly (readonly [string, Folder])[]): (readonly [string, Folder])[] {
+  let offline = false;
+  return cards.filter(([, folder]) => {
+    if (!folder.offline) return true;
+    if (offline) return false;
+    offline = true;
+    return true;
+  });
+}
+
 export interface Row {
   readonly path: string;
   readonly entry: FsEntryView;
@@ -66,6 +128,8 @@ export interface TreeIndex {
   readonly visible: FolderSets;
   /** gram -> folders with a hidden entry, or hidden folders with any entry, containing it. */
   readonly rest: FolderSets;
+  /** The folder the tree starts at: it is indexed like the root, links and all. */
+  readonly start: string;
 }
 interface Composed {
   readonly folders: Map<string, IndexedFolder>;
@@ -76,7 +140,7 @@ const GRAM_MAX = 4;
 /** Work done by the most recent queries; tests reset and read it. */
 export const queryWork = { folders: 0 };
 const gitIndices = new WeakMap<readonly Change[], Pick<TreeIndex, "marks" | "counts">>();
-const composedFolders = new WeakMap<ReadonlyMap<string, Folder>, Composed>();
+const composedFolders = new WeakMap<ReadonlyMap<string, Folder>, Map<string, Composed>>();
 const folderIndices = new WeakMap<readonly FsEntryView[], FolderIndex>();
 const queryIndices = new WeakMap<TreeIndex["folders"], Map<string, Matched>>();
 
@@ -161,6 +225,12 @@ export function createTreeIndex(
   folders: ReadonlyMap<string, Folder>,
   changes: readonly Change[],
   previous?: TreeIndex,
+  /**
+   * The folder the tree starts at. It counts as a root: its parents need not
+   * list it as a directory (it may be a link, or newer than their listing),
+   * and dot names are hidden below it, not above.
+   */
+  start = "",
 ): TreeIndex {
   let git = gitIndices.get(changes);
   if (!git) {
@@ -177,15 +247,21 @@ export function createTreeIndex(
     git = { marks, counts };
     gitIndices.set(changes, git);
   }
-  let composed = composedFolders.get(folders);
+  let byStart = composedFolders.get(folders);
+  if (!byStart) {
+    byStart = new Map();
+    composedFolders.set(folders, byStart);
+  }
+  let composed = byStart.get(start);
   if (!composed) {
-    const reuse = previous
-      ? {
-          folders: new Map(previous.folders),
-          visible: previous.visible,
-          rest: previous.rest,
-        }
-      : { folders: new Map<string, IndexedFolder>(), visible: new Map(), rest: new Map() };
+    const reuse =
+      previous?.start === start
+        ? {
+            folders: new Map(previous.folders),
+            visible: previous.visible,
+            rest: previous.rest,
+          }
+        : { folders: new Map<string, IndexedFolder>(), visible: new Map(), rest: new Map() };
     const eligible = new Map<string, boolean>();
     const canTraverse = (path: string): boolean => {
       const known = eligible.get(path);
@@ -195,6 +271,7 @@ export function createTreeIndex(
       const valid =
         traversable(folder) &&
         (!path ||
+          path === start ||
           (canTraverse(parent) &&
             !!folders.get(parent) &&
             indexFolder(folders.get(parent)!.entries).dirs.has(
@@ -214,17 +291,18 @@ export function createTreeIndex(
       const old = reuse.folders.get(path);
       if (old?.index === index) continue;
       if (old) updateSets(reuse, path, old, false);
+      const below = start && path.startsWith(`${start}/`) ? path.slice(start.length + 1) : path;
       const next = {
-        hidden: path.split("/").some((part) => part.startsWith(".")),
+        hidden: path !== start && below.split("/").some((part) => part.startsWith(".")),
         index,
       };
       reuse.folders.set(path, next);
       updateSets(reuse, path, next, true);
     }
     composed = reuse;
-    composedFolders.set(folders, composed);
+    byStart.set(start, composed);
   }
-  return { ...git, ...composed };
+  return { ...git, ...composed, start };
 }
 
 /** Most names one query may examine across all folders; beyond it the filter is "limited". */
@@ -352,8 +430,10 @@ export function flatten(
   hidden: boolean,
   query: string,
   source: readonly Change[] | TreeIndex,
+  /** The folder the rows start below, relative to the project; "" for its root. */
+  start = "",
 ): Row[] {
-  const index = "marks" in source ? source : createTreeIndex(folders, source);
+  const index = "marks" in source ? source : createTreeIndex(folders, source, undefined, start);
   const q = query.toLowerCase();
   const matches = q ? match(index, q, hidden) : undefined;
   const matchedChildren = matches?.children;
@@ -391,6 +471,6 @@ export function flatten(
       if (expanded) visit(path, depth + 1);
     }
   };
-  visit("", 0);
+  visit(start, 0);
   return rows;
 }
