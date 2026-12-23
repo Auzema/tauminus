@@ -47,9 +47,9 @@ use tauminus_app::ports::{
     ObserverCapability, ProbeRoot, ProcessIdentity, ReadFailure, Unavailable,
 };
 use tauminus_domain::agent_product::evidence;
-use tauminus_domain::agent_product::{AgentProduct, EntryKind, by_entry_point};
+use tauminus_domain::agent_product::{AgentProduct, EntryKind, by_entry_point_ignoring_case};
 
-use super::identity::{Kind, agent, node, observed};
+use super::identity::{Kind, agent, launcher, node, observed};
 pub(crate) use super::roots::RootLease;
 use super::roots::{Roots, Shell};
 
@@ -363,7 +363,9 @@ fn combine(found: Vec<Found>) -> Found {
 
 /// The lowercase list names worth inspecting: an agent, a wrapper.
 fn interesting(name: &str) -> bool {
-    matches!(name, "cmd.exe" | "powershell.exe" | "pwsh.exe") || wants_arguments(name)
+    matches!(name, "cmd.exe" | "powershell.exe" | "pwsh.exe")
+        || wants_arguments(name)
+        || launcher(name)
 }
 
 /// Whether identifying a process of this list name needs its arguments:
@@ -407,7 +409,7 @@ fn identify(
     let lower = image.to_ascii_lowercase();
     let name = lower.rsplit(['\\', '/']).next().unwrap_or_default();
     let rest = arguments.get(1..).unwrap_or_default();
-    if let Some((product, _)) = observed(by_entry_point(&lower, EntryKind::Native)) {
+    if let Some((product, _)) = observed(by_entry_point_ignoring_case(image, EntryKind::Native)) {
         return agent(product, rest);
     }
     // A vendor installer's copy has no catalog path; its version resource
@@ -422,6 +424,7 @@ fn identify(
     match name {
         "cmd.exe" | "powershell.exe" | "pwsh.exe" => Kind::Wrapper,
         "node.exe" => node(rest),
+        _ if launcher(name) => Kind::Wrapper,
         _ => Kind::Other,
     }
 }

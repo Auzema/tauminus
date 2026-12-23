@@ -660,9 +660,11 @@ fn homebrew_and_winget_installs_name_their_catalog_source() {
         Some(EntryKind::Native),
     );
     let installs = resolve(&[goose], &[], OsFamily::Windows);
+    // The binary is the catalog's entry point there, and the folder still
+    // names WinGet as its source.
     assert_eq!(
         installs[0].identity,
-        confirmed(AgentProduct::Goose, Evidence::InstallPath)
+        confirmed(AgentProduct::Goose, Evidence::EntryPoint)
     );
     assert_eq!(
         installs[0].source,

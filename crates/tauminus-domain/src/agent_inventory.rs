@@ -416,7 +416,16 @@ fn identify<'a>(
                 // The Nix store, or a keg under a prefix the check does not trust: the
                 // store manages the copy, and its source is not known.
                 None if store_managed(target) => (Fact::Unknown, None),
-                None => npm_source(product, target, best.package.as_ref()),
+                // A WinGet package's own folder holding the entry point
+                // names its package as the source.
+                None => install_path(target, &[product])
+                    .filter(|(_, source, _)| {
+                        matches!(source, Fact::Known(InstallSource::WinGet(_)))
+                    })
+                    .map_or_else(
+                        || npm_source(product, target, best.package.as_ref()),
+                        |(_, source, version)| (source, version),
+                    ),
             };
             return (confirmed(product, Evidence::EntryPoint), source, version);
         }

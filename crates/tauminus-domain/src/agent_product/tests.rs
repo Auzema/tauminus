@@ -229,18 +229,12 @@ fn unverified_entry_points_are_unknown_and_known_ones_are_never_empty() {
             assert!(!entries.is_empty(), "{product:?}: an empty list is Unknown");
         }
     }
+    // Every product's entry points are now verified on an install.
     let unknown: Vec<_> = AgentProduct::ALL
         .into_iter()
         .filter(|p| p.profile().entry_points == Fact::Unknown)
         .collect();
-    assert_eq!(
-        unknown,
-        [
-            AgentProduct::KiroCli,
-            AgentProduct::Goose,
-            AgentProduct::Aider,
-        ]
-    );
+    assert_eq!(unknown, []);
 }
 
 /// The native installer names each release's file after its version; only a
@@ -755,8 +749,10 @@ mod evidence_slots {
         for product in foreground {
             assert_ne!(route(product), Route::None, "{}", product.id());
         }
+        // Every product now has a verified slot (#1062 to #1077).
         let observed: Vec<_> = observed().map(|(p, _)| p).collect();
-        assert_eq!(observed, [AgentProduct::ClaudeCode, AgentProduct::Codex]);
+        assert_eq!(observed.len(), AgentProduct::ALL.len());
+        assert!(AgentProduct::ALL.iter().all(|p| observed.contains(p)));
         for product in AgentProduct::ALL {
             let expected = if observed.contains(&product) {
                 Route::Observed

@@ -534,3 +534,28 @@ fn without_pidfd_the_watch_fails_and_the_prompt_still_ends_the_run() {
     fake.front(SHELL);
     assert_eq!(read(&probe, &lease), ForegroundRead::NoForeground);
 }
+
+#[test]
+fn a_products_own_children_of_the_same_product_stay_its_run() {
+    let fake = Fake::new();
+    let (probe, lease) = probe(&fake);
+    // Gemini CLI restarts Node below itself with more memory.
+    let gemini = "/home/me/.npm-global/lib/node_modules/@google/gemini-cli/bundle/gemini.js";
+    fake.job(300, SHELL, 300, NODE, &format!("node {gemini}"));
+    fake.job(
+        301,
+        300,
+        300,
+        NODE,
+        &format!("node --max-old-space-size=16290 {gemini}"),
+    );
+    fake.front(300);
+    assert_eq!(read(&probe, &lease), candidate("gemini-cli", 300));
+    // Two runs of different products in one job are still not one run.
+    fake.job(302, 301, 300, CLAUDE, "claude");
+    assert_eq!(read(&probe, &lease), ForegroundRead::OtherProcess);
+    // Nor are two of the same product side by side.
+    fake.remove(302);
+    fake.job(303, SHELL, 300, NODE, &format!("node {gemini}"));
+    assert_eq!(read(&probe, &lease), ForegroundRead::OtherProcess);
+}

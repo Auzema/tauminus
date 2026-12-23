@@ -289,7 +289,12 @@ mod conpty {
                 .input
                 .send(TerminalInput::Data(text.as_bytes().to_vec()))
                 .await
-                .unwrap();
+                .unwrap_or_else(|_| {
+                    panic!(
+                        "the pane closed; screen {:?}",
+                        String::from_utf8_lossy(&self.output.lock().unwrap())
+                    )
+                });
         }
 
         fn read(&self) -> ForegroundRead {
@@ -416,5 +421,133 @@ mod conpty {
             .await;
         pane.until("ping done", |r| *r == ForegroundRead::NoForeground)
             .await;
+    }
+
+    impl Pane {
+        /// Starts `line`, waits for `cli` and leaves it the ways TUIs take:
+        /// Ctrl+C, twice; `/exit`; `/quit`; Escape then Ctrl+C; and last,
+        /// ending its process. Never Ctrl+D: one that arrives after the TUI
+        /// left ends the shell. Its exit wait must fire whichever way it
+        /// went. Returns how it left and how long finding it took.
+        async fn run_and_leave(&self, line: &str, cli: &str) -> (&'static str, Duration) {
+            const WAYS: [(&str, &str); 5] = [
+                ("Ctrl+C", "\x03"),
+                ("Ctrl+C twice", "\x03\x03"),
+                ("/exit", "/exit\r"),
+                ("/quit", "/quit\r"),
+                ("Escape, Ctrl+C", "\x1b\x03"),
+            ];
+            let typed = Instant::now();
+            self.type_line(line).await;
+            let read = self
+                .until(
+                    cli,
+                    |r| matches!(r, ForegroundRead::Candidate(c) if c.cli.as_str() == cli),
+                )
+                .await;
+            let found = typed.elapsed();
+            let ForegroundRead::Candidate(Candidate { process, .. }) = read else {
+                unreachable!()
+            };
+            let (exited, fired) = signal();
+            let watch = self.probe.watch_exit(process, exited).unwrap();
+            // Let it draw before asking it to leave.
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            assert!(matches!(self.read(), ForegroundRead::Candidate(c) if c.process == process));
+            let mut how = "ended";
+            // A key sent after it left reaches the shell: each waits up
+            // to three seconds for the exit first.
+            'ways: for (name, keys) in WAYS {
+                for _ in 0..2 {
+                    self.send(keys).await;
+                    let sent = Instant::now();
+                    while sent.elapsed() < Duration::from_secs(3) {
+                        if fired.try_recv().is_ok() {
+                            how = name;
+                            break 'ways;
+                        }
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                }
+            }
+            if how == "ended" {
+                let pid = process.pid().to_string();
+                let _ = tokio::process::Command::new("taskkill.exe")
+                    .args(["/T", "/F", "/PID", &pid])
+                    .status()
+                    .await;
+                let start = Instant::now();
+                while fired.try_recv().is_err() {
+                    assert!(
+                        start.elapsed() < WAIT,
+                        "{cli}: no exit seen after ending it"
+                    );
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            }
+            drop(watch);
+            // Anything a TUI left typed at the prompt goes with Ctrl+C.
+            self.send("\x03").await;
+            self.until("the prompt back", |r| *r == ForegroundRead::NoForeground)
+                .await;
+            (how, found)
+        }
+    }
+
+    /// The expansion products (#1062 to #1077), each typed into a real
+    /// PowerShell pane at once and behind a delay, left with Ctrl+C, and
+    /// asked for `--help`. Needs every CLI on `PATH`; `TAUMINUS_PRODUCTS`
+    /// (comma-separated ids) runs a subset. Sends no prompt.
+    #[tokio::test]
+    #[ignore = "needs the expansion CLIs installed; run on Windows with --ignored"]
+    #[expect(
+        clippy::print_stdout,
+        reason = "the measurements are the output, read with --nocapture"
+    )]
+    async fn every_expansion_product_is_found_and_its_exit_seen() {
+        const PRODUCTS: [(&str, &str); 16] = [
+            ("hermes", "hermes"),
+            ("pi", "pi"),
+            ("omp", "omp"),
+            ("opencode", "opencode"),
+            ("gemini", "gemini-cli"),
+            ("cursor-agent", "cursor"),
+            ("copilot", "copilot-cli"),
+            ("qwen", "qwen-code"),
+            ("kiro-cli", "kiro-cli"),
+            ("goose", "goose"),
+            ("aider", "aider"),
+            ("amp", "amp"),
+            ("cline", "cline"),
+            ("kilo", "kilo"),
+            ("crush", "crush"),
+            ("auggie", "auggie"),
+        ];
+        let only = std::env::var("TAUMINUS_PRODUCTS").unwrap_or_default();
+        for (command, cli) in PRODUCTS {
+            if !only.is_empty() && !only.split(',').any(|id| id == cli) {
+                continue;
+            }
+            // A fresh pane each time: a TUI may leave its console's input
+            // modes behind when it exits.
+            let (left, found) = Pane::open().await.run_and_leave(command, cli).await;
+            let (left_delayed, found_delayed) = Pane::open()
+                .await
+                .run_and_leave(&format!("Start-Sleep -Milliseconds 1500; {command}"), cli)
+                .await;
+            let pane = Pane::open().await;
+            let help = format!("{command} --help");
+            pane.type_line(&help).await;
+            pane.never_a_candidate(&help, Duration::from_secs(4)).await;
+            let start = Instant::now();
+            while pane.read() != ForegroundRead::NoForeground {
+                assert!(start.elapsed() < WAIT, "{help} did not end");
+                pane.send("\x03").await;
+                tokio::time::sleep(Duration::from_millis(600)).await;
+            }
+            println!(
+                "PRODUCT {cli}: found in {found:?} (delayed launch {found_delayed:?}, 1.5 s of it the delay); left by {left} / {left_delayed}, exit seen both times; --help never a run"
+            );
+        }
     }
 }

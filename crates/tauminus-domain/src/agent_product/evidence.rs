@@ -39,6 +39,10 @@ pub struct Presence {
     pub signer: Option<Signer>,
     /// What Node running one of the product's scripts is.
     pub node: NodeRole,
+    /// File names, lowercase, of launchers that start the product's run as
+    /// a child and stay its parent, such as a Python console script's
+    /// `aider.exe`. An adapter looks below one; it proves nothing itself.
+    pub launchers: &'static [&'static str],
     /// Every [`Check`], each once.
     pub cases: &'static [Case],
 }
@@ -52,6 +56,22 @@ pub struct OneShot {
     pub source: &'static str,
     pub flags: &'static [&'static str],
     pub commands: &'static [&'static str],
+    /// Flags that are one-shot only with some values, as `--mode json`
+    /// beside an interactive `--mode text`: the flag, then those values.
+    /// The value follows as `--mode=json` or as the next argument.
+    pub values: &'static [(&'static str, &'static [&'static str])],
+    /// What a prompt given as the first argument starts.
+    pub prompt: Prompt,
+}
+
+/// What a prompt given as the first argument, not a command, starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Prompt {
+    /// The interactive session, seeded with it.
+    Interactive,
+    /// One answer and an exit, unless one of these flags asks for the
+    /// interactive session.
+    OneShotUnless(&'static [&'static str]),
 }
 
 impl OneShot {
@@ -65,10 +85,40 @@ impl OneShot {
         {
             return true;
         }
-        arguments
+        let options: Vec<&str> = arguments
             .iter()
-            .take_while(|a| a.as_str() != "--")
-            .any(|a| self.flags.contains(&a.split('=').next().unwrap_or(a)))
+            .map(String::as_str)
+            .take_while(|a| *a != "--")
+            .collect();
+        let name = |a: &str| a.split('=').next().unwrap_or(a).to_owned();
+        if options
+            .iter()
+            .any(|a| self.flags.contains(&name(a).as_str()))
+        {
+            return true;
+        }
+        let valued = options.iter().enumerate().any(|(at, a)| {
+            self.values.iter().any(|(flag, values)| {
+                let value = match a.split_once('=') {
+                    Some((given, value)) if given == *flag => Some(value),
+                    None if a == flag => options.get(at + 1).copied(),
+                    _ => None,
+                };
+                value.is_some_and(|v| values.contains(&v))
+            })
+        });
+        if valued {
+            return true;
+        }
+        match self.prompt {
+            Prompt::Interactive => false,
+            Prompt::OneShotUnless(interactive) => {
+                arguments.first().is_some_and(|a| !a.starts_with('-'))
+                    && !options
+                        .iter()
+                        .any(|a| interactive.contains(&name(a).as_str()))
+            }
+        }
     }
 }
 

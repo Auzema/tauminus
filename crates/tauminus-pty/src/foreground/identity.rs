@@ -7,7 +7,9 @@
 //! (#1061) decide what they prove.
 
 use tauminus_domain::agent_product::evidence::{self, NodeRole, Presence};
-use tauminus_domain::agent_product::{AgentProduct, EntryKind, by_entry_point};
+use tauminus_domain::agent_product::{
+    AgentProduct, EntryKind, by_entry_point, by_entry_point_ignoring_case,
+};
 
 /// What a process is, by its own evidence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,8 +27,14 @@ pub(crate) fn node(arguments: &[String]) -> Kind {
     let Some(at) = arguments.iter().position(|a| !a.starts_with('-')) else {
         return Kind::Other;
     };
-    let script = arguments[at].to_ascii_lowercase();
-    match observed(by_entry_point(&script, EntryKind::Script)) {
+    let script = arguments[at].as_str();
+    // Windows paths ignore case; Linux paths do not.
+    let products: Vec<_> = if cfg!(windows) {
+        by_entry_point_ignoring_case(script, EntryKind::Script).collect()
+    } else {
+        by_entry_point(script, EntryKind::Script).collect()
+    };
+    match observed(products.into_iter()) {
         Some((product, presence)) => match presence.node {
             // The script is the interactive session.
             NodeRole::Agent => agent(product, &arguments[at + 1..]),
@@ -36,6 +44,12 @@ pub(crate) fn node(arguments: &[String]) -> Kind {
         },
         None => Kind::Other,
     }
+}
+
+/// Whether a process of this file name, lowercase, is a launcher an
+/// observed product's slot names: an adapter looks below it.
+pub(crate) fn launcher(name: &str) -> bool {
+    evidence::observed().any(|(_, presence)| presence.launchers.contains(&name))
 }
 
 /// The first of `products` an evidence slot verifies, with its presence.

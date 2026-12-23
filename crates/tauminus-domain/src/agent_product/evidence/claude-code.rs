@@ -75,6 +75,8 @@ pub(super) static EVIDENCE: Evidence = Evidence {
                 "update",
                 "upgrade",
             ],
+            values: &[],
+            prompt: Prompt::Interactive,
         },
         signer: Some(Signer {
             image: "claude.exe",
@@ -83,6 +85,7 @@ pub(super) static EVIDENCE: Evidence = Evidence {
         }),
         // The npm package before 2.1.113 runs in Node itself.
         node: NodeRole::Agent,
+        launchers: &[],
         cases: &[
             case(Check::InteractiveEntry, &[run(0, "")], Expect::Run(1)),
             case(

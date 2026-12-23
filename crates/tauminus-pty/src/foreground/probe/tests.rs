@@ -423,10 +423,8 @@ fn candidates_carry_catalog_ids() {
     for product in &observed {
         assert!(CliId::new(product.id()).is_some(), "{product:?}");
     }
-    assert_eq!(
-        observed.iter().map(|p| p.id()).collect::<Vec<_>>(),
-        ["claude-code", "codex"]
-    );
+    // Every catalog product has a verified slot (#1062 to #1077).
+    assert_eq!(observed.len(), AgentProduct::ALL.len());
 }
 
 /// Every case of every observed product's slot, through this adapter's walk

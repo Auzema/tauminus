@@ -74,11 +74,14 @@ pub(super) static EVIDENCE: Evidence = Evidence {
                 "a",
                 "cloud",
             ],
+            values: &[],
+            prompt: Prompt::Interactive,
         },
         // The native binary has no version resource: only its catalog path
         // names it.
         signer: None,
         node: NodeRole::Launcher,
+        launchers: &[],
         cases: &[
             // PowerShell runs npm's `codex.ps1` in-process: Node is its child.
             case(

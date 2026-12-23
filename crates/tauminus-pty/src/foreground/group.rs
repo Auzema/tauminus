@@ -50,7 +50,7 @@ use tauminus_app::ports::{
 };
 use tauminus_domain::agent_product::{EntryKind, by_entry_point};
 
-use super::identity::{Kind, agent, node, observed};
+use super::identity::{Kind, agent, launcher, node, observed};
 use super::roots::{RootLease, Roots, Shell};
 
 /// How many processes one root's read may inspect.
@@ -195,7 +195,19 @@ impl<P: ProcFs> GroupProbe<P> {
                 Err(reason) => refused = Some(worse(refused, reason)),
             }
         }
-        let [(found, product)] = agents[..] else {
+        // A product's own children of the same product, as Node restarting
+        // itself with other options, are part of its run.
+        let outermost: Vec<_> = agents
+            .iter()
+            .filter(|(agent, product)| {
+                let above = table.ancestors(agent.pid);
+                !agents
+                    .iter()
+                    .any(|(other, same)| same == product && above.contains(&other.pid))
+            })
+            .copied()
+            .collect();
+        let [(found, product)] = outermost[..] else {
             return match (agents.is_empty(), refused) {
                 (true, Some(reason)) => refusal(reason),
                 _ => ForegroundRead::OtherProcess,
@@ -357,6 +369,7 @@ fn identify(
         // A script the user ran, which an agent may run below.
         "sh" | "bash" | "dash" | "zsh" | "fish" | "ksh" => Kind::Wrapper,
         "node" | "nodejs" => node(arguments()?.get(1..).unwrap_or_default()),
+        _ if launcher(name) => Kind::Wrapper,
         _ => Kind::Other,
     })
 }

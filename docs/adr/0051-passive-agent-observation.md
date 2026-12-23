@@ -400,6 +400,24 @@ are recorded separately, and each outcome is a native pass, fixtures only,
 failed, blocked or unsupported, with its reason. Activity stays blocked
 until #1049 measures it.
 
+The sixteen expansion products (#1062 to #1077) needed three more things a
+slot can say, each still read from the product's own `--help`:
+- **Launchers.** A file name, such as `aider.exe` from uv or pipx, that
+  starts the run as its child and stays its parent. An adapter looks below a
+  launcher and proves nothing by it: Aider is its environment's
+  `uv\tools\aider-chat\Scripts\python.exe`, a catalog entry point.
+- **One-shot values.** A flag that is one-shot only with some values, as
+  `--mode json` or `--mode rpc` beside an interactive `--mode text`.
+- **Positional prompts.** Qwen Code answers a prompt given as its first
+  argument and exits unless `-i` asks for the session. Every other product
+  seeds its session with one.
+
+Windows paths ignore case, so the Windows adapter matches entry points with
+ASCII case folded; Linux keeps case. A product's own children of the same
+product, as Gemini CLI restarting Node with more memory or Oh My Pi's
+supervised worker, are part of its run: Windows stops at the first agent it
+meets, and Linux counts only the outermost agent of a product.
+
 ### WSL
 
 A WSL pane is unsupported, with `Remote` (#1053). On Windows the only
