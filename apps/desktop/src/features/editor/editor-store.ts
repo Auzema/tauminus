@@ -703,12 +703,10 @@ export class EditorStore {
     }
     if (current?.dirty) {
       this.#next.set(request.projectId, request);
-      this.#set({
-        asking: {
-          projectId: request.projectId,
-          next: request.path,
-          fromPreviewClick: request.keepTab === false,
-        },
+      this.#ask({
+        projectId: request.projectId,
+        next: request.path,
+        fromPreviewClick: request.keepTab === false,
       });
       return;
     }
@@ -976,15 +974,37 @@ export class EditorStore {
   /** Starts the 900 ms wait for an automatic save, again from now. */
   #schedule(projectId: string): void {
     this.#cancel(projectId);
+    if (this.#asks(projectId)) return;
     if (!this.#autoSaveOf(this.#snapshot.docs.get(projectId)).on) return;
     const timer = setTimeout(() => {
       this.#timers.delete(projectId);
       // Asked again when it is due: the host may have been removed meanwhile.
+      if (this.#asks(projectId)) return;
       if (this.#autoSaveOf(this.#snapshot.docs.get(projectId)).on)
         void this.save(projectId, "auto");
       else this.#refresh();
     }, AUTO_SAVE_DELAY_MS);
     this.#timers.set(projectId, timer);
+  }
+
+  /**
+   * Whether the unsaved question is open for the project. No automatic save
+   * runs meanwhile, so Discard drops what the question was about.
+   */
+  /**
+   * Asks the unsaved question for one project, holding its automatic save.
+   * A question it replaces from another project lets that one's wait start
+   * again, so its text still saves by itself.
+   */
+  #ask(asking: NonNullable<EditorSnapshot["asking"]>): void {
+    const replaced = this.#snapshot.asking?.projectId;
+    this.#set({ asking });
+    this.#cancel(asking.projectId);
+    if (replaced !== undefined && replaced !== asking.projectId) this.#waitIfDue(replaced);
+  }
+
+  #asks(projectId: string): boolean {
+    return this.#snapshot.asking?.projectId === projectId;
   }
 
   #cancel(projectId: string): void {
@@ -1662,7 +1682,7 @@ export class EditorStore {
     if (!doc) return true;
     if (doc.dirty) {
       this.#next.delete(projectId);
-      this.#set({ asking: { projectId } });
+      this.#ask({ projectId });
       return false;
     }
     this.#remove(projectId);
@@ -1682,7 +1702,11 @@ export class EditorStore {
     const next = this.#next.get(projectId);
     this.#next.delete(projectId);
     this.#set({ asking: undefined });
-    if (choice === "keep") return "kept";
+    if (choice === "keep") {
+      // The wait for an automatic save starts again from the answer.
+      if (this.#snapshot.docs.get(projectId)?.dirty) this.#schedule(projectId);
+      return "kept";
+    }
     if (choice === "save") {
       const generation = this.#snapshot.docs.get(projectId)?.generation;
       const latest = this.#deferNavigation(projectId);

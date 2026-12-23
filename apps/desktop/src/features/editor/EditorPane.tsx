@@ -607,7 +607,9 @@ function DocumentView({
           description={
             <span className="editor-unsaved-where">
               <Server className="size-3.5 shrink-0" aria-hidden />
-              <span>{plain(doc.host)}</span>
+              <span className="editor-unsaved-host" title={plain(doc.host)}>
+                {plain(doc.host)}
+              </span>
               <ChevronRight className="size-3 shrink-0 text-faint" aria-hidden />
               <span className="font-mono text-foreground">{plain(path)}</span>
             </span>

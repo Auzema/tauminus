@@ -4036,7 +4036,7 @@ pub enum FolderProblem {
     NotADirectory,
     #[error("the folder cannot be read: {0}")]
     Unreadable(String),
-    #[error("the host could not be asked: {0}")]
+    #[error("the host could not be reached: {0}")]
     Unreachable(String),
     /// The host, or a slow file system, did not answer in time. Asking
     /// again may work; the host may well be connected.
@@ -4192,7 +4192,7 @@ pub const STAGE_MAY_REMAIN: &str = "staged file may remain at";
 /// Distinct errors returned by [`ProjectFs`] and [`HostFs`].
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum FsError {
-    #[error("path escapes the project root")]
+    #[error("the path leads outside the project folder")]
     EscapesRoot,
     #[error("not found: {0}")]
     NotFound(String),

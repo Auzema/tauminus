@@ -58,6 +58,90 @@ it("saves by itself 900 ms after typing stops, as an automatic save", async () =
   expect(vi.mocked(f.client.write).mock.calls[0]?.[4]).toMatchObject({ auto: true });
 });
 
+it("holds the auto save while Save changes? asks, so Discard drops the text", async () => {
+  const f = await fixture(undefined, { autoSave: true });
+  await render(<Mounted f={f} />);
+  f.store.open(f.request("notes.txt"));
+  await toEnd("notes.txt");
+  await userEvent.keyboard(")");
+  await page.getByRole("button", { name: "Close", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Unsaved changes in notes.txt" });
+  await expect.element(dialog).toBeVisible();
+  await pastDelay();
+  expect(f.client.write).not.toHaveBeenCalled();
+
+  // Keep editing starts the wait again.
+  await dialog.getByRole("button", { name: "Keep editing" }).click();
+  await expect.poll(() => f.text("notes.txt"), { timeout: 3000 }).toBe("list ()");
+
+  await toEnd("notes.txt");
+  await userEvent.keyboard("x");
+  await page.getByRole("button", { name: "Close", exact: true }).click();
+  await expect.element(dialog).toBeVisible();
+  await pastDelay();
+  await dialog.getByRole("button", { name: "Discard" }).click();
+  await expect.element(dialog).not.toBeInTheDocument();
+  await pastDelay();
+  expect(await f.text("notes.txt")).toBe("list ()");
+  expect(f.client.write).toHaveBeenCalledTimes(1);
+});
+
+it("keeps the host on one line in Save changes?, cutting a long one so the path stays readable", async () => {
+  const f = await fixture(undefined, { autoSave: false });
+  const asked = async (host: string) => {
+    const view = await render(<Mounted f={f} />);
+    f.store.open({ ...f.request("notes.txt"), host });
+    await toEnd("notes.txt");
+    await userEvent.keyboard(")");
+    void f.store.close("p");
+    const dialog = page.getByRole("dialog", { name: "Unsaved changes in notes.txt" });
+    await expect.element(dialog).toBeVisible();
+    const where = dialog.element().querySelector<HTMLElement>(".editor-unsaved-where")!;
+    const label = where.querySelector<HTMLElement>(".editor-unsaved-host")!;
+    const path = where.querySelector<HTMLElement>(".font-mono")!;
+    const line = Number.parseFloat(getComputedStyle(label).lineHeight);
+    const result = {
+      oneLine: label.getBoundingClientRect().height <= line + 1,
+      cut: label.scrollWidth > label.clientWidth,
+      pathOneLine: path.getBoundingClientRect().height <= line + 1,
+    };
+    await f.store.answer("discard");
+    await view.unmount();
+    return result;
+  };
+  expect(await asked("This computer")).toMatchObject({
+    oneLine: true,
+    cut: false,
+    pathOneLine: true,
+  });
+  const long = await asked("ip-10-20-30-40.ap-southeast-1.compute.internal.example.com");
+  // The host gives way, so the path still reads on one line.
+  expect(long).toMatchObject({ oneLine: true, cut: true, pathOneLine: true });
+});
+
+it("lets a project's auto save run again when another project's question replaces its own", async () => {
+  const f = await fixture(undefined, { autoSave: true });
+  const view = await render(<Mounted f={f} />);
+  f.store.open(f.request("notes.txt"));
+  await toEnd("notes.txt");
+  await userEvent.keyboard(")");
+  void f.store.close("p");
+  await expect.poll(() => f.store.getSnapshot().asking?.projectId).toBe("p");
+
+  await view.rerender(<Mounted f={f} projectId="q" />);
+  f.store.open(f.request("other.txt", "q"));
+  await toEnd("other.txt");
+  await userEvent.keyboard("y");
+  void f.store.close("q");
+  await expect.poll(() => f.store.getSnapshot().asking?.projectId).toBe("q");
+
+  // p's question is gone, so its text saves by itself again; q's waits.
+  await pastDelay();
+  const written = vi.mocked(f.client.write).mock.calls.map(([projectId]) => projectId);
+  expect(written).toEqual(["p"]);
+  expect(f.store.getSnapshot().docs.get("p")?.dirty).toBe(false);
+});
+
 it("a pending auto save does not write when the host leaves the list during the delay", async () => {
   const f = await fixture(undefined, { autoSave: true });
   await render(<Mounted f={f} />);

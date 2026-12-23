@@ -1062,7 +1062,9 @@
   }
   .tm-size-palette {
     --tm-dlg-w: 600px;
-    height: min(520px, 76dvh);
+    /* Fits its results, so one match or none leaves no empty sheet. */
+    height: auto;
+    max-height: min(520px, 76dvh);
     border: 0;
   }
   .tm-size-palette .tm-dialog-foot {

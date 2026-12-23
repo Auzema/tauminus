@@ -46,6 +46,9 @@ struct Server {
     password_then_cert: Option<russh::keys::Certificate>,
     password_seen: bool,
     allowed_key: Option<russh::keys::PublicKey>,
+    /// A key that passes as the first of two, as
+    /// `AuthenticationMethods publickey,publickey` asks.
+    partial_key: Option<russh::keys::PublicKey>,
     rounds: Option<usize>,
     asked: usize,
     /// Asks one hidden field, with this prompt, and accepts this answer.
@@ -67,6 +70,7 @@ impl Server {
             password_then_cert: None,
             password_seen: false,
             allowed_key: None,
+            partial_key: None,
             rounds: Some(1),
             asked: 0,
             single: None,
@@ -119,6 +123,16 @@ impl server::Handler for Server {
         _user: &str,
         key: server::VerifiedPublicKey<'_>,
     ) -> Result<Auth, Self::Error> {
+        if self
+            .partial_key
+            .as_ref()
+            .is_some_and(|first| first.key_data() == key.public_key.key_data())
+        {
+            return Ok(Auth::Reject {
+                proceed_with_methods: Some(MethodSet::from(&[MethodKind::PublicKey][..])),
+                partial_success: true,
+            });
+        }
         Ok(
             if self
                 .allowed_key
@@ -1260,6 +1274,77 @@ async fn a_newly_advertised_key_method_checks_the_selected_identity_in_either_or
         assert!(matches!(error, ConnectError::Secret(_)), "{error}");
         assert_eq!(manager.asked(), [SecretSlot::PrivateKey]);
     }
+}
+
+#[tokio::test]
+async fn a_named_key_file_that_is_missing_is_named_in_the_failure() {
+    let scratch = Scratch::new("missing-named-key");
+    keygen(
+        &scratch.0,
+        &["-q", "-t", "ed25519", "-N", "", "-f", "other"],
+    );
+    let mut server = Server::new();
+    server.allowed_key = Some(
+        russh::keys::PublicKey::from_openssh(
+            &std::fs::read_to_string(scratch.path("other.pub")).unwrap(),
+        )
+        .unwrap(),
+    );
+    let port = start_with(&scratch, server).await;
+    let mut target = target(port, vec![AuthMethod::PublicKey]);
+    target.auth.identity_files = vec![scratch.path("no-such-key")];
+    let error = connector(&scratch)
+        .connect(
+            &target,
+            size(),
+            dyn_prompter(&ScriptedPrompter::new(vec![Answer::TrustHostKey {
+                remember: false,
+            }])),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&error, ConnectError::AuthFailed { tried, .. }
+            if tried.iter().any(|reason| reason.contains("no-such-key") && reason.contains("could not be read"))),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn a_missing_key_file_read_again_after_a_partial_success_is_named_once() {
+    let scratch = Scratch::new("missing-key-twice");
+    keygen(
+        &scratch.0,
+        &["-q", "-t", "ed25519", "-N", "", "-f", "first"],
+    );
+    let mut server = Server::new();
+    server.partial_key = Some(
+        russh::keys::PublicKey::from_openssh(
+            &std::fs::read_to_string(scratch.path("first.pub")).unwrap(),
+        )
+        .unwrap(),
+    );
+    let port = start_with(&scratch, server).await;
+    let mut target = target(port, vec![AuthMethod::PublicKey]);
+    target.auth.identity_files = vec![scratch.path("no-such-key"), scratch.path("first")];
+    let error = connector(&scratch)
+        .connect(
+            &target,
+            size(),
+            dyn_prompter(&ScriptedPrompter::new(vec![Answer::TrustHostKey {
+                remember: false,
+            }])),
+        )
+        .await
+        .unwrap_err();
+    let ConnectError::AuthFailed { tried, .. } = &error else {
+        panic!("{error}")
+    };
+    let named = tried
+        .iter()
+        .filter(|reason| reason.contains("no-such-key"))
+        .count();
+    assert_eq!(named, 1, "{error}");
 }
 
 #[tokio::test]

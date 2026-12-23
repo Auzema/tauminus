@@ -671,13 +671,25 @@
   background: var(--tm-amber);
 }
 .editor-unsaved-where {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
   max-width: 100%;
 }
+/* A host name stays on one line. A long one (a cloud DNS name) gives way
+   and ends in an ellipsis. The file path keeps its width up to 70% of the
+   line, and a longer path wraps inside that. */
+.editor-unsaved-host {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .editor-unsaved-where > .font-mono {
+  flex: 0 0 auto;
+  max-width: 70%;
   font-weight: 600;
   overflow-wrap: anywhere;
 }

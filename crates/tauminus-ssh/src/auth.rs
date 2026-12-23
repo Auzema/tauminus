@@ -333,6 +333,13 @@ impl Authenticator<'_> {
                 break;
             }
             let Some(text) = read_key_file(&path).await else {
+                // A file the host names, unlike a default one, was meant to
+                // be there: a typo in its path is the likely cause.
+                // Read again after a partial success, it is named once.
+                let reason = format!("the key file {}, which could not be read", path.display());
+                if !self.options.identity_files.is_empty() && !tried.contains(&reason) {
+                    tried.push(reason);
+                }
                 continue;
             };
             // A public key names a key only an agent holds: nothing here

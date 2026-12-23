@@ -218,7 +218,7 @@ function lastName(family: OsFamily, path: string): string {
 const sepOf = (family: OsFamily) => (family === "posix" ? "/" : "\\");
 const isRoot = (family: OsFamily, path: string) => lastName(family, path) === path;
 const unreachable = (host: string | null) =>
-  `the host could not be asked: ${host ?? "This computer"} is not connected`;
+  `the host could not be reached: ${host ?? "This computer"} is not connected`;
 const join = (family: OsFamily, dir: string, name: string) =>
   dir.endsWith(sepOf(family)) ? dir + name : dir + sepOf(family) + name;
 /** The folder above `path`, or `null` at a root. */
@@ -317,7 +317,7 @@ function problemMessage(kind: ProblemKind): string {
     missing: "the folder does not exist",
     notADirectory: "the path is not a folder",
     unreadable: "the folder cannot be read",
-    unreachable: "the host could not be asked",
+    unreachable: "the host could not be reached",
     timedOut: "the host did not answer in time",
   }[kind];
 }

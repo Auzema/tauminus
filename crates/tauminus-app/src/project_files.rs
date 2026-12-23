@@ -39,7 +39,7 @@ pub struct ProjectScope {
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ProjectFilesError {
-    #[error("path escapes the project root")]
+    #[error("the path leads outside the project folder")]
     EscapesRoot,
     #[error("invalid path: {0}")]
     InvalidPath(#[from] PathError),
