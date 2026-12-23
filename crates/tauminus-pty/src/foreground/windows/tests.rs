@@ -405,7 +405,8 @@ mod conpty {
             pane.type_line(line).await;
             let seen = pane.never_a_candidate(line, Duration::from_secs(5)).await;
             assert!(
-                seen.contains(&ForegroundRead::OtherProcess),
+                seen.iter()
+                    .any(|read| matches!(read, ForegroundRead::OneShot(_))),
                 "{line}: {seen:?}"
             );
             let start = Instant::now();

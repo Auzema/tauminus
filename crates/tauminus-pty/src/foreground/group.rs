@@ -45,13 +45,13 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use tauminus_app::ports::{
-    Candidate, CliId, ExitCallback, ExitWatch, ExitWatchError, ForegroundProbe, ForegroundRead,
-    ObserverCapability, ProbeRoot, ProcessIdentity, ReadFailure, Unavailable,
+    ExitCallback, ExitWatch, ExitWatchError, ForegroundProbe, ForegroundRead, ObserverCapability,
+    ProbeRoot, ProcessIdentity, ReadFailure, Unavailable,
 };
 use tauminus_domain::agent_product::evidence;
 use tauminus_domain::agent_product::{AgentProduct, EntryKind, by_entry_point};
 
-use super::identity::{Kind, agent, launcher, node, observed};
+use super::identity::{Kind, Run, agent, launcher, node, observed, verified_read};
 use super::roots::{RootLease, Roots, Shell};
 
 /// How many processes one root's read may inspect.
@@ -195,7 +195,7 @@ impl<P: ProcFs> GroupProbe<P> {
         let mut refused = None;
         for member in &members {
             match self.kind(member.pid) {
-                Ok(Kind::Agent(product)) => agents.push((**member, product)),
+                Ok(Kind::Agent(product, run)) => agents.push((**member, product, run)),
                 Ok(Kind::Wrapper) => wrappers.push(member.pid),
                 // Exited since the pass: no longer a member.
                 Ok(Kind::Other) | Err(Refused::Gone) => {}
@@ -203,27 +203,29 @@ impl<P: ProcFs> GroupProbe<P> {
             }
         }
         // A product's own children of the same product, as Node restarting
-        // itself with other options, are part of its run.
+        // itself with other options, are part of its run, and so is any
+        // product's one-shot command below it: a tool it runs, as an MCP
+        // server or `codex exec`.
         let outermost: Vec<_> = agents
             .iter()
-            .filter(|(agent, product)| {
+            .filter(|(agent, product, run)| {
                 let above = table.ancestors(agent.pid);
-                !agents
-                    .iter()
-                    .any(|(other, same)| same == product && above.contains(&other.pid))
+                !agents.iter().any(|(other, same, _)| {
+                    above.contains(&other.pid) && (same == product || *run == Run::OneShot)
+                })
             })
             .copied()
             .collect();
-        let [(found, product)] = outermost[..] else {
+        let [(front, product, run)] = outermost[..] else {
             return match (agents.is_empty(), refused) {
                 (true, Some(reason)) => refusal(reason),
                 _ => ForegroundRead::OtherProcess,
             };
         };
-        let above = table.ancestors(found.pid);
+        let above = table.ancestors(front.pid);
         let alone = members.iter().all(|member| {
-            member.pid == found.pid
-                || table.ancestors(member.pid).contains(&found.pid)
+            member.pid == front.pid
+                || table.ancestors(member.pid).contains(&front.pid)
                 || (wrappers.contains(&member.pid) && above.contains(&member.pid))
         });
         if !alone {
@@ -233,8 +235,8 @@ impl<P: ProcFs> GroupProbe<P> {
         // and the terminal's foreground did not move meanwhile.
         let still = self
             .fs
-            .stat(found.pid)
-            .is_ok_and(|now| now.start == found.start && now.group == me.foreground);
+            .stat(front.pid)
+            .is_ok_and(|now| now.start == front.start && now.group == me.foreground);
         let unmoved = self
             .fs
             .stat(shell.pid)
@@ -242,13 +244,7 @@ impl<P: ProcFs> GroupProbe<P> {
         if !(still && unmoved) {
             return ForegroundRead::OtherProcess;
         }
-        match CliId::new(product.id()) {
-            Some(cli) => ForegroundRead::Candidate(Candidate {
-                cli,
-                process: found.identity(),
-            }),
-            None => ForegroundRead::OtherProcess,
-        }
+        verified_read(product, run, front.identity())
     }
 
     /// The shell's own group is in front. A stopped process in its session,
@@ -264,7 +260,7 @@ impl<P: ProcFs> GroupProbe<P> {
         let agent_alive = jobs
             .iter()
             .take(MAX_INSPECTED)
-            .any(|p| matches!(self.kind(p.pid), Ok(Kind::Agent(_))));
+            .any(|p| matches!(self.kind(p.pid), Ok(Kind::Agent(_, Run::Session))));
         if agent_alive {
             ForegroundRead::Unavailable(Unavailable::Suspended)
         } else {
@@ -393,7 +389,7 @@ fn identify(
                 // A product that retitles itself shows only its title in
                 // `/proc/<pid>/cmdline` once started: its run cannot be
                 // verified past start-up, so it is never one here.
-                Kind::Agent(product) if retitles(product) => Kind::Other,
+                Kind::Agent(product, _) if retitles(product) => Kind::Other,
                 kind => kind,
             }
         }

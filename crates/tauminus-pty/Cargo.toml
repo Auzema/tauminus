@@ -53,6 +53,8 @@ windows-sys = { version = "0.101", features = ["Wdk_System_SystemServices", "Wdk
 
 [target.'cfg(windows)'.dev-dependencies]
 filedescriptor = "0.8.3"
+# The observer lab reads its own process's memory (ProcessStatus).
+windows-sys = { version = "0.101", features = ["Win32_System_ProcessStatus"] }
 
 [lints]
 workspace = true

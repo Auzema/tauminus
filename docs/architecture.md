@@ -1019,9 +1019,9 @@ fact not confirmed by the vendor's documentation or registry is `Unknown`.
 Agent CLIs started by hand in an ordinary shell are observed, not managed
 ([ADR 0051](adr/0051-passive-agent-observation.md)). A `ForegroundProbe`
 adapter reads batches of PTY roots in one pass and registers exit waits; it
-answers each root with one of five states (no foreground, other process,
-candidate, unavailable, failed), and its capability is separate from any
-read. `ObservationHub` in `tauminus-app` keeps at most one run per claimed
+answers each root with one of six states (no foreground, other process,
+candidate, one-shot, unavailable, failed), and its capability is separate
+from any read. `ObservationHub` in `tauminus-app` keeps at most one run per claimed
 pane, fences every report by the pane's run generation, gives managed
 agents exact precedence, and publishes coalesced, numbered upserts and
 removals that a consumer follows from a snapshot. The desktop serializes

@@ -18,6 +18,13 @@ fn sid(n: u64) -> SessionId {
     SessionId::new(n)
 }
 
+fn one_shot(cli: &str, pid: u32) -> ForegroundRead {
+    ForegroundRead::OneShot(Candidate {
+        cli: CliId::new(cli).unwrap(),
+        process: identity(pid),
+    })
+}
+
 fn agent(cli: &str, pid: u32) -> ForegroundRead {
     ForegroundRead::Candidate(Candidate {
         cli: CliId::new(cli).unwrap(),
@@ -166,6 +173,16 @@ impl Sim {
 
     fn agent(&self, session: u64) -> Option<String> {
         self.shown(session).map(|(cli, _)| cli)
+    }
+
+    /// The badge the pane shows instead of a run.
+    fn badge(&self, session: u64) -> Option<String> {
+        self.hub
+            .snapshot()
+            .badges
+            .into_iter()
+            .find(|badge| badge.session == sid(session))
+            .map(|badge| badge.cli.as_str().to_owned())
     }
 }
 
@@ -1854,4 +1871,191 @@ fn a_first_command_read_as_no_process_keeps_the_typed_line_waiting() {
         );
         assert_eq!(sim.agent(1).as_deref(), Some("codex"), "{label}");
     }
+}
+
+/// A verified product in front with no interactive evidence, as a CLI at a
+/// first-run question or sign-in: a badge, never a run. A fresh mode edge
+/// when its own screen starts finds the run, which replaces the badge, and
+/// the prompt's return takes it away.
+#[test]
+fn a_product_in_front_without_interactive_evidence_is_a_badge_until_its_run() {
+    let mut sim = Sim::new(Box::new(|_, at| {
+        if at < 9000 {
+            agent("codex", CODEX)
+        } else {
+            ForegroundRead::NoForeground
+        }
+    }));
+    sim.attach(local(1), false);
+    sim.run(100);
+    sim.evidence(1, Evidence::Submit);
+    sim.run(3000);
+    assert_eq!(sim.agent(1), None);
+    assert_eq!(sim.badge(1).as_deref(), Some("codex"));
+    assert!(sim.watches.is_empty(), "a badge has no exit wait");
+    // Its screen starts after the user answers.
+    sim.evidence(1, Evidence::Submit);
+    sim.evidence(1, Evidence::ModeEdge { fresh: true });
+    sim.run(6000);
+    assert_eq!(sim.agent(1).as_deref(), Some("codex"));
+    assert_eq!(sim.badge(1), None);
+}
+
+#[test]
+fn a_badge_goes_when_the_prompt_comes_back_or_another_program_runs() {
+    let mut sim = Sim::new(Box::new(|_, at| {
+        if at < 3000 {
+            agent("codex", CODEX)
+        } else {
+            ForegroundRead::NoForeground
+        }
+    }));
+    sim.attach(local(1), false);
+    sim.run(100);
+    sim.evidence(1, Evidence::Submit);
+    sim.run(2900);
+    assert_eq!(sim.badge(1).as_deref(), Some("codex"));
+    sim.run(3100);
+    sim.evidence(1, Evidence::PromptReturn);
+    sim.run(5000);
+    assert_eq!(sim.badge(1), None);
+    assert_eq!(sim.agent(1), None);
+
+    let mut sim = Sim::new(Box::new(|_, at| {
+        if at < 3000 {
+            agent("codex", CODEX)
+        } else {
+            ForegroundRead::OtherProcess
+        }
+    }));
+    sim.attach(local(1), false);
+    sim.run(100);
+    sim.evidence(1, Evidence::Submit);
+    sim.run(2900);
+    assert_eq!(sim.badge(1).as_deref(), Some("codex"));
+    sim.run(3100);
+    sim.evidence(1, Evidence::Submit);
+    sim.run(5000);
+    assert_eq!(sim.badge(1), None);
+}
+
+/// `claude -p` marks its pane while it runs, with no run and no row, and
+/// a shell that sends no marks still loses the badge when it ends: a pane
+/// with a badge is read again until it is gone, and only then.
+#[test]
+fn a_one_shot_run_is_a_badge_read_again_until_it_ends() {
+    let mut sim = Sim::new(Box::new(|_, at| {
+        if (100..7000).contains(&at) {
+            one_shot("claude-code", CLAUDE)
+        } else {
+            ForegroundRead::NoForeground
+        }
+    }));
+    sim.attach(local(1), false);
+    sim.run(100);
+    sim.evidence(1, Evidence::Submit);
+    sim.run(400);
+    assert_eq!(sim.badge(1).as_deref(), Some("claude-code"));
+    assert_eq!(sim.agent(1), None);
+    sim.run(6900);
+    assert_eq!(sim.badge(1).as_deref(), Some("claude-code"));
+    // No evidence when it ends: the recheck finds the prompt.
+    sim.run(7000 + BADGE_RECHECK_MS + 100);
+    assert_eq!(sim.badge(1), None);
+    // Gone, nothing is read any more.
+    let reads = sim.reads.len();
+    sim.run(20_000);
+    assert_eq!(sim.reads.len(), reads);
+}
+
+#[test]
+fn a_one_shot_below_a_run_changes_nothing() {
+    let mut sim = Sim::new(Box::new(|_, at| {
+        if (1000..3000).contains(&at) {
+            one_shot("codex", CODEX)
+        } else {
+            agent("claude-code", CLAUDE)
+        }
+    }));
+    sim.attach(local(1), true);
+    sim.run(900);
+    assert_eq!(sim.agent(1).as_deref(), Some("claude-code"));
+    sim.evidence(1, Evidence::Submit);
+    sim.run(4000);
+    assert_eq!(sim.agent(1).as_deref(), Some("claude-code"));
+    assert_eq!(sim.badge(1), None);
+    // The run is still tracked and waited on.
+    assert!(sim.watches.contains_key(&sid(1)));
+    assert!(sim.tracker.generation(sid(1)).is_some());
+}
+
+/// A badged pane whose reads fail, as a stopped job at the prompt, retries
+/// as usual and then stops reading until evidence.
+#[test]
+fn a_badge_whose_reads_fail_stops_reading_after_the_retries() {
+    let mut sim = Sim::new(Box::new(|_, at| {
+        if at < 3000 {
+            one_shot("claude-code", CLAUDE)
+        } else {
+            ForegroundRead::Unavailable(Unavailable::Suspended)
+        }
+    }));
+    sim.attach(local(1), false);
+    sim.run(100);
+    sim.evidence(1, Evidence::Submit);
+    sim.run(2900);
+    assert_eq!(sim.badge(1).as_deref(), Some("claude-code"));
+    sim.run(12_000);
+    let reads = sim.reads.len();
+    sim.run(30_000);
+    assert_eq!(
+        sim.reads.len(),
+        reads,
+        "an idle pane with a badge was polled"
+    );
+}
+
+/// A badge names the product in front: another one on a recheck takes it
+/// away, so it never names a CLI that left.
+#[test]
+fn another_product_on_a_recheck_takes_the_badge_away() {
+    let mut sim = Sim::new(Box::new(|_, at| {
+        if at < 4000 {
+            agent("goose", CODEX)
+        } else {
+            agent("amp", CLAUDE)
+        }
+    }));
+    sim.attach(local(1), false);
+    sim.run(100);
+    sim.evidence(1, Evidence::Submit);
+    sim.run(3000);
+    assert_eq!(sim.badge(1).as_deref(), Some("goose"));
+    sim.run(4000 + 2 * BADGE_RECHECK_MS);
+    assert_eq!(sim.badge(1), None);
+    assert_eq!(sim.agent(1), None);
+}
+
+/// Badged panes are read again together, one process list for all.
+#[test]
+fn badged_panes_are_rechecked_in_one_batch() {
+    let mut sim = Sim::new(Box::new(|_, _| one_shot("codex", CODEX)));
+    sim.attach(local(1), false);
+    sim.attach(local(2), false);
+    sim.run(100);
+    sim.evidence(1, Evidence::Submit);
+    sim.run(870);
+    sim.evidence(2, Evidence::Submit);
+    sim.run(6000);
+    assert_eq!(sim.badge(1).as_deref(), Some("codex"));
+    assert_eq!(sim.badge(2).as_deref(), Some("codex"));
+    let late = |s: u64| -> Vec<u64> {
+        sim.reads
+            .iter()
+            .filter(|(session, at)| *session == sid(s) && *at > 4000)
+            .map(|(_, at)| *at)
+            .collect()
+    };
+    assert_ne!(late(1), Vec::<u64>::new());
+    assert_eq!(late(1), late(2));
 }

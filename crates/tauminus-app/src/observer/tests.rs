@@ -477,7 +477,9 @@ fn apply_read(
             p.stale(session, generation).unwrap();
             generation
         }
-        ForegroundRead::OtherProcess | ForegroundRead::Candidate(_) => {
+        ForegroundRead::OtherProcess
+        | ForegroundRead::Candidate(_)
+        | ForegroundRead::OneShot(_) => {
             unreachable!("these tests bind through FakeProducer::found")
         }
     }

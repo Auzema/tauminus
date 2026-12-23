@@ -43,13 +43,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use tauminus_app::ports::{
-    Candidate, CliId, ExitCallback, ExitWatch, ExitWatchError, ForegroundProbe, ForegroundRead,
-    ObserverCapability, ProbeRoot, ProcessIdentity, ReadFailure, Unavailable,
+    ExitCallback, ExitWatch, ExitWatchError, ForegroundProbe, ForegroundRead, ObserverCapability,
+    ProbeRoot, ProcessIdentity, ReadFailure, Unavailable,
 };
 use tauminus_domain::agent_product::evidence;
 use tauminus_domain::agent_product::{AgentProduct, EntryKind, by_entry_point_ignoring_case};
 
-use super::identity::{Kind, agent, launcher, node, observed};
+use super::identity::{Kind, Run, agent, launcher, node, observed, verified_read};
 pub(crate) use super::roots::RootLease;
 use super::roots::{Roots, Shell};
 
@@ -170,10 +170,7 @@ impl<S: System> Probe<S> {
             return ForegroundRead::NoForeground;
         }
         match combine(found) {
-            Found::Agent(product, process) => match CliId::new(product.id()) {
-                Some(cli) => ForegroundRead::Candidate(Candidate { cli, process }),
-                None => ForegroundRead::OtherProcess,
-            },
+            Found::Agent(product, run, process) => verified_read(product, run, process),
             Found::Other => ForegroundRead::OtherProcess,
             Found::Refused(Refused::Denied) => {
                 ForegroundRead::Unavailable(Unavailable::AccessDenied)
@@ -252,7 +249,7 @@ impl Tree {
 /// What a chain below the root led to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Found {
-    Agent(AgentProduct, ProcessIdentity),
+    Agent(AgentProduct, Run, ProcessIdentity),
     Other,
     Refused(Refused),
 }
@@ -307,8 +304,8 @@ impl<S: System> Walk<'_, S> {
             self.system.signed_product(image)
         });
         Some(match kind {
-            Kind::Agent(product) => {
-                Found::Agent(product, ProcessIdentity::new(pid, inspected.created))
+            Kind::Agent(product, run) => {
+                Found::Agent(product, run, ProcessIdentity::new(pid, inspected.created))
             }
             Kind::Other => Found::Other,
             Kind::Wrapper if depth + 1 >= MAX_DEPTH => Found::Other,
@@ -354,9 +351,9 @@ fn combine(found: Vec<Found>) -> Found {
     let mut refused = None;
     for item in found {
         match item {
-            Found::Agent(product, process) => {
+            Found::Agent(product, run, process) => {
                 agents += 1;
-                agent = Some((product, process));
+                agent = Some((product, run, process));
             }
             Found::Other => other = true,
             Found::Refused(reason) => {
@@ -368,7 +365,7 @@ fn combine(found: Vec<Found>) -> Found {
         }
     }
     match (agent, agents, other, refused) {
-        (Some((product, process)), 1, false, None) => Found::Agent(product, process),
+        (Some((product, run, process)), 1, false, None) => Found::Agent(product, run, process),
         (None, _, _, Some(reason)) if !other => Found::Refused(reason),
         _ => Found::Other,
     }

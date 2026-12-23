@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use tauminus_domain::agent_product::AgentProduct;
 
 use super::*;
+use tauminus_app::ports::{Candidate, CliId};
 
 /// The product of an observed agent.
 fn product_of(read: &ForegroundRead) -> Option<AgentProduct> {
@@ -201,6 +202,13 @@ fn candidate(id: &str, pid: u32) -> ForegroundRead {
     })
 }
 
+fn one_shot(id: &str, pid: u32) -> ForegroundRead {
+    ForegroundRead::OneShot(Candidate {
+        cli: CliId::new(id).unwrap(),
+        process: ProcessIdentity::new(pid, 20 + u64::from(pid)),
+    })
+}
+
 #[test]
 fn stat_lines_parse_past_names_with_spaces_and_parentheses() {
     let line = "4242 (my (odd) name) S 100 4242 100 34816 4242 4194304 1 2 3 4 5 6 7 8 20 0 1 0 98765 1 2 3";
@@ -252,7 +260,7 @@ fn the_prompt_reads_no_foreground_and_each_install_reads_as_its_product() {
 }
 
 #[test]
-fn lookalikes_help_version_and_one_shot_runs_are_other_processes() {
+fn lookalikes_are_other_processes_and_one_shot_runs_one_shot_reads() {
     let fake = Fake::new();
     let (probe, lease) = probe(&fake);
     for (executable, arguments) in [
@@ -264,14 +272,6 @@ fn lookalikes_help_version_and_one_shot_runs_are_other_processes() {
         ("/usr/bin/python3", "python3 claude.py"),
         // Node running something else.
         (NODE, "node /home/me/claude/cli.js"),
-        // One-shot commands of the real binaries.
-        (CLAUDE, "claude --version"),
-        (CLAUDE, "claude -p hello"),
-        (CLAUDE, "claude --help"),
-        (CLAUDE, "claude mcp list"),
-        (CODEX, "codex --version"),
-        (CODEX, "codex exec hello"),
-        (CODEX, "codex login"),
     ] {
         fake.job(300, SHELL, 300, executable, arguments);
         fake.front(300);
@@ -282,6 +282,43 @@ fn lookalikes_help_version_and_one_shot_runs_are_other_processes() {
         );
         fake.remove(300);
     }
+    // One-shot commands of the real binaries: the product, never a run.
+    for (executable, arguments, cli) in [
+        (CLAUDE, "claude --version", "claude-code"),
+        (CLAUDE, "claude -p hello", "claude-code"),
+        (CLAUDE, "claude --help", "claude-code"),
+        (CLAUDE, "claude mcp list", "claude-code"),
+        (CODEX, "codex --version", "codex"),
+        (CODEX, "codex exec hello", "codex"),
+        (CODEX, "codex login", "codex"),
+    ] {
+        fake.job(300, SHELL, 300, executable, arguments);
+        fake.front(300);
+        assert_eq!(read(&probe, &lease), one_shot(cli, 300), "{arguments}");
+        fake.remove(300);
+    }
+}
+
+/// Another product's one-shot command the agent runs as a tool, as an MCP
+/// server or `codex exec`, is part of the agent's run.
+#[test]
+fn another_products_one_shot_below_an_agent_is_its_tool() {
+    let fake = Fake::new();
+    let (probe, lease) = probe(&fake);
+    fake.job(300, SHELL, 300, CLAUDE, "claude");
+    fake.job(301, 300, 300, CODEX, "codex mcp-server");
+    fake.front(300);
+    assert_eq!(read(&probe, &lease), candidate("claude-code", 300));
+    fake.remove(301);
+    fake.job(302, 300, 300, CODEX, "codex exec hello");
+    assert_eq!(read(&probe, &lease), candidate("claude-code", 300));
+    // An interactive agent below another product's one-shot is still two.
+    fake.remove(302);
+    fake.remove(300);
+    fake.job(303, SHELL, 303, CLAUDE, "claude -p hello");
+    fake.job(304, 303, 303, CODEX, "codex");
+    fake.front(303);
+    assert_eq!(read(&probe, &lease), ForegroundRead::OtherProcess);
 }
 
 #[test]

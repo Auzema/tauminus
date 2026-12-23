@@ -6,6 +6,7 @@
 //! process. The adapters find the image and arguments; the evidence slots
 //! (#1061) decide what they prove.
 
+use tauminus_app::ports::{Candidate, CliId, ForegroundRead, ProcessIdentity};
 use tauminus_domain::agent_product::evidence::{self, NodeRole, Presence};
 use tauminus_domain::agent_product::{
     AgentProduct, EntryKind, by_entry_point, by_entry_point_ignoring_case,
@@ -14,7 +15,7 @@ use tauminus_domain::agent_product::{
 /// What a process is, by its own evidence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
-    Agent(AgentProduct),
+    Agent(AgentProduct, Run),
     /// Something an agent may run below: a shell, a shim's `cmd.exe`, or
     /// Node running Codex's script, whose native child is the agent.
     Wrapper,
@@ -61,16 +62,37 @@ pub(crate) fn observed(
     })
 }
 
-/// A run of `product`, unless its arguments run a one-shot command from
-/// its slot. What is not listed is taken as interactive, and the observer
-/// still needs a run's own interactive evidence.
+/// How a verified product runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Run {
+    /// What is not listed as one-shot: taken as interactive, and the
+    /// observer still needs a run's own interactive evidence.
+    Session,
+    /// A one-shot command from its slot: never a run, only a badge.
+    OneShot,
+}
+
+/// A run of `product`, a one-shot one when its arguments run a one-shot
+/// command from its slot.
 pub(crate) fn agent(product: AgentProduct, arguments: &[String]) -> Kind {
     let one_shot = evidence::of(product)
         .and_then(|e| e.presence)
         .is_some_and(|presence| presence.one_shot.matches(arguments));
-    if one_shot {
-        Kind::Other
-    } else {
-        Kind::Agent(product)
+    Kind::Agent(product, if one_shot { Run::OneShot } else { Run::Session })
+}
+
+/// The read for a verified `product` alone in front as `process`.
+pub(crate) fn verified_read(
+    product: AgentProduct,
+    run: Run,
+    process: ProcessIdentity,
+) -> ForegroundRead {
+    let Some(cli) = CliId::new(product.id()) else {
+        return ForegroundRead::OtherProcess;
+    };
+    let candidate = Candidate { cli, process };
+    match run {
+        Run::Session => ForegroundRead::Candidate(candidate),
+        Run::OneShot => ForegroundRead::OneShot(candidate),
     }
 }

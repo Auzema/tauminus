@@ -38,7 +38,9 @@
 //! [`COALESCE_MS`] of each other leave together, one process list for the
 //! batch. The first idle read is inconclusive; the window stops at a bound
 //! run, a verified prompt return, or its last probe. Nothing reads an idle
-//! shell outside a window.
+//! shell outside a window, except a pane with a badge: it has no exit
+//! wait, so it is read again every [`BADGE_RECHECK_MS`], on a grid all such
+//! panes share, until a read takes the badge away or a read fails.
 //!
 //! Each pane has a read budget, so no stream of evidence reads without a
 //! limit. A boundary on a fresh run, and any evidence for a run whose exit
@@ -110,9 +112,11 @@ use tauminus_domain::SessionId;
 
 use super::{Batch, Rebound, Rejected, RunStatus};
 use crate::ports::{
-    Candidate, ExitWatchError, ForegroundRead, ProbeRoot, ProcessIdentity, RunGeneration,
+    Candidate, CliId, ExitWatchError, ForegroundRead, ProbeRoot, ProcessIdentity, RunGeneration,
 };
 
+/// How often a pane with a badge is read again, in milliseconds.
+pub const BADGE_RECHECK_MS: u64 = 2000;
 /// Probes after evidence, in milliseconds.
 pub const PROBES_MS: [u64; 4] = [150, 550, 1300, 2000];
 /// A confirming read after a first sample, when the window has none sooner.
@@ -204,6 +208,10 @@ pub enum Action {
 struct Pane {
     root: ProbeRoot,
     generation: RunGeneration,
+    /// The product recognized in front with no interactive evidence: the
+    /// pane shows its badge, not a run, until a read finds it gone or its
+    /// run is found.
+    badge: Option<CliId>,
     /// When reads fall due, earliest first.
     due: Vec<u64>,
     /// The ticket of the read in flight, if any.
@@ -272,6 +280,7 @@ impl Pane {
         Self {
             root,
             generation,
+            badge: None,
             due: Vec::new(),
             in_flight: None,
             window: None,
@@ -483,6 +492,8 @@ impl Pane {
     /// A new generation: everything looked for under the old one goes.
     fn advance(&mut self, generation: RunGeneration) {
         self.generation = generation;
+        // The hub drops the badge with the generation.
+        self.badge = None;
         self.due.clear();
         self.in_flight = None;
         self.window = None;
@@ -537,6 +548,13 @@ impl Pane {
         self.interactive = None;
         self.last_edge = None;
         self.seen = None;
+        if self.badge.is_some() && self.failures == 0 {
+            // A badge has no exit wait, and a shell without marks says
+            // nothing when its program ends: read again until it is gone.
+            // On a grid, so the badged panes are read in one batch. A read
+            // that fails retries as usual and then waits for evidence.
+            self.at((now / BADGE_RECHECK_MS + 1) * BADGE_RECHECK_MS);
+        }
     }
 }
 
@@ -814,6 +832,11 @@ impl RunTracker {
             ForegroundRead::NoForeground => {
                 pane.failures = 0;
                 pane.pending = None;
+                if pane.badge.take().is_some()
+                    && let Err(rejected) = batch.recognize(session, pane.generation, None)
+                {
+                    return self.lost(session, rejected);
+                }
                 if pane.bound.is_some() {
                     // A verified prompt return ends the run.
                     match batch.advance(session, pane.generation) {
@@ -828,8 +851,21 @@ impl RunTracker {
                 }
                 // Otherwise the first idle is inconclusive: the window goes on.
             }
-            ForegroundRead::OtherProcess => {
+            ForegroundRead::OtherProcess | ForegroundRead::OneShot(_) => {
                 pane.seen = Some(probe.issued);
+                let badge = match read {
+                    ForegroundRead::OneShot(one_shot) => Some(one_shot.cli),
+                    _ => None,
+                };
+                if pane.bound.is_none()
+                    && pane.badge != badge
+                    && let Err(rejected) = batch.recognize(session, pane.generation, badge.clone())
+                {
+                    return self.lost(session, rejected);
+                }
+                if pane.bound.is_none() {
+                    pane.badge = badge;
+                }
                 if pane.stale_run() {
                     // Perhaps the run's own tool in front: keep retrying.
                     let watch = pane.watch_missing;
@@ -872,6 +908,16 @@ impl RunTracker {
             return Ok(Vec::new());
         };
         let mut actions = Vec::new();
+        if pane
+            .badge
+            .as_ref()
+            .is_some_and(|badge| *badge != candidate.cli)
+        {
+            // Another product in front: the badge's CLI is gone. The new
+            // one gets its own badge once confirmed.
+            batch.recognize(session, pane.generation, None)?;
+            pane.badge = None;
+        }
         if let Some((process, stale)) = &mut pane.bound {
             if *process == candidate.process {
                 // The run is still in front: freshen it and stop reading.
@@ -913,6 +959,8 @@ impl RunTracker {
         if confirmed && pane.interactive.is_some() {
             let status = RunStatus::found(candidate.cli.clone());
             batch.report(session, pane.generation, candidate.process, status)?;
+            // The run replaces the badge in the hub.
+            pane.badge = None;
             pane.bound = Some((candidate.process, false));
             pane.found = now;
             pane.pending = None;
@@ -924,6 +972,14 @@ impl RunTracker {
                 process: candidate.process,
             });
             return Ok(actions);
+        }
+        if confirmed && pane.badge.as_ref() != Some(&candidate.cli) {
+            // A verified product in front with no interactive evidence: a
+            // one-shot, or a first screen (a question, sign-in) that turns
+            // no mode on. Its badge marks the pane and grants nothing; a
+            // fresh mode edge later still finds the run, which replaces it.
+            batch.recognize(session, pane.generation, Some(candidate.cli.clone()))?;
+            pane.badge = Some(candidate.cli.clone());
         }
         let same = pane
             .pending

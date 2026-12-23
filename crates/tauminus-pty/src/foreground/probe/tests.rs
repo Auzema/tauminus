@@ -6,6 +6,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
+use tauminus_app::ports::{Candidate, CliId};
 
 const PWSH: &str = r"C:\Program Files\PowerShell\7\pwsh.exe";
 const CMD: &str = r"C:\Windows\System32\cmd.exe";
@@ -124,6 +125,13 @@ fn candidate(cli: &str, pid: u32, created: u64) -> ForegroundRead {
     })
 }
 
+fn one_shot(cli: &str, pid: u32, created: u64) -> ForegroundRead {
+    ForegroundRead::OneShot(Candidate {
+        cli: CliId::new(cli).unwrap(),
+        process: ProcessIdentity::new(pid, created),
+    })
+}
+
 #[test]
 fn an_idle_shell_has_nothing_in_front() {
     let fake = Arc::new(Fake::new());
@@ -192,7 +200,7 @@ fn the_old_npm_claude_code_runs_in_node_itself() {
     assert_eq!(read(&probe, &lease), candidate("claude-code", 200, 20));
     fake.remove(200);
     fake.add(201, 100, 21, NODE, &format!("\"{CLAUDE_JS}\" --version"));
-    assert_eq!(read(&probe, &lease), ForegroundRead::OtherProcess);
+    assert_eq!(read(&probe, &lease), one_shot("claude-code", 201, 21));
 }
 
 #[test]
@@ -251,11 +259,11 @@ fn a_same_name_program_or_an_interpreter_is_another_process() {
     fake.remove(303);
     // A helper or app server named in the catalog is still one-shot.
     fake.add(304, 100, 34, CODEX, "app-server");
-    assert_eq!(read(&probe, &lease), ForegroundRead::OtherProcess);
+    assert_eq!(read(&probe, &lease), one_shot("codex", 304, 34));
 }
 
 #[test]
-fn one_shot_invocations_are_never_candidates() {
+fn one_shot_invocations_are_one_shot_reads_never_candidates() {
     for (image, arguments) in [
         (CLAUDE, "--version"),
         (CLAUDE, "-v"),
@@ -278,9 +286,14 @@ fn one_shot_invocations_are_never_candidates() {
         let fake = Arc::new(Fake::new());
         let (probe, lease) = probe_with_shell(&fake);
         fake.add(300, 100, 30, image, arguments);
+        let cli = if image == CLAUDE {
+            "claude-code"
+        } else {
+            "codex"
+        };
         assert_eq!(
             read(&probe, &lease),
-            ForegroundRead::OtherProcess,
+            one_shot(cli, 300, 30),
             "{image} {arguments}"
         );
     }
@@ -487,6 +500,20 @@ fn every_slot_case_reads_as_its_fixture_says() {
             let run = |at: usize| candidate(product.id(), pid(at), created(at));
             match expect {
                 Expect::Run(at) => assert_eq!(read(&probe, &lease), run(at), "{what}"),
+                // The product's own one-shot commands read as one-shot,
+                // everything else as another process: never a run.
+                Expect::Other
+                    if matches!(
+                        case.check,
+                        evidence::Check::HelpVersion | evidence::Check::LongOneShot
+                    ) =>
+                {
+                    let read = read(&probe, &lease);
+                    assert!(
+                        matches!(&read, ForegroundRead::OneShot(c) if c.cli.as_str() == product.id()),
+                        "{what}: {read:?}"
+                    );
+                }
                 Expect::Other => {
                     assert_eq!(read(&probe, &lease), ForegroundRead::OtherProcess, "{what}");
                 }

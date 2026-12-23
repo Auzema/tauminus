@@ -110,13 +110,14 @@ legacy path.
   callback. The fake's watch waits for a running callback too, so a test
   catches a violation.
 
-A read has five states:
+A read has six states:
 
 | State | Meaning | Observer |
 |---|---|---|
 | `NoForeground` | The shell waits at its prompt with no stopped job in its session | A verified end of the pane's run |
-| `OtherProcess` | Something runs that is no verified agent: a helper, a one-shot command, a generic interpreter, an ambiguous job, a same-name executable | Binds nothing and never ends a run: an agent's own tools run in front of it |
+| `OtherProcess` | Something runs that is no verified agent: a helper, a generic interpreter, an ambiguous job, a same-name executable | Binds nothing and never ends a run: an agent's own tools run in front of it |
 | `Candidate` | A known CLI with a verified identity | Binds a run under its confirmation rule |
+| `OneShot` | A known CLI with a verified identity running a one-shot command from its slot (`claude -p`, `codex exec`, `--version`) | As `OtherProcess` for a pane with a run; the product's badge on a pane without one |
 | `Unavailable(reason)` | Could not look: access denied, root unknown, disconnected, suspended (including a stopped job) | Keeps the run, stale; retries |
 | `Failed(failure)` | The system call failed: snapshot or identity query | As `Unavailable`, counted as an error |
 
@@ -237,9 +238,11 @@ desktop-local: not synced, not sent to a paired phone, not stored.
 
 ### Badges
 
-A product whose adapter is not verified yet (Gemini CLI, OpenCode, Hermes,
-Pi, OMP and Cursor today) is recognized by name only. The producer records
-it with `Batch::recognize(session, generation, cli)`; `None` clears it. A
+A badge marks a pane where a verified product runs without a row. The
+passive observer records one when two reads confirm a candidate but the run
+has no interactive evidence (see Limits), with
+`Batch::recognize(session, generation, cli)`; a later read of the prompt or
+another program clears it with `None`. A
 badge is not a run: it has no observation id, activity, revision or row,
 so it reaches no list, control, grant or notification, and nothing can
 start an observed session from it. A pane shows a run or a badge, never
@@ -355,12 +358,25 @@ within 2 s of its evidence and must show within 3 s.
 
 A row also needs the run's own interactive evidence: a mode the program
 turns on after the submit. A CLI that opens with a plain line prompt, as a
-first-run question or a sign-in start, turns on none, so the probe names it
-but no row shows until its own screen starts and turns a mode on. The
-observer lab met this on Windows with Hermes, Goose, Cline, Amp, Cursor CLI
-and Kiro CLI on a machine where they were not set up; the products that
-started their screen at once showed in every start
-(`docs/testing/agents/`).
+first-run question or a sign-in start, turns on none. The observer lab met
+this on Windows with Hermes, Goose, Cline, Amp, Cursor CLI and Kiro CLI on
+a machine where they were not set up (`docs/testing/agents/`). Such a run,
+confirmed by two reads, gets the product's badge (#1145): the tab shows
+the product, the Agents list shows nothing, and nothing is granted. When
+its own screen starts and turns a mode on, the run is found and replaces
+the badge; a read that finds the prompt or another program in front takes
+the badge away. A one-shot run (`claude -p`) gets the badge at its first
+`OneShot` read, while it runs. A badge has no exit wait, and a shell
+without marks says nothing when its program ends, so a pane with a badge
+is read again every 2 s, on a grid every such pane shares, until a read
+takes the badge away; reads that fail retry as usual and then wait for
+evidence. Another product found in front takes the badge away too. A
+product's one-shot command below an agent, as an MCP server it starts, is
+that agent's tool and part of its run. Badges come from the reads
+after a submit, so a CLI whose first screen appears after the last planned
+probe (2 s), as a start delayed by a command before it, gets none: the lab
+badged 18 of 18 plain starts of the six CLIs above and none of the 18 starts
+delayed by 2.5 s.
 
 Two scenarios test a late read: "late read after reset" and "out-of-order
 read". Each slows the read that would confirm the agent under the epic's

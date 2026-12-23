@@ -912,8 +912,8 @@ pub enum ForegroundRead {
     /// [`Unavailable::Suspended`] instead, since the stopped process lives.
     NoForeground,
     /// Something runs in front of the root that is no agent CLI the adapter
-    /// verified: another program, a helper, a one-shot command, a generic
-    /// interpreter, an ambiguous background job or a same-name executable.
+    /// verified: another program, a helper, a generic interpreter, an
+    /// ambiguous background job or a same-name executable.
     /// Never ends a run: an agent's own tools run in front of it. Only
     /// `NoForeground`, a verified exit or a candidate with another identity
     /// does.
@@ -921,6 +921,11 @@ pub enum ForegroundRead {
     /// An agent CLI runs in front of the root with a verified identity. Only
     /// a candidate: the observer binds a run under its own confirmation rule.
     Candidate(Candidate),
+    /// A verified agent CLI runs a one-shot command from its slot in front
+    /// of the root (`claude -p`, `codex exec`, `--version`). Never a run:
+    /// like [`OtherProcess`](Self::OtherProcess) for a run the pane has,
+    /// and the product's badge on a pane with none.
+    OneShot(Candidate),
     /// The adapter could not look this time, for an expected reason.
     /// Transient: the observer keeps the run it had, marked stale, and
     /// retries. Never an exit.
