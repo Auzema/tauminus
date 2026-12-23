@@ -257,7 +257,7 @@ pub const SUPERVISED_CODEX_VERSIONS: &[&str] = &[
 /// own `/status` offline: `--dangerously-bypass-approvals-and-sandbox` shows
 /// Full Access over a read-only or on-request config file, over `--sandbox`
 /// and over a `-c approval_policy` override, and Codex itself refuses it with
-/// `--ask-for-approval`. 0.154.0 and 0.179.0 passed it on Linux x86-64;
+/// `--ask-for-approval`. 0.154.0, 0.179.0 and 0.180.0 passed it on Linux x86-64;
 /// the releases before 0.179.0 were eligible through the supervised list and
 /// stay so. 0.176.0 to 0.178.x were never checked and stay excluded.
 pub const YOLO_CODEX_VERSIONS: &[&str] = &[
@@ -266,7 +266,7 @@ pub const YOLO_CODEX_VERSIONS: &[&str] = &[
     "0.156.1", "0.157.0", "0.157.1", "0.158.0", "0.159.0", "0.159.1", "0.159.2", "0.159.3",
     "0.160.0", "0.160.1", "0.161.0", "0.162.0", "0.162.1", "0.163.0", "0.164.0", "0.165.0",
     "0.166.0", "0.167.0", "0.167.1", "0.167.2", "0.168.0", "0.169.0", "0.169.1", "0.170.0",
-    "0.171.0", "0.172.0", "0.173.0", "0.174.0", "0.175.0", "0.179.0",
+    "0.171.0", "0.172.0", "0.173.0", "0.174.0", "0.175.0", "0.179.0", "0.180.0",
 ];
 
 /// First argument before `--` that cannot run the pinned interactive Codex

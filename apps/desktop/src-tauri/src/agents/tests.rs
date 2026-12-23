@@ -1200,9 +1200,9 @@ pub(super) mod runtime {
             ),
             // A future release, a pre-release and a release never checked.
             (
-                vec![found_probe("codex", Some("0.180.0"))],
+                vec![found_probe("codex", Some("0.181.0"))],
                 json!([]),
-                json!([{"id":"codex","name":"Codex","version":"0.180.0","reason":"unverifiedVersion"}]),
+                json!([{"id":"codex","name":"Codex","version":"0.181.0","reason":"unverifiedVersion"}]),
             ),
             (
                 vec![found_probe("codex", Some("0.179.0-alpha.1"))],
@@ -1241,7 +1241,7 @@ pub(super) mod runtime {
         }
 
         // A failed scan lists nothing either way.
-        let mut failed = found_probe("codex", Some("0.180.0"));
+        let mut failed = found_probe("codex", Some("0.181.0"));
         failed.status = CheckStatus::Failed;
         let facts = HostInventory {
             probes: vec![failed],
@@ -1265,7 +1265,7 @@ pub(super) mod runtime {
         );
 
         // An excluded tool cannot be granted, and asks for no consent.
-        let facts = scanned(vec![found_probe("codex", Some("0.180.0"))]);
+        let facts = scanned(vec![found_probe("codex", Some("0.181.0"))]);
         tauri::async_runtime::block_on(inventory.put(&HostRef::Local, &facts, 21)).unwrap();
         let refused = call(
             &app,

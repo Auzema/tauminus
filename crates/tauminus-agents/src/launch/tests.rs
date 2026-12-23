@@ -734,14 +734,15 @@ fn interactive_normal_uses_the_cli_policy_and_yolo_requires_a_verified_release()
     }
 }
 
-/// YOLO for Codex follows its own verified list: 0.179.0 passed the YOLO
-/// fixture and is offered, though the supervised launcher and the helper
+/// YOLO for Codex follows its own verified list: 0.179.0 and 0.180.0 passed
+/// the YOLO fixture and are offered, though the supervised launcher and the helper
 /// still refuse it; a release between the lists or after them is not
 /// (#1040). Each blocker says why.
 #[test]
 fn yolo_says_why_a_found_tool_is_not_offered() {
     use tauminus_domain::agent_launch::{SUPERVISED_CODEX_VERSIONS, YOLO_CODEX_VERSIONS};
     assert!(!SUPERVISED_CODEX_VERSIONS.contains(&"0.179.0"));
+    assert!(!SUPERVISED_CODEX_VERSIONS.contains(&"0.180.0"));
     for version in SUPERVISED_CODEX_VERSIONS {
         assert!(YOLO_CODEX_VERSIONS.contains(version), "{version} lost YOLO");
     }
@@ -757,9 +758,10 @@ fn yolo_says_why_a_found_tool_is_not_offered() {
             Some("0.176.0"),
             Some(YoloBlocker::UnverifiedVersion),
         ),
+        (AgentCli::Codex, Some("0.180.0"), None),
         (
             AgentCli::Codex,
-            Some("0.180.0"),
+            Some("0.181.0"),
             Some(YoloBlocker::UnverifiedVersion),
         ),
         (
