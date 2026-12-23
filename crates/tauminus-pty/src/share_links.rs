@@ -304,6 +304,31 @@ pub fn resolve(path: &str, links: &dyn Links) -> io::Result<Place> {
     }
 }
 
+/// Whether `path`, an absolute path on This computer, is or lies below a
+/// network share once its links are followed, read through handles with
+/// nothing followed, as a root's open reads it. For a check before
+/// something that opens the path by name; that open can still meet a link
+/// swapped in after the check, which only an open through the walk's own
+/// handles rules out.
+///
+/// # Errors
+/// As [`resolve`]. On systems other than Windows, `Unsupported`: there is
+/// no Windows path on This computer to check.
+pub fn reaches_network(path: &str) -> io::Result<bool> {
+    #[cfg(windows)]
+    {
+        crate::local_fs::reaches_network(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "a Windows path is only read on Windows",
+        ))
+    }
+}
+
 /// Where the names in `relative`, below `base`, lead, checked before
 /// anything follows them: [`Place::Network`] when they reach a network
 /// share that `base` is not on. `base` is a folder whose own links are

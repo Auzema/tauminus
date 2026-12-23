@@ -67,6 +67,8 @@ fn check_copy_name(name: &OsStr) -> std::io::Result<()> {
 
 #[cfg(windows)]
 pub(crate) use platform::create_private_directory;
+#[cfg(windows)]
+pub(crate) use platform::reaches_network;
 #[cfg(all(windows, test))]
 pub(crate) use platform::tests::{git_test_dacl, git_test_link_count, set_test_dacl};
 

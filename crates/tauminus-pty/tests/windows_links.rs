@@ -25,7 +25,7 @@ use std::time::Duration;
 
 use tauminus_app::ports::{EntryKind, FsError, ProjectFs};
 use tauminus_pty::LocalProjectFs;
-use tauminus_pty::share_links::reparse_target;
+use tauminus_pty::share_links::{reaches_network, reparse_target};
 
 const GENERIC_WRITE: u32 = 0x4000_0000;
 const FILE_READ_ATTRIBUTES: u32 = 0x80;
@@ -332,6 +332,7 @@ fn plain_project_opens_through_handles_and_matches_std() {
          FILE_READ_ATTRIBUTES parent handle does not work",
     );
     assert_eq!(canonicalize(&fs, project).unwrap(), std_canonical(project));
+    assert!(!reaches_network(project.to_str().unwrap()).unwrap());
     assert_eq!(
         canonicalize(&fs, &project.join("real")).unwrap(),
         std_canonical(&project.join("real"))
@@ -500,6 +501,13 @@ fn symlink_to_a_share_inside_the_project_is_refused() {
     let hop = fixture.project.join("hop");
     assert!(dir_symlink(CASE, &hop, Path::new("share")));
     let fs = bind(&fixture.project).expect("the project itself is local");
+    for path in [&share, &share.join("deeper"), &hop] {
+        assert!(
+            reaches_network(path.to_str().unwrap()).unwrap(),
+            "the inspector's check let {} through",
+            path.display()
+        );
+    }
     assert_share_refused(canonicalize(&fs, &share), "canonicalize the link");
     assert_share_refused(
         canonicalize(&fs, &share.join("deeper")),
@@ -540,6 +548,7 @@ fn junction_to_a_share_inside_the_project_is_refused() {
         return;
     }
     let fs = bind(&fixture.project).expect("the project itself is local");
+    assert!(reaches_network(share.to_str().unwrap()).unwrap());
     assert_share_refused(canonicalize(&fs, &share), "canonicalize the junction");
     assert_share_refused(
         canonicalize(&fs, &share.join("deeper")),

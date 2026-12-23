@@ -1111,6 +1111,13 @@ fn open_walked(
     }
 }
 
+/// Whether `path` leads to a network share once its links are followed,
+/// walked through handles as [`Root::open`] walks it, nothing followed.
+pub(crate) fn reaches_network(path: &str) -> io::Result<bool> {
+    let links = HandleLinks::default();
+    Ok(share_links::resolve(path, &links)? == Place::Network)
+}
+
 /// Reads links for the share walk through handles. Each name is opened
 /// relative to the handle of the folder before it, never following a link,
 /// and a link is read from its own handle, so the place the walk ends on is

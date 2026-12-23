@@ -34,7 +34,7 @@ use crate::ipc::{CommandError, ErrorCode, OutputChunk};
 use tauminus_app::ports::FsError;
 use tauminus_app::{ProjectFilesError, ProjectScope};
 use tauminus_domain::{HostPath, HostRef, OsFamily};
-use tauminus_pty::share_links::{DiskLinks, reaches_network};
+use tauminus_pty::share_links::reaches_network;
 use tauri::ipc::Channel;
 
 const NETWORK_REFUSED: &str = "A network share is not shown from a shell's folder.";
@@ -117,7 +117,7 @@ async fn local_share(root: &ProjectScope, path: &str) -> Result<bool, CommandErr
         .unwrap_or_else(|_| root.root.clone())
         .as_str()
         .to_owned();
-    tauri::async_runtime::spawn_blocking(move || reaches_network(&path, &DiskLinks))
+    tauri::async_runtime::spawn_blocking(move || reaches_network(&path))
         .await
         .map_err(unavailable)?
         .map_err(|error| {
