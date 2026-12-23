@@ -333,7 +333,17 @@ impl Terminator for PtyTerminator {
 
 /// Whether a shell's processes are this machine's to observe: a terminal the
 /// user types in, not a transport client (it asks for no shell integration)
-/// and not WSL, whose processes live in another kernel's tree.
+/// and not WSL, whose processes live in another kernel's tree (#1053).
+///
+/// WSL starts from `wsl.exe`, from the `bash.exe` Windows ships (in
+/// `System32`, `SysWOW64` or `Sysnative`, or the bare name, as
+/// [`integration::wsl_bash`] reads it), and from a distro's launcher such
+/// as `ubuntu.exe`. Distro launchers and `bash.exe` are app execution
+/// aliases in `WindowsApps`, so no alias there gets a root except
+/// PowerShell's own. This machine sees only that launcher: a Linux run's
+/// identity would need a reader inside the distro, which the observer never
+/// starts, so a WSL pane has no root and stays on the legacy path with
+/// [`UnsupportedReason::Remote`].
 #[cfg(any(windows, test))]
 fn observable(shell: &LocalShell) -> bool {
     if !shell.integration {
@@ -345,11 +355,13 @@ fn observable(shell: &LocalShell) -> bool {
     let lower = program.to_ascii_lowercase().replace('/', "\\");
     let name = lower.rsplit('\\').next().unwrap_or_default();
     let stem = name.strip_suffix(".exe").unwrap_or(name);
-    let system = lower.contains("\\system32\\") || lower.contains("\\sysnative\\");
-    !(matches!(
+    let transport = matches!(
         stem,
         "wsl" | "wslhost" | "ssh" | "mosh-client" | "plink" | "telnet"
-    ) || (stem == "bash" && system))
+    );
+    let wsl_bash = stem == "bash" && integration::wsl_bash(&lower);
+    let alias = lower.contains("\\windowsapps\\") && !matches!(stem, "pwsh" | "powershell");
+    !(transport || wsl_bash || alias)
 }
 
 /// The process adapter for This computer's shells (ADR 0051): the one the

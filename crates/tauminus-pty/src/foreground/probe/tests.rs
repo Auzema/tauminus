@@ -504,3 +504,25 @@ fn command_lines_split_as_the_c_runtime_does() {
         assert_eq!(split_command_line(line), want, "{line}");
     }
 }
+
+/// WSL typed inside a local shell (#1053): this machine sees only the
+/// launcher, so nothing below it is ever a candidate, whatever its
+/// arguments name, and its children are never opened.
+#[test]
+fn wsl_below_a_shell_is_never_a_candidate() {
+    const WSL: &str = r"C:\Windows\System32\wsl.exe";
+    let fake = Arc::new(Fake::new());
+    let (probe, lease) = probe_with_shell(&fake);
+    fake.add(200, 100, 20, WSL, "-d Ubuntu -- claude");
+    assert_eq!(read(&probe, &lease), ForegroundRead::OtherProcess);
+    // A Windows binary WSL interop starts below it, even a signed one.
+    fake.add(201, 200, 21, CLAUDE, "");
+    let before = fake.inspections.load(Ordering::Relaxed);
+    assert_eq!(read(&probe, &lease), ForegroundRead::OtherProcess);
+    // The shell, and the launcher only to see it is a live child: never
+    // its arguments, and never what runs below it.
+    assert_eq!(fake.inspections.load(Ordering::Relaxed) - before, 2);
+    fake.remove(201);
+    fake.remove(200);
+    assert_eq!(read(&probe, &lease), ForegroundRead::NoForeground);
+}

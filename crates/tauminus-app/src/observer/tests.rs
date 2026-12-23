@@ -1086,3 +1086,61 @@ fn the_fixture_scenarios_hold_the_contract_and_carry_no_process_id() {
     let shown = format!("{:?}", hub.hub);
     assert!(shown.starts_with("ObservationHub"), "{shown}");
 }
+
+/// WSL panes (#1053). This machine sees only `wsl.exe` or a distro
+/// launcher, so the local adapter mints no probe root for them: each claims
+/// the legacy path with `Remote`, holds no row, and never takes a run that a
+/// report, a reused id or another distro's equal pid names.
+#[test]
+fn wsl_panes_hold_no_rows_and_never_take_another_panes_run() {
+    let wsl = |session| PaneAttach {
+        root: None,
+        ..local(session)
+    };
+    let p = FakeProducer::new();
+    let mut stream = p.hub.subscribe();
+    // Two distros' panes and a Windows shell. Each kernel has its own pids,
+    // so the same number can name a process in all three.
+    let remote = DetectorClaim::Legacy(UnsupportedReason::Remote);
+    assert_eq!(p.hub.claim(wsl(1)), remote);
+    assert_eq!(p.hub.claim(wsl(2)), remote);
+    let windows = p.attach(3);
+    let run = p.found(3, windows, "codex", 42).unwrap();
+    for session in [1, 2] {
+        for generation in [RunGeneration::new(1), windows] {
+            assert_eq!(
+                p.found(session, generation, "codex", 42),
+                Err(Rejected::UnknownSession)
+            );
+            assert_eq!(p.stale(session, generation), Err(Rejected::UnknownSession));
+        }
+    }
+    let rows = p.hub.snapshot().rows;
+    assert_eq!(
+        rows.iter().map(|r| (r.id, r.session)).collect::<Vec<_>>(),
+        [(run, sid(3))]
+    );
+
+    // A restart reuses the session ids: still no root, still no row, and a
+    // report from before the restart is refused.
+    p.hub.release(sid(1));
+    p.hub.release(sid(2));
+    assert_eq!(p.hub.claim(wsl(1)), remote);
+    assert_eq!(p.hub.claim(wsl(2)), remote);
+    assert_eq!(
+        p.found(1, windows, "claude-code", 42),
+        Err(Rejected::UnknownSession)
+    );
+
+    // A managed launch into WSL keeps its managed controls.
+    let managed_wsl = PaneAttach {
+        managed: true,
+        ..wsl(4)
+    };
+    assert_eq!(p.hub.claim(managed_wsl), DetectorClaim::Managed);
+
+    // Only the Windows run ever changed a row.
+    let changed: Vec<_> = changes(&mut stream).iter().map(|c| c.seq).collect();
+    assert_eq!(changed, [1]);
+    assert_eq!(p.hub.snapshot().rows.len(), 1);
+}

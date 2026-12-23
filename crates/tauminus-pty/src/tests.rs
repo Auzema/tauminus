@@ -221,6 +221,10 @@ fn only_typed_in_local_shells_are_observable() {
         Some(r"C:\Program Files\PowerShell\7\pwsh.exe"),
         Some(r"C:\Windows\System32\cmd.exe"),
         Some(r"C:\Program Files\Git\bin\bash.exe"),
+        Some("C:/Program Files/Git/usr/bin/bash.exe"),
+        // PowerShell from the Store runs through its alias.
+        Some(r"C:\Users\me\AppData\Local\Microsoft\WindowsApps\pwsh.exe"),
+        Some("nu.exe"),
     ] {
         assert!(observable(&typed(program)), "{program:?}");
     }
@@ -229,6 +233,18 @@ fn only_typed_in_local_shells_are_observable() {
         r"C:\Windows\System32\wsl.exe",
         r"C:\Windows\System32\bash.exe",
         "C:/Windows/Sysnative/bash.exe",
+        r"C:\Windows\SysWOW64\bash.exe",
+        // `PATH` finds the bash Windows ships.
+        "bash",
+        "bash.exe",
+        // App execution aliases: WSL's bash and wsl, and distro launchers.
+        r"C:\Users\me\AppData\Local\Microsoft\WindowsApps\bash.exe",
+        r"C:\Users\me\AppData\Local\Microsoft\WindowsApps\wsl.exe",
+        r"C:\Users\me\AppData\Local\Microsoft\WindowsApps\ubuntu.exe",
+        r"C:\Users\me\AppData\Local\Microsoft\WindowsApps\ubuntu2404.exe",
+        r"C:\Users\me\AppData\Local\Microsoft\WindowsApps\debian.exe",
+        r"C:\Program Files\WindowsApps\CanonicalGroupLimited.Ubuntu_2404.1.0_x64__79rhkp1fndgsc\ubuntu.exe",
+        r"C:\Program Files\WSL\wsl.exe",
         r"C:\Windows\System32\OpenSSH\ssh.exe",
         "mosh-client",
     ] {

@@ -196,10 +196,14 @@ fn family(program: &Path) -> Option<Family> {
 }
 
 fn starts_wsl(program: &Path) -> bool {
-    let text = program
-        .to_string_lossy()
-        .to_ascii_lowercase()
-        .replace('/', "\\");
+    wsl_bash(&program.to_string_lossy())
+}
+
+/// Whether `program`, a `bash` on Windows, is the one Windows ships, which
+/// starts WSL: in a system folder or `WindowsApps`, or the bare name, which
+/// `PATH` resolves to it. Read as text, so it holds on every platform.
+pub(crate) fn wsl_bash(program: &str) -> bool {
+    let text = program.to_ascii_lowercase().replace('/', "\\");
     [
         "\\system32\\",
         "\\syswow64\\",
@@ -208,7 +212,7 @@ fn starts_wsl(program: &Path) -> bool {
     ]
     .iter()
     .any(|folder| text.contains(folder))
-        || program.parent().is_none_or(|p| p.as_os_str().is_empty())
+        || !text.contains(['\\', ':'])
 }
 
 /// What a shell starts with in place of its own arguments, and what it adds
