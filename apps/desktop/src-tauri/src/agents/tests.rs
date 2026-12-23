@@ -1027,4 +1027,128 @@ pub(super) mod runtime {
         assert!(set(3, true).is_err());
         assert_eq!(set(3, false).unwrap()["enabled"], false);
     }
+
+    fn found_probe(group: &str, version: Option<&str>) -> ProbeResult {
+        ProbeResult {
+            group: group.into(),
+            status: CheckStatus::Found,
+            reason: None,
+            checked_ms: 1,
+            observed_ms: Some(1),
+            data: vec![Discovery {
+                name: group.into(),
+                path: format!("/bin/{group}"),
+                version: version.map(Into::into),
+                distro_id: None,
+                signed_in: SignIn::Unknown,
+                login: false,
+                args: vec![],
+                observed_ms: Some(1),
+            }],
+        }
+    }
+
+    /// The scan's tools each land in `available` or in `excluded` with why;
+    /// a missing tool is in neither, and an excluded one is never granted
+    /// (#1040).
+    #[test]
+    fn found_tools_yolo_cannot_include_are_listed_with_why() {
+        use tauminus_app::preflight::InventoryStore;
+        let consent = Arc::new(RecordingConsent::default());
+        consent.allow.store(true, Ordering::SeqCst);
+        let injected = Arc::clone(&consent) as Arc<dyn AgentConsent>;
+        let (app, _scratch, _) =
+            app_with("agent-yolo-excluded", |builder| builder.manage(injected));
+        let db = app.state::<crate::settings::StateDb>();
+        let inventory = tauminus_store::preflight::StateInventory::new(db.store.clone().unwrap());
+        let read = || call(&app, "agent_host_mode", json!({})).unwrap();
+        let cases = [
+            // Claude Code 2.1.353 found, Codex 0.179.0 found, OpenCode found,
+            // Gemini CLI missing: the mixed scan of the issue.
+            (
+                vec![
+                    found_probe("claude", Some("2.1.353")),
+                    found_probe("codex", Some("0.179.0")),
+                    found_probe("opencode", Some("2.6.3")),
+                ],
+                json!(["claude-code", "codex"]),
+                json!([{"id":"opencode","name":"OpenCode","version":"2.6.3","reason":"noApprovalMode"}]),
+            ),
+            // Codex alone, verified.
+            (
+                vec![found_probe("codex", Some("0.179.0"))],
+                json!(["codex"]),
+                json!([]),
+            ),
+            // A future release, a pre-release and a release never checked.
+            (
+                vec![found_probe("codex", Some("0.180.0"))],
+                json!([]),
+                json!([{"id":"codex","name":"Codex","version":"0.180.0","reason":"unverifiedVersion"}]),
+            ),
+            (
+                vec![found_probe("codex", Some("0.179.0-alpha.1"))],
+                json!([]),
+                json!([{"id":"codex","name":"Codex","version":"0.179.0-alpha.1","reason":"unverifiedVersion"}]),
+            ),
+            (
+                vec![found_probe("codex", Some("0.177.0"))],
+                json!([]),
+                json!([{"id":"codex","name":"Codex","version":"0.177.0","reason":"unverifiedVersion"}]),
+            ),
+            // No version, or one that is not a release number.
+            (
+                vec![found_probe("codex", None)],
+                json!([]),
+                json!([{"id":"codex","name":"Codex","version":null,"reason":"unknownVersion"}]),
+            ),
+            (
+                vec![found_probe("gemini", Some("latest"))],
+                json!([]),
+                json!([{"id":"gemini-cli","name":"Gemini CLI","version":"latest","reason":"unknownVersion"}]),
+            ),
+        ];
+        for (at, (probes, available, excluded)) in (1..).zip(cases) {
+            let facts = HostInventory {
+                probes,
+                ..HostInventory::default()
+            };
+            tauri::async_runtime::block_on(inventory.put(&HostRef::Local, &facts, at)).unwrap();
+            let view = read();
+            let ids: Vec<_> = view["available"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|tool| tool["id"].clone())
+                .collect();
+            assert_eq!(json!(ids), available, "{facts:?}");
+            assert_eq!(view["excluded"], excluded, "{facts:?}");
+        }
+
+        // A failed scan lists nothing either way.
+        let mut failed = found_probe("codex", Some("0.180.0"));
+        failed.status = CheckStatus::Failed;
+        let facts = HostInventory {
+            probes: vec![failed],
+            ..HostInventory::default()
+        };
+        tauri::async_runtime::block_on(inventory.put(&HostRef::Local, &facts, 20)).unwrap();
+        assert_eq!(read()["available"], json!([]));
+        assert_eq!(read()["excluded"], json!([]));
+
+        // An excluded tool cannot be granted, and asks for no consent.
+        let facts = HostInventory {
+            probes: vec![found_probe("codex", Some("0.180.0"))],
+            ..HostInventory::default()
+        };
+        tauri::async_runtime::block_on(inventory.put(&HostRef::Local, &facts, 21)).unwrap();
+        let refused = call(
+            &app,
+            "agent_set_host_mode",
+            json!({"revision":0,"enabled":true,"selected":["codex"]}),
+        );
+        assert!(refused.is_err());
+        assert!(consent.asked.lock().unwrap().is_empty());
+        assert_eq!(read()["enabled"], false);
+    }
 }

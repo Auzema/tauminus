@@ -146,6 +146,7 @@ export class FakeAgents implements AgentsClient {
         version: "2.1.0",
       },
     ],
+    excluded: [],
   };
   confirmYolo: (() => boolean | Promise<boolean>) | undefined;
 

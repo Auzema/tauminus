@@ -1552,7 +1552,10 @@ actions**; there is no "Update all".
 - **Launch policy (supersedes prior modes in sections 17, 22 and 26):** Normal
   inherits the CLI policy for interactive starts. YOLO applies only to
   explicitly started local processes for installed, version-checked CLIs.
-  Native consent names the computer, selected tools and consequences before
+  Settings names each found CLI that YOLO leaves out and why: no
+  approval-free mode, an unknown version or a release not verified for YOLO
+  (#1040). Codex has its own list of verified releases, separate from the
+  supervised one. Native consent names the computer, selected tools and consequences before
   enabling or expanding a device-only selection. Legacy defaults grant nothing.
   Session information reports the launch record or Unknown. Resume never
   inherits elevated rights. Worker and unattended launches retain mandatory

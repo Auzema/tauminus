@@ -734,6 +734,78 @@ fn interactive_normal_uses_the_cli_policy_and_yolo_requires_a_verified_release()
     }
 }
 
+/// YOLO for Codex follows its own verified list: 0.179.0 passed the YOLO
+/// fixture and is offered, though the supervised launcher and the helper
+/// still refuse it; a release between the lists or after them is not
+/// (#1040). Each blocker says why.
+#[test]
+fn yolo_says_why_a_found_tool_is_not_offered() {
+    use tauminus_domain::agent_launch::{SUPERVISED_CODEX_VERSIONS, YOLO_CODEX_VERSIONS};
+    assert!(!SUPERVISED_CODEX_VERSIONS.contains(&"0.179.0"));
+    for version in SUPERVISED_CODEX_VERSIONS {
+        assert!(YOLO_CODEX_VERSIONS.contains(version), "{version} lost YOLO");
+    }
+    let with = |version: Option<&str>| FoundAgent {
+        version: version.map(Into::into),
+        ..found("/bin/agent")
+    };
+    for (cli, version, blocker) in [
+        (AgentCli::Codex, Some("0.179.0"), None),
+        (AgentCli::Codex, Some("0.175.0"), None),
+        (
+            AgentCli::Codex,
+            Some("0.176.0"),
+            Some(YoloBlocker::UnverifiedVersion),
+        ),
+        (
+            AgentCli::Codex,
+            Some("0.180.0"),
+            Some(YoloBlocker::UnverifiedVersion),
+        ),
+        (
+            AgentCli::Codex,
+            Some("0.179.0-alpha.2"),
+            Some(YoloBlocker::UnverifiedVersion),
+        ),
+        (
+            AgentCli::Codex,
+            Some("0.179.0+build"),
+            Some(YoloBlocker::UnverifiedVersion),
+        ),
+        (
+            AgentCli::Codex,
+            Some("latest"),
+            Some(YoloBlocker::UnknownVersion),
+        ),
+        (AgentCli::Codex, None, Some(YoloBlocker::UnknownVersion)),
+        (AgentCli::ClaudeCode, Some("2.1.355"), None),
+        (
+            AgentCli::ClaudeCode,
+            Some("3.0.0"),
+            Some(YoloBlocker::UnverifiedVersion),
+        ),
+        (
+            AgentCli::GeminiCli,
+            Some("0.19.0"),
+            Some(YoloBlocker::UnverifiedVersion),
+        ),
+        (
+            AgentCli::OpenCode,
+            Some("2.6.3"),
+            Some(YoloBlocker::NoApprovalMode),
+        ),
+        (
+            AgentCli::Custom,
+            Some("1.0.0"),
+            Some(YoloBlocker::NoApprovalMode),
+        ),
+    ] {
+        let tool = with(version);
+        assert_eq!(yolo_blocker(cli, &tool), blocker, "{cli:?} {version:?}");
+        assert_eq!(supports_yolo(cli, &tool), blocker.is_none());
+    }
+}
+
 #[tokio::test]
 async fn a_local_grant_only_elevates_verified_interactive_arguments() {
     for (cli, version, refused) in [

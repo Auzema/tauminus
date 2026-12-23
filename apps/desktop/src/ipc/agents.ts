@@ -17,6 +17,7 @@ import {
   commands,
   type HookEntryView,
   type HostFamilyView,
+  type YoloExcludedView,
   type YoloPolicyView,
 } from "./bindings.ts";
 import { SessionCommandError } from "./sessions.ts";
@@ -30,6 +31,7 @@ export type {
   AgentListEventView,
   AgentRowView,
   AgentStartView,
+  YoloExcludedView,
   YoloPolicyView,
 };
 

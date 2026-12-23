@@ -186,25 +186,50 @@ pub fn yolo_args(cli: AgentCli) -> &'static [&'static str] {
     }
 }
 
-/// Only stable releases in the adapter families covered by launch fixtures.
+/// Why a found CLI is not offered YOLO (#1040).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum YoloBlocker {
+    /// The adapter has no approval-skipping mode: `OpenCode`, a custom command.
+    NoApprovalMode,
+    /// The install reported no version, or one that is not a release number.
+    UnknownVersion,
+    /// A pre-release, a build or a release no fixture has checked.
+    UnverifiedVersion,
+}
+
+/// What keeps `found` from YOLO, or `None` when it is a stable release in an
+/// adapter family covered by launch fixtures. Codex must be an exact
+/// verified release ([`YOLO_CODEX_VERSIONS`]).
+///
+/// [`YOLO_CODEX_VERSIONS`]: tauminus_domain::agent_launch::YOLO_CODEX_VERSIONS
 #[must_use]
-pub fn supports_yolo(cli: AgentCli, found: &FoundAgent) -> bool {
+pub fn yolo_blocker(cli: AgentCli, found: &FoundAgent) -> Option<YoloBlocker> {
+    if yolo_args(cli).is_empty() {
+        return Some(YoloBlocker::NoApprovalMode);
+    }
     let Some(version) = found
         .version
         .as_deref()
         .and_then(|v| semver::Version::parse(v).ok())
     else {
-        return false;
+        return Some(YoloBlocker::UnknownVersion);
     };
-    version.pre.is_empty()
+    let verified = version.pre.is_empty()
         && version.build.is_empty()
         && match cli {
-            AgentCli::Codex => tauminus_domain::agent_launch::SUPERVISED_CODEX_VERSIONS
+            AgentCli::Codex => tauminus_domain::agent_launch::YOLO_CODEX_VERSIONS
                 .contains(&version.to_string().as_str()),
             AgentCli::ClaudeCode => version.major == 2,
             AgentCli::GeminiCli => version.major == 0 && version.minor >= 20,
             AgentCli::Custom | AgentCli::OpenCode => false,
-        }
+        };
+    (!verified).then_some(YoloBlocker::UnverifiedVersion)
+}
+
+/// Only stable releases in the adapter families covered by launch fixtures.
+#[must_use]
+pub fn supports_yolo(cli: AgentCli, found: &FoundAgent) -> bool {
+    yolo_blocker(cli, found).is_none()
 }
 
 /// Checks whether the adapter can enforce the mode throughout the launch.

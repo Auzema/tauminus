@@ -4485,11 +4485,29 @@ export type WorkspaceSpec_Serialize = {
 	selections: ProjectSelectionSpec[],
 };
 
+export type YoloExcludedView = {
+	id: string,
+	name: string,
+	version: string | null,
+	reason: YoloExclusionView,
+};
+
+/**  Why a found tool is not offered YOLO (#1040). */
+export type YoloExclusionView = 
+/**  The CLI has no mode that skips approvals. */
+"noApprovalMode" | 
+/**  The install reported no release number Tauminus can read. */
+"unknownVersion" | 
+/**  A release Tauminus has not verified for YOLO yet. */
+"unverifiedVersion";
+
 export type YoloPolicyView = {
 	revision: number,
 	enabled: boolean,
 	selected: string[],
 	available: YoloToolView[],
+	/**  Tools the scan found that YOLO cannot include, each with why. */
+	excluded: YoloExcludedView[],
 };
 
 export type YoloToolView = {

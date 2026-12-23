@@ -8,7 +8,7 @@ use crate::preflight::PreflightState;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::sync::Arc;
-use tauminus_agents::launch::{supports_yolo, yolo_args};
+use tauminus_agents::launch::{YoloBlocker, yolo_args, yolo_blocker};
 use tauminus_app::ports::FoundAgent;
 use tauminus_app::state::StateStore;
 use tauminus_domain::HostRef;
@@ -31,6 +31,38 @@ pub(crate) struct YoloPolicyView {
     enabled: bool,
     selected: Vec<String>,
     available: Vec<YoloToolView>,
+    /// Tools the scan found that YOLO cannot include, each with why.
+    excluded: Vec<YoloExcludedView>,
+}
+
+#[derive(Serialize, Type, PartialEq)]
+struct YoloExcludedView {
+    id: String,
+    name: String,
+    version: Option<String>,
+    reason: YoloExclusionView,
+}
+
+/// Why a found tool is not offered YOLO (#1040).
+#[derive(Serialize, Type, PartialEq, Clone, Copy)]
+#[serde(rename_all = "camelCase")]
+enum YoloExclusionView {
+    /// The CLI has no mode that skips approvals.
+    NoApprovalMode,
+    /// The install reported no release number Tauminus can read.
+    UnknownVersion,
+    /// A release Tauminus has not verified for YOLO yet.
+    UnverifiedVersion,
+}
+
+impl From<YoloBlocker> for YoloExclusionView {
+    fn from(blocker: YoloBlocker) -> Self {
+        match blocker {
+            YoloBlocker::NoApprovalMode => Self::NoApprovalMode,
+            YoloBlocker::UnknownVersion => Self::UnknownVersion,
+            YoloBlocker::UnverifiedVersion => Self::UnverifiedVersion,
+        }
+    }
 }
 
 #[derive(Serialize, Type, PartialEq)]
@@ -65,15 +97,19 @@ async fn read(store: &Arc<dyn StateStore>) -> Result<(Option<String>, Policy), C
     Ok((raw, value))
 }
 
-pub(super) fn verified(inventory: &HostInventory, cli: AgentCli) -> Option<FoundAgent> {
+/// The install the scan found for `cli`, with what keeps it from YOLO.
+fn found(inventory: &HostInventory, cli: AgentCli) -> Option<(FoundAgent, Option<YoloBlocker>)> {
     let probe = inventory.probe(cli.command()?)?;
     if probe.status != CheckStatus::Found {
         return None;
     }
-    found_agent(inventory, cli)
-        .ok()
-        .flatten()
-        .filter(|found| supports_yolo(cli, found))
+    let found = found_agent(inventory, cli).ok().flatten()?;
+    let blocker = yolo_blocker(cli, &found);
+    Some((found, blocker))
+}
+
+pub(super) fn verified(inventory: &HostInventory, cli: AgentCli) -> Option<FoundAgent> {
+    found(inventory, cli).and_then(|(found, blocker)| blocker.is_none().then_some(found))
 }
 
 pub(super) async fn granted(
@@ -132,18 +168,27 @@ async fn view(preflight: &PreflightState, p: &Policy) -> Result<YoloPolicyView, 
         .inventory_get(&HostRef::Local)
         .await
         .map_err(|error| failed(&error))?;
-    let available: Vec<_> = AgentCli::ALL
-        .into_iter()
-        .filter_map(|cli| {
-            let found = verified(&inventory, cli)?;
-            Some(YoloToolView {
+    let mut available = Vec::new();
+    let mut excluded = Vec::new();
+    for cli in AgentCli::ALL {
+        let Some((found, blocker)) = found(&inventory, cli) else {
+            continue;
+        };
+        match blocker {
+            None => available.push(YoloToolView {
                 id: cli.id().into(),
                 path: found.executable,
                 version: found.version,
                 flags: yolo_args(cli).iter().copied().map(String::from).collect(),
-            })
-        })
-        .collect();
+            }),
+            Some(blocker) => excluded.push(YoloExcludedView {
+                id: cli.id().into(),
+                name: cli.name().into(),
+                version: found.version,
+                reason: blocker.into(),
+            }),
+        }
+    }
     Ok(YoloPolicyView {
         revision: p.revision,
         enabled: p.enabled,
@@ -159,6 +204,7 @@ async fn view(preflight: &PreflightState, p: &Policy) -> Result<YoloPolicyView, 
             .map(|(id, _, _)| id.clone())
             .collect(),
         available,
+        excluded,
     })
 }
 
@@ -230,6 +276,7 @@ pub(crate) async fn agent_set_host_mode(
             enabled,
             selected: policy.selected.iter().map(|item| item.0.clone()).collect(),
             available: Vec::new(),
+            excluded: Vec::new(),
         },
         Err(error) => return Err(error),
     };
