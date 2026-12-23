@@ -59,6 +59,7 @@ pub(super) static EVIDENCE: Evidence = Evidence {
         signer: None,
         node: NodeRole::Agent,
         launchers: &[],
+        retitles: false,
         cases: &[
             // Its launcher runs the release with the node.exe shipped beside it.
             case(

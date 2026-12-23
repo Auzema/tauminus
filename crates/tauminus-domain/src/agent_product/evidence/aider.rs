@@ -65,6 +65,7 @@ pub(super) static EVIDENCE: Evidence = Evidence {
         signer: None,
         node: NodeRole::None,
         launchers: &["aider.exe"],
+        retitles: false,
         cases: &[
             // uv's launcher starts its environment's Python, which starts the base one.
             case(

@@ -239,7 +239,7 @@ pub(super) mod pty {
             self.send(&format!("{line}\r")).await;
         }
 
-        fn read(&self) -> ForegroundRead {
+        pub(super) fn read(&self) -> ForegroundRead {
             self.probe.read(&[self.root]).remove(0)
         }
 
@@ -277,7 +277,7 @@ pub(super) mod pty {
         }
 
         /// Reads for `period` and fails on any candidate.
-        async fn never_a_candidate(&self, what: &str, period: Duration) {
+        pub(super) async fn never_a_candidate(&self, what: &str, period: Duration) {
             let start = Instant::now();
             while start.elapsed() < period {
                 let read = self.read();
@@ -524,6 +524,106 @@ mod native {
             threads(),
             fds()
         );
+    }
+
+    /// Leaves whatever runs in the pane: Ctrl+C twice, Escape, then Ctrl+D,
+    /// until the prompt reads again. False when it is still running after
+    /// 20 seconds; the pane is then dropped, which hangs it up.
+    async fn leave(pane: &Pane) -> bool {
+        let start = Instant::now();
+        let mut keys = ["\x03\x03", "\x1b", "\x04"].into_iter().cycle();
+        while pane.read() != ForegroundRead::NoForeground {
+            if start.elapsed() > Duration::from_secs(20) {
+                return false;
+            }
+            let key = keys.next().unwrap();
+            for byte in key.chars() {
+                pane.send(&byte.to_string()).await;
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        true
+    }
+
+    /// The sixteen expansion products (#1062 to #1077, #1130), each typed into
+    /// a fresh pane at once and behind a one-second `sleep`, then left with
+    /// Ctrl+C; its `--help` must never be a run. A product whose Linux
+    /// process carries no evidence the catalog accepts must never be a run
+    /// either. Needs the CLIs on `PATH` and `TAUMINUS_NATIVE_AGENTS=1`;
+    /// `TAUMINUS_PRODUCTS` limits the ids. Sends no prompt.
+    #[tokio::test]
+    #[ignore = "runs the installed agent CLIs; set TAUMINUS_NATIVE_AGENTS=1"]
+    #[expect(
+        clippy::print_stdout,
+        reason = "the measurements are the output, read with --nocapture"
+    )]
+    async fn every_expansion_product_is_found_and_its_exit_seen() {
+        // (command, id, found on Linux)
+        const PRODUCTS: [(&str, &str, bool); 16] = [
+            ("hermes", "hermes", false),
+            ("pi", "pi", false),
+            ("omp", "omp", false),
+            ("opencode", "opencode", true),
+            ("gemini", "gemini-cli", true),
+            ("cursor-agent", "cursor", false),
+            ("copilot", "copilot-cli", true),
+            ("qwen", "qwen-code", true),
+            ("kiro-cli", "kiro-cli", false),
+            ("goose", "goose", false),
+            ("aider", "aider", false),
+            ("amp", "amp", true),
+            ("cline", "cline", true),
+            ("kilo", "kilo", true),
+            ("crush", "crush", true),
+            ("auggie", "auggie", true),
+        ];
+        if std::env::var_os("TAUMINUS_NATIVE_AGENTS").is_none() {
+            return;
+        }
+        let only = std::env::var("TAUMINUS_PRODUCTS").ok();
+        let home = tempfile::tempdir().unwrap();
+        for (command, cli, found) in PRODUCTS {
+            if only
+                .as_deref()
+                .is_some_and(|ids| !ids.split(',').any(|id| id == cli))
+            {
+                continue;
+            }
+            if !found {
+                let pane = Pane::open(home.path()).await;
+                pane.type_line(command).await;
+                pane.never_a_candidate(cli, Duration::from_secs(5)).await;
+                let read = pane.read();
+                let left = leave(&pane).await;
+                println!(
+                    "PRODUCT {cli}: never a run; read {read:?} while it ran; left by keys {left}"
+                );
+                continue;
+            }
+            let mut times = Vec::new();
+            for delayed in [false, true] {
+                let pane = Pane::open(home.path()).await;
+                let (line, delay) = if delayed {
+                    (format!("sleep 1; {command}"), Duration::from_secs(1))
+                } else {
+                    (command.to_owned(), Duration::ZERO)
+                };
+                times.push(launch(&pane, &line, cli, delay).await);
+                assert!(leave(&pane).await, "{cli}: the prompt did not return");
+            }
+            let pane = Pane::open(home.path()).await;
+            pane.type_line(&format!("{command} --help </dev/null"))
+                .await;
+            pane.never_a_candidate("--help", Duration::from_secs(2))
+                .await;
+            assert!(leave(&pane).await, "{cli} --help did not end");
+            println!(
+                "PRODUCT {cli}: found in {:?} and {:?} after a delay; exit seen {:?} and {:?} \
+                 after the last Ctrl+C; never for --help",
+                times[0].0, times[1].0, times[0].1, times[1].1
+            );
+        }
     }
 
     /// A hundred verified waits registered and released, with no thread or

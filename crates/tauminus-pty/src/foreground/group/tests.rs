@@ -46,6 +46,8 @@ struct Fake {
     argument_reads: AtomicUsize,
     /// A process the second read of a stat finds changed, to model a race.
     changes_on_reread: Mutex<Option<(u32, Stat)>>,
+    /// Paths and the files they link to.
+    links: Mutex<HashMap<String, String>>,
 }
 
 impl Fake {
@@ -160,6 +162,10 @@ impl ProcFs for Arc<Fake> {
             .get(&pid)
             .map(|p| p.arguments.clone())
             .ok_or(Refused::Gone)
+    }
+
+    fn resolve(&self, _pid: u32, path: &str) -> Option<String> {
+        self.links.lock().unwrap().get(path).cloned()
     }
 
     fn watch(
@@ -557,5 +563,72 @@ fn a_products_own_children_of_the_same_product_stay_its_run() {
     // Nor are two of the same product side by side.
     fake.remove(302);
     fake.job(303, SHELL, 300, NODE, &format!("node {gemini}"));
+    assert_eq!(read(&probe, &lease), ForegroundRead::OtherProcess);
+}
+
+/// npm runs a package's script through its `.bin` link; the read follows the
+/// link to the script the catalog names, and a link to nothing a catalog
+/// names stays another process (#1130). Copilot's loader is a launcher: its
+/// native child is the run.
+#[test]
+fn a_script_run_through_its_npm_link_is_its_product() {
+    let fake = Fake::new();
+    let (probe, lease) = probe(&fake);
+    let bin = "/home/me/.npm-global/lib/node_modules/.bin";
+    let links = [
+        (
+            format!("{bin}/gemini"),
+            "/home/me/.npm-global/lib/node_modules/@google/gemini-cli/bundle/gemini.js",
+        ),
+        (
+            format!("{bin}/copilot"),
+            "/home/me/.npm-global/lib/node_modules/@github/copilot/npm-loader.js",
+        ),
+        (format!("{bin}/other"), "/home/me/tools/other.js"),
+    ];
+    for (link, real) in &links {
+        fake.links
+            .lock()
+            .unwrap()
+            .insert(link.clone(), (*real).to_owned());
+    }
+    fake.job(300, SHELL, 300, NODE, &format!("node {bin}/gemini"));
+    fake.front(300);
+    assert_eq!(read(&probe, &lease), candidate("gemini-cli", 300));
+
+    fake.remove(300);
+    fake.job(310, SHELL, 310, NODE, &format!("node {bin}/copilot"));
+    fake.job(
+        311,
+        310,
+        310,
+        "/home/me/.npm-global/lib/node_modules/@github/copilot-linux-x64/copilot",
+        "copilot",
+    );
+    fake.front(310);
+    assert_eq!(read(&probe, &lease), candidate("copilot-cli", 311));
+
+    fake.remove(310);
+    fake.remove(311);
+    fake.job(320, SHELL, 320, NODE, &format!("node {bin}/other"));
+    fake.front(320);
+    assert_eq!(read(&probe, &lease), ForegroundRead::OtherProcess);
+}
+
+/// Pi replaces its arguments with its process title once started, so on
+/// Linux only its start-up shows the script: it is never a run there, also
+/// not in that first moment, so no row appears and goes (#1130).
+#[test]
+fn a_product_that_retitles_itself_is_never_a_run() {
+    let fake = Fake::new();
+    let (probe, lease) = probe(&fake);
+    let pi =
+        "/home/me/.npm-global/lib/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js";
+    fake.job(300, SHELL, 300, NODE, &format!("node {pi}"));
+    fake.front(300);
+    assert_eq!(read(&probe, &lease), ForegroundRead::OtherProcess);
+    fake.remove(300);
+    fake.job(301, SHELL, 301, NODE, "pi");
+    fake.front(301);
     assert_eq!(read(&probe, &lease), ForegroundRead::OtherProcess);
 }

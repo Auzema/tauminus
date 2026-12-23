@@ -69,6 +69,7 @@ pub(super) static EVIDENCE: Evidence = Evidence {
         signer: None,
         node: NodeRole::Agent,
         launchers: &[],
+        retitles: false,
         cases: &[
             case(
                 Check::InteractiveEntry,

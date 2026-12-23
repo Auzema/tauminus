@@ -11,3 +11,12 @@ source = "aider-install (uv tool), ~\\.local\\bin\\aider.exe"
 inventory = { outcome = "pass", detail = "Aider, through the uv tool environment uv's trampoline names (uv\\tools\\aider-chat); source PyPI aider-chat; version unknown" }
 presence = { outcome = "blocked", detail = "needs the passive observer (#1046) and its catalog wiring (#1050), not merged" }
 activity = { outcome = "blocked", detail = "no activity source has passed the shared checks yet (#1047, #1050); shown as Unknown" }
+
+[[run]]
+os = "Ubuntu 24.04.4 LTS, Linux 6.18.62"
+date = "2026-12-23"
+version = "aider 0.86.2"
+source = "uv tool aider-chat"
+inventory = { outcome = "blocked", detail = "not run on Linux: the host check runs in the desktop app, which this measurement did not start (#1130)" }
+presence = { outcome = "blocked", detail = "never a run on Linux: it runs as the system python3 with the uv tool environment's python as its argument, which the catalog does not verify yet (#1130)" }
+activity = { outcome = "blocked", detail = "no activity source has passed the shared checks yet (#1047, #1050); shown as Unknown" }

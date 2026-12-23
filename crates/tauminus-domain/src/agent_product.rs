@@ -966,6 +966,8 @@ static CATALOG: [Profile; 18] = [
             node("node_modules/@github/copilot/index.js"),
             // The binary `npm-loader.js` starts on Windows x64 (1.0.129).
             native("node_modules/@github/copilot-win32-x64/copilot.exe"),
+            // And on Linux x64 (1.0.129).
+            native("node_modules/@github/copilot-linux-x64/copilot"),
         ]),
         &[
             npm("@github/copilot"),
@@ -1077,6 +1079,8 @@ static CATALOG: [Profile; 18] = [
         Fact::Known(&[
             native("node_modules/@ampcode/cli/bin/amp.exe"),
             native(".amp/bin/amp.exe"),
+            // The package's own binary on Linux, its `bin` (0.0.1798012850).
+            native("node_modules/@ampcode/cli/bin/amp"),
         ]),
         &[
             vendor(Fact::Known(Channel::SelfUpdate)),
@@ -1101,6 +1105,8 @@ static CATALOG: [Profile; 18] = [
             node("node_modules/cline/bin/cline"),
             // The binary the script starts on Windows x64 (3.0.77).
             native("node_modules/@cline/cli-windows-x64/bin/cline.exe"),
+            // On Linux x64 npm links `cline` to it directly (3.0.77).
+            native("node_modules/@cline/cli-linux-x64/bin/cline"),
         ]),
         &[npm("cline")],
         platforms(Os::Unknown, Os::Unknown, Os::Unknown),
@@ -1117,6 +1123,8 @@ static CATALOG: [Profile; 18] = [
             node("node_modules/@kilocode/cli/bin/kilo"),
             // The binary the script starts on Windows x64 (7.10.0).
             native("node_modules/@kilocode/cli-windows-x64/bin/kilo.exe"),
+            // And on Linux x64, a hidden file beside it (7.11.2).
+            native("node_modules/@kilocode/cli/bin/.kilo"),
         ]),
         &[npm("@kilocode/cli")],
         ALL_THREE,
@@ -1134,6 +1142,8 @@ static CATALOG: [Profile; 18] = [
             node("node_modules/@charmland/crush/run-crush.js"),
             // The binary the script starts (1.1.0 on Windows).
             native("node_modules/@charmland/crush/bin/crush.exe"),
+            // And on Linux (1.1.0).
+            native("node_modules/@charmland/crush/bin/crush"),
         ]),
         &[
             formula("charmbracelet/tap/crush"),

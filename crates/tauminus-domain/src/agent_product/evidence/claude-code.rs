@@ -86,6 +86,7 @@ pub(super) static EVIDENCE: Evidence = Evidence {
         // The npm package before 2.1.113 runs in Node itself.
         node: NodeRole::Agent,
         launchers: &[],
+        retitles: false,
         cases: &[
             case(Check::InteractiveEntry, &[run(0, "")], Expect::Run(1)),
             case(

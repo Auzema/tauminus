@@ -82,6 +82,7 @@ pub(super) static EVIDENCE: Evidence = Evidence {
         signer: None,
         node: NodeRole::Launcher,
         launchers: &[],
+        retitles: false,
         cases: &[
             // PowerShell runs npm's `codex.ps1` in-process: Node is its child.
             case(

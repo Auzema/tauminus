@@ -61,6 +61,7 @@ pub(super) static EVIDENCE: Evidence = Evidence {
         signer: None,
         node: NodeRole::Launcher,
         launchers: &[],
+        retitles: false,
         cases: &[
             // npm's `opencode.ps1` runs the binary itself.
             case(

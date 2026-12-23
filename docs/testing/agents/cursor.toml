@@ -11,3 +11,12 @@ source = "install.ps1 from cursor.com, %LOCALAPPDATA%\\cursor-agent"
 inventory = { outcome = "pass", detail = "Cursor CLI, one install with cursor-agent and agent (.cmd and .ps1 each) by the launchers in its installer's own folder; source vendor installer; version unknown: the launchers pick a release at run time, which the check does not follow" }
 presence = { outcome = "blocked", detail = "needs the passive observer (#1046) and its catalog wiring (#1050), not merged" }
 activity = { outcome = "blocked", detail = "no activity source has passed the shared checks yet (#1047, #1050); shown as Unknown" }
+
+[[run]]
+os = "Ubuntu 24.04.4 LTS, Linux 6.18.62"
+date = "2026-12-23"
+version = "2026.12.15-99da7c2"
+source = "install script, ~/.local/share/cursor-agent"
+inventory = { outcome = "blocked", detail = "not run on Linux: the host check runs in the desktop app, which this measurement did not start (#1130)" }
+presence = { outcome = "unsupported", detail = "never a run on Linux: its process is not dumpable, so /proc/<pid>/exe is denied and the read is AccessDenied (#1130)" }
+activity = { outcome = "blocked", detail = "no activity source has passed the shared checks yet (#1047, #1050); shown as Unknown" }

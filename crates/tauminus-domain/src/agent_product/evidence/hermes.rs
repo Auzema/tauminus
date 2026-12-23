@@ -128,6 +128,7 @@ pub(super) static EVIDENCE: Evidence = Evidence {
         signer: None,
         node: NodeRole::None,
         launchers: &[],
+        retitles: false,
         cases: &[
             // The installer's launcher stays the parent of its Python: the run.
             case(

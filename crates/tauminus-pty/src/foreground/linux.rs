@@ -72,6 +72,19 @@ impl ProcFs for Procfs {
         Ok(split_arguments(&bytes))
     }
 
+    fn resolve(&self, pid: u32, path: &str) -> Option<String> {
+        let path = if path.starts_with('/') {
+            std::path::PathBuf::from(path)
+        } else {
+            std::path::Path::new(&format!("/proc/{pid}/cwd")).join(path)
+        };
+        fs::canonicalize(path)
+            .ok()?
+            .into_os_string()
+            .into_string()
+            .ok()
+    }
+
     fn watch(
         &self,
         process: ProcessIdentity,

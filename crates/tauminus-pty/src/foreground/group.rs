@@ -48,7 +48,8 @@ use tauminus_app::ports::{
     Candidate, CliId, ExitCallback, ExitWatch, ExitWatchError, ForegroundProbe, ForegroundRead,
     ObserverCapability, ProbeRoot, ProcessIdentity, ReadFailure, Unavailable,
 };
-use tauminus_domain::agent_product::{EntryKind, by_entry_point};
+use tauminus_domain::agent_product::evidence;
+use tauminus_domain::agent_product::{AgentProduct, EntryKind, by_entry_point};
 
 use super::identity::{Kind, agent, launcher, node, observed};
 use super::roots::{RootLease, Roots, Shell};
@@ -127,6 +128,12 @@ pub(crate) trait ProcFs: Send + Sync + 'static {
 
     /// Its arguments, `arguments[0]` the program.
     fn arguments(&self, pid: u32) -> Result<Vec<String>, Refused>;
+
+    /// The file `path` names for the process, relative to its working
+    /// directory, with every symbolic link followed: npm runs a package's
+    /// script as `node .../node_modules/.bin/<name>`, a link to it. `None`
+    /// when it cannot be resolved; the path is then read as given.
+    fn resolve(&self, pid: u32, path: &str) -> Option<String>;
 
     /// Registers a one-shot wait for `process` to exit.
     fn watch(
@@ -267,7 +274,11 @@ impl<P: ProcFs> GroupProbe<P> {
 
     fn kind(&self, pid: u32) -> Result<Kind, Refused> {
         let executable = self.fs.executable(pid)?;
-        identify(&executable, || self.fs.arguments(pid))
+        identify(
+            &executable,
+            || self.fs.arguments(pid),
+            |path| self.fs.resolve(pid, path),
+        )
     }
 }
 
@@ -356,6 +367,7 @@ impl Table {
 fn identify(
     executable: &str,
     arguments: impl FnOnce() -> Result<Vec<String>, Refused>,
+    resolve: impl FnOnce(&str) -> Option<String>,
 ) -> Result<Kind, Refused> {
     let name = executable.rsplit('/').next().unwrap_or_default();
     // A catalog native entry point: a vendor installer's release or a
@@ -368,10 +380,33 @@ fn identify(
     Ok(match name {
         // A script the user ran, which an agent may run below.
         "sh" | "bash" | "dash" | "zsh" | "fish" | "ksh" => Kind::Wrapper,
-        "node" | "nodejs" => node(arguments()?.get(1..).unwrap_or_default()),
+        "node" | "nodejs" => {
+            let mut arguments = arguments()?;
+            let after = arguments.get_mut(1..).unwrap_or_default();
+            // The script is the first argument that is not an option.
+            if let Some(script) = after.iter_mut().find(|a| !a.starts_with('-'))
+                && let Some(real) = resolve(script)
+            {
+                *script = real;
+            }
+            match node(after) {
+                // A product that retitles itself shows only its title in
+                // `/proc/<pid>/cmdline` once started: its run cannot be
+                // verified past start-up, so it is never one here.
+                Kind::Agent(product) if retitles(product) => Kind::Other,
+                kind => kind,
+            }
+        }
         _ if launcher(name) => Kind::Wrapper,
         _ => Kind::Other,
     })
+}
+
+/// Whether `product`'s slot says Node running it retitles itself.
+fn retitles(product: AgentProduct) -> bool {
+    evidence::of(product)
+        .and_then(|e| e.presence)
+        .is_some_and(|presence| presence.retitles)
 }
 
 /// Denied outranks any other refusal.

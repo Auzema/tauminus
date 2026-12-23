@@ -43,6 +43,11 @@ pub struct Presence {
     /// a child and stay its parent, such as a Python console script's
     /// `aider.exe`. An adapter looks below one; it proves nothing itself.
     pub launchers: &'static [&'static str],
+    /// Whether Node running its script replaces its own arguments with a
+    /// process title, as Pi does. On Linux `/proc/<pid>/cmdline` then holds
+    /// only the title: the run is the product only while it starts, so an
+    /// adapter that reads arguments there never counts it.
+    pub retitles: bool,
     /// Every [`Check`], each once.
     pub cases: &'static [Case],
 }

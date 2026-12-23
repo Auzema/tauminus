@@ -11,3 +11,12 @@ source = "install.ps1 from hermesagent.com, %LOCALAPPDATA%\\hermes"
 inventory = { outcome = "pass", detail = "confirmed by its own folder (bin\\hermes.exe); version and source unknown: the launcher has no version resource" }
 presence = { outcome = "blocked", detail = "needs the passive observer (#1046) and its catalog wiring (#1050), not merged" }
 activity = { outcome = "blocked", detail = "no activity source has passed the shared checks yet (#1047, #1050); shown as Unknown" }
+
+[[run]]
+os = "Ubuntu 24.04.4 LTS, Linux 6.18.62"
+date = "2026-12-23"
+version = "Hermes Agent 1.0.6 (pyproject)"
+source = "install.sh, ~/.hermes"
+inventory = { outcome = "blocked", detail = "not run on Linux: the host check runs in the desktop app, which this measurement did not start (#1130)" }
+presence = { outcome = "unsupported", detail = "never a run on Linux: it runs as python3 -I -c with an inline launcher, which names no entry point the catalog can verify (#1130)" }
+activity = { outcome = "blocked", detail = "no activity source has passed the shared checks yet (#1047, #1050); shown as Unknown" }
