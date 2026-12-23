@@ -23,13 +23,15 @@
 //! agent CLI.
 //!
 //! The installed version is the CLI's own `--version` text ("2.1.4 (Claude
-//! Code)", "codex-cli 0.9.0") or a package manifest's version. Only its
+//! Code)", "codex-cli 0.9.0"), or any other version the inventory records
+//! ([`Versioned`]), such as a package manifest's. Only its
 //! leading release numbers are compared, so a wording around them changes
 //! nothing. A text with no numbers, or a registry answer that is not a plain
 //! version, compares as unknown rather than as newer or older.
 
 use std::cmp::Ordering;
 
+use crate::agent_inventory::{Versioned, nested_package, store_managed};
 use crate::agent_product::{AgentProduct, Channel, Fact, InstallSource, Key};
 
 /// The one channel a release read follows: an npm package's `latest` tag.
@@ -42,23 +44,6 @@ pub const MAX_RELEASE: usize = 64;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CliPackage {
     pub name: &'static str,
-}
-
-/// Where an installed version was read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Provenance {
-    /// The CLI's own `--version` output.
-    Reported,
-    /// The version field of the package manifest the copy was installed from.
-    PackageMetadata,
-}
-
-/// An installed copy's version and where it was read. Both kinds compare
-/// the same way: by their leading release numbers.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InstalledVersion {
-    pub text: String,
-    pub provenance: Provenance,
 }
 
 /// What update advice needs to know about one installed copy of a product,
@@ -74,8 +59,10 @@ pub struct Installation {
     /// [`Installation::from_source`]) unless inventory knows another, such as
     /// an npm copy installed from a `next` tag.
     pub channel: Fact<Channel>,
-    /// `None` when no version could be read.
-    pub version: Option<InstalledVersion>,
+    /// `None` when no version could be read. It says where it was read, as
+    /// the inventory records it; every kind compares the same way, by its
+    /// leading release numbers.
+    pub version: Option<Versioned>,
 }
 
 impl Installation {
@@ -86,7 +73,7 @@ impl Installation {
     pub fn from_source(
         product: AgentProduct,
         source: Fact<InstallSource>,
-        version: Option<InstalledVersion>,
+        version: Option<Versioned>,
     ) -> Self {
         let channel = source
             .known()
@@ -131,11 +118,17 @@ pub fn npm_source(product: AgentProduct, package: &str) -> Fact<InstallSource> {
 /// catalog entry points: `path` must end with one of them, and that entry
 /// point must lie in `node_modules/<package>/` of one of the product's npm
 /// sources. Any other path, an unknown entry point included, gives unknown.
-/// A Nix store or Homebrew Cellar copy wraps such a file but follows its own
-/// channel: the caller tells those apart first. O(e·n) for e entry points and
-/// a path of n bytes.
+/// So does a copy a store manages ([`store_managed`]: the Nix store, a
+/// Homebrew keg or cask), which wraps such a file but follows its own
+/// channel, and a package nested in another package's `node_modules`
+/// ([`nested_package`]), which follows the outer package: the inventory
+/// names neither npm's by the same rules. O(e·n) for e entry points and a
+/// path of n bytes.
 #[must_use]
 pub fn npm_source_at(product: AgentProduct, path: &str) -> Fact<InstallSource> {
+    if store_managed(path) || nested_package(path) {
+        return Fact::Unknown;
+    }
     let profile = product.profile();
     let Some(entries) = profile.entry_points.known() else {
         return Fact::Unknown;
@@ -237,7 +230,7 @@ pub fn advise<'a>(installation: &Installation, read: &ChannelRead<'a>) -> Advice
     let standing = installation
         .version
         .as_ref()
-        .and_then(|have| compare(&have.text, latest));
+        .and_then(|have| compare(&have.version, latest));
     match standing {
         Some(Ordering::Less) => Advice::UpdateAvailable(latest),
         Some(Ordering::Equal) => Advice::UpToDate,

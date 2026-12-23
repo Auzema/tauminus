@@ -2,12 +2,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
+use crate::agent_inventory::VersionFrom;
 use crate::agent_product::InstallSource::{HomebrewCask, Npm, Vendor, WinGet};
 
-fn reported(text: &str) -> InstalledVersion {
-    InstalledVersion {
-        text: text.to_owned(),
-        provenance: Provenance::Reported,
+/// A version the CLI's own `--version` gave.
+fn reported(text: &str) -> Versioned {
+    Versioned {
+        version: text.to_owned(),
+        from: VersionFrom::VersionCommand,
     }
 }
 
@@ -215,7 +217,7 @@ fn opencode_packages_are_not_taken_for_each_other() {
 #[test]
 fn a_matched_copy_is_compared_by_its_version() {
     let package = "@anthropic-ai/claude-code";
-    let npm = |version: Option<InstalledVersion>| {
+    let npm = |version: Option<Versioned>| {
         Installation::from_source(AgentProduct::ClaudeCode, Fact::Known(Npm(package)), version)
     };
     let at = |version| npm(Some(reported(version)));
@@ -240,15 +242,22 @@ fn a_matched_copy_is_compared_by_its_version() {
         advise(&npm(None), &read(package, "2.1.5")),
         Advice::Inconclusive
     );
-    // A manifest's version compares the same way as the CLI's own.
-    let manifest = npm(Some(InstalledVersion {
-        text: "2.1.4".into(),
-        provenance: Provenance::PackageMetadata,
-    }));
-    assert_eq!(
-        advise(&manifest, &read(package, "2.1.5")),
-        Advice::UpdateAvailable("2.1.5")
-    );
+    // Every version the inventory records compares the same way as the CLI's own.
+    for from in [
+        VersionFrom::PackageMetadata,
+        VersionFrom::InstallPath,
+        VersionFrom::FileMetadata,
+    ] {
+        let recorded = npm(Some(Versioned {
+            version: "2.1.4".into(),
+            from,
+        }));
+        assert_eq!(
+            advise(&recorded, &read(package, "2.1.5")),
+            Advice::UpdateAvailable("2.1.5"),
+            "{from:?}"
+        );
+    }
     // A failed read says why, whether or not the version is known.
     let failed = ChannelRead {
         package,
@@ -314,6 +323,61 @@ fn an_entry_point_names_the_npm_package_a_copy_came_from() {
         (CursorCli, "/usr/local/bin/cursor-agent"),
     ] {
         assert_eq!(npm_source_at(product, path), Fact::Unknown, "{path}");
+    }
+}
+
+/// A store's copy wraps an npm entry point but follows the store, and a
+/// package nested in another one follows the outer package: neither is
+/// npm's, without the caller checking first. npm's global packages in
+/// Node's own keg stay npm's.
+#[test]
+fn a_store_copy_or_a_nested_package_is_never_npm_s() {
+    use AgentProduct::{Codex, GeminiCli};
+    let gemini = "lib/node_modules/@google/gemini-cli/dist/index.js";
+    for (product, path) in [
+        (GeminiCli, format!("/nix/store/abc-gemini-cli-0.9.0/{gemini}")),
+        (
+            GeminiCli,
+            format!("/opt/homebrew/Cellar/gemini-cli/0.9.0/libexec/{gemini}"),
+        ),
+        (
+            GeminiCli,
+            format!("/home/u/.linuxbrew/Cellar/gemini-cli/0.9.0/libexec/{gemini}"),
+        ),
+        (
+            GeminiCli,
+            format!("/opt/homebrew/Caskroom/gemini/0.9.0/{gemini}"),
+        ),
+        (
+            Codex,
+            "/usr/lib/node_modules/wrapper/node_modules/@openai/codex/bin/codex.js".to_owned(),
+        ),
+        (
+            Codex,
+            r"C:\Users\me\AppData\Roaming\npm\node_modules\wrapper\node_modules\@openai\codex\bin\codex.js"
+                .to_owned(),
+        ),
+    ] {
+        assert_eq!(npm_source_at(product, &path), Fact::Unknown, "{path}");
+    }
+    for (product, path, package) in [
+        (
+            GeminiCli,
+            format!("/opt/homebrew/Cellar/node@22/22.11.0/{gemini}"),
+            "@google/gemini-cli",
+        ),
+        (
+            Codex,
+            "/home/u/.local/share/pnpm/global/5/node_modules/.pnpm/@openai+codex@0.9.0/node_modules/@openai/codex/bin/codex.js"
+                .to_owned(),
+            "@openai/codex",
+        ),
+    ] {
+        assert_eq!(
+            npm_source_at(product, &path),
+            Fact::Known(Npm(package)),
+            "{path}"
+        );
     }
 }
 

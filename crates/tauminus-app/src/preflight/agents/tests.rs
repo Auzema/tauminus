@@ -245,6 +245,7 @@ fn install(product: Option<AgentProduct>, at: i64) -> AgentInstall {
         target: Some("/t".into()),
         state: TargetState::Resolved,
         paths: vec!["/usr/bin/x".into()],
+        entry_targets: vec![Some("/t".into())],
         source: Fact::Known(InstallSource::Npm("@openai/codex")),
         version: Some(agent_inventory::Versioned {
             version: "1.0.0".into(),

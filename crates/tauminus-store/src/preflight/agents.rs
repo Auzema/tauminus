@@ -35,6 +35,10 @@ struct Install {
     target: Option<String>,
     state: String,
     paths: Vec<String>,
+    /// Where each of `paths` leads, one for each. A row saved before these were kept has
+    /// none, and reads as one whose entries' targets were not read.
+    #[serde(default)]
+    entry_targets: Vec<Option<String>>,
     source: Option<Source>,
     version: Option<String>,
     version_from: Option<String>,
@@ -99,10 +103,11 @@ fn source_parts(source: InstallSource) -> (&'static str, Option<&'static str>) {
 /// a row whose inventory it would drop on reading.
 pub(super) fn encode(inventory: &AgentInventory) -> Result<serde_json::Value, StateError> {
     if inventory.installs.len() > MAX_MATCHES
-        || inventory
-            .installs
-            .iter()
-            .any(|i| i.paths.is_empty() || i.paths.len() > MAX_MATCHES)
+        || inventory.installs.iter().any(|i| {
+            i.paths.is_empty()
+                || i.paths.len() > MAX_MATCHES
+                || i.entry_targets.len() != i.paths.len()
+        })
     {
         return Err(StateError::Corrupt(
             "agent inventory over its limits".to_owned(),
@@ -131,6 +136,7 @@ pub(super) fn encode(inventory: &AgentInventory) -> Result<serde_json::Value, St
                 target: install.target.clone(),
                 state: state_text(install.state).to_owned(),
                 paths: install.paths.clone(),
+                entry_targets: install.entry_targets.clone(),
                 source: install.source.known().map(|source| {
                     let (kind, name) = source_parts(source);
                     Source {
@@ -200,6 +206,13 @@ fn install_of(install: Install) -> Option<Read> {
     if install.paths.is_empty() || install.paths.len() > MAX_MATCHES {
         return None;
     }
+    let entry_targets = if install.entry_targets.is_empty() {
+        vec![None; install.paths.len()]
+    } else if install.entry_targets.len() == install.paths.len() {
+        install.entry_targets
+    } else {
+        return None;
+    };
     let state = [
         TargetState::Itself,
         TargetState::Resolved,
@@ -270,6 +283,7 @@ fn install_of(install: Install) -> Option<Read> {
         target: install.target,
         state,
         paths: install.paths,
+        entry_targets,
         source,
         version,
         observed_ms: install.observed_ms,

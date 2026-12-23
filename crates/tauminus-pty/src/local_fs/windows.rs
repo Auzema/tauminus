@@ -1118,6 +1118,37 @@ pub(crate) fn reaches_network(path: &str) -> io::Result<bool> {
     Ok(share_links::resolve(path, &links)? == Place::Network)
 }
 
+/// The volume serial, file index, size, last write time and creation time
+/// of the regular file `path` leads to once its links are followed. The
+/// path is walked through handles as [`reaches_network`] walks it, nothing
+/// on a network share is opened, and every number is read from the handle
+/// the walk ended on (#1136).
+pub(crate) fn resolved_file_stamp(path: &str) -> io::Result<[u64; 5]> {
+    let links = HandleLinks::default();
+    let Place::Local { root, names } = share_links::resolve(path, &links)? else {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "a link here leads to a network share, or to a place that could not be checked",
+        ));
+    };
+    let file = links.entry(&root, &names)?;
+    let metadata = file.metadata()?;
+    if is_reparse(&metadata) || !metadata.is_file() {
+        return Err(io::Error::other("expected a regular file"));
+    }
+    let info = handle_information(&file)?;
+    let (volume, index_high, index_low) = info.identity();
+    let wide = |high: u32, low: u32| (u64::from(high) << 32) | u64::from(low);
+    Ok([
+        u64::from(volume),
+        wide(index_high, index_low),
+        wide(info.file_size_high, info.file_size_low),
+        // FILETIME is its low half, then its high half.
+        wide(info.last_write_time[1], info.last_write_time[0]),
+        wide(info.creation_time[1], info.creation_time[0]),
+    ])
+}
+
 /// Reads links for the share walk through handles. Each name is opened
 /// relative to the handle of the folder before it, never following a link,
 /// and a link is read from its own handle, so the place the walk ends on is

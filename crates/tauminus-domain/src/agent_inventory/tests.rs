@@ -155,6 +155,50 @@ fn claude_code_and_codex_npm_shims_resolve_to_their_packages() {
     );
 }
 
+/// Shims of one npm package are one install, and each keeps where it leads:
+/// the install's target is the best-read entry's, so a grant for one entry
+/// binds that entry's own (#1136). An entry whose target was not read has
+/// none, whatever the others lead to.
+#[test]
+fn each_entry_of_an_install_keeps_its_own_target() {
+    let other = r"C:\Users\dev\AppData\Roaming\npm\node_modules\@openai\codex\bin\other.js";
+    let cmd = format!(r"{NPM}\codex.cmd");
+    let ps1 = format!(r"{NPM}\codex.ps1");
+    let exe = format!(r"{NPM}\codex.exe");
+    let meta = || package("@openai/codex", "0.179.0");
+    let mut denied = shim("codex", &exe, CODEX_JS, None);
+    denied.state = TargetState::Denied;
+    let found = [
+        shim("codex", &cmd, CODEX_JS, meta()),
+        shim("codex", &ps1, other, meta()),
+        denied,
+    ];
+    let installs = resolve(&found, &[], OsFamily::Windows);
+    assert_eq!(installs.len(), 1, "{installs:#?}");
+    let codex = &installs[0];
+    assert_eq!(codex.paths, [cmd.clone(), ps1.clone(), exe.clone()]);
+    assert_eq!(codex.target.as_deref(), Some(CODEX_JS));
+    assert_eq!(
+        codex.entry_targets,
+        [Some(CODEX_JS.to_owned()), Some(other.to_owned()), None]
+    );
+    assert_eq!(codex.target_of(&ps1, OsFamily::Windows), Some(other));
+    // Spelled as the inventory compares paths on Windows.
+    assert_eq!(
+        codex.target_of(&cmd.to_uppercase(), OsFamily::Windows),
+        Some(CODEX_JS)
+    );
+    assert_eq!(codex.target_of(&exe, OsFamily::Windows), None);
+    assert_eq!(
+        codex.target_of(r"C:\elsewhere\codex.cmd", OsFamily::Windows),
+        None
+    );
+    // A record whose targets do not match its paths names none.
+    let mut short = codex.clone();
+    short.entry_targets.pop();
+    assert_eq!(short.target_of(&cmd, OsFamily::Windows), None);
+}
+
 /// Claude Code 2.1.113 and later ship a native `bin/claude.exe` in the npm
 /// package, which the shim starts directly.
 #[test]
@@ -1223,5 +1267,130 @@ fn store_managed_copies_are_told_by_their_store_under_any_prefix() {
         ("/opt/Caskroom", false),
     ] {
         assert_eq!(store_managed(path), managed, "{path}");
+    }
+}
+
+#[test]
+fn the_managing_store_is_named_by_its_kind() {
+    for (path, store) in [
+        ("/nix/store/abc-codex/bin/codex", Some(Store::Nix)),
+        (
+            "/srv/brew/Cellar/goose/2/bin/goose",
+            Some(Store::HomebrewKeg),
+        ),
+        (
+            "/home/u/brew/Caskroom/codex/1.0/codex",
+            Some(Store::HomebrewCask),
+        ),
+        (
+            "/opt/homebrew/Cellar/node/23.1.0/lib/node_modules/x/cli.js",
+            None,
+        ),
+        ("/usr/lib/node_modules/x/cli.js", None),
+    ] {
+        assert_eq!(managing_store(path), store, "{path}");
+    }
+}
+
+#[test]
+fn a_package_inside_another_packages_node_modules_is_nested() {
+    for (path, nested) in [
+        ("/usr/lib/node_modules/@openai/codex/bin/codex.js", false),
+        (
+            "/usr/lib/node_modules/wrapper/node_modules/@openai/codex/bin/codex.js",
+            true,
+        ),
+        (
+            r"C:\npm\node_modules\wrapper\node_modules\@openai\codex\bin\codex.js",
+            true,
+        ),
+        // pnpm's store is not a package.
+        (
+            "/p/global/5/node_modules/.pnpm/@openai+codex@0.9.0/node_modules/@openai/codex/bin/codex.js",
+            false,
+        ),
+        ("/usr/local/bin/codex", false),
+    ] {
+        assert_eq!(nested_package(path), nested, "{path}");
+    }
+}
+
+/// The update advice reads a copy's npm source from its path alone
+/// (`agent_release::npm_source_at`); the inventory reads it from the path and
+/// the package's own metadata. For one copy both name the same npm package, or
+/// both name none: a store's copy and a package nested in another are npm's in
+/// neither.
+#[test]
+fn the_update_advice_and_the_inventory_agree_on_a_copys_npm_package() {
+    let codex = "node_modules/@openai/codex/bin/codex.js";
+    let npm_of = |source: Fact<InstallSource>| match source {
+        Fact::Known(InstallSource::Npm(name)) => Some(name),
+        _ => None,
+    };
+    for (target, npm) in [
+        (format!("/usr/lib/{codex}"), Some("@openai/codex")),
+        (
+            format!(
+                "/home/u/.local/share/pnpm/global/5/node_modules/.pnpm/@openai+codex@0.9.0/{codex}"
+            ),
+            Some("@openai/codex"),
+        ),
+        (
+            format!("/opt/homebrew/Cellar/node/23.1.0/lib/{codex}"),
+            Some("@openai/codex"),
+        ),
+        (format!("/usr/lib/node_modules/wrapper/{codex}"), None),
+        (format!("/nix/store/abc-codex-0.9.0/lib/{codex}"), None),
+        (
+            format!("/home/u/.linuxbrew/Cellar/codex/0.9.0/libexec/lib/{codex}"),
+            None,
+        ),
+        (
+            format!("/opt/homebrew/Caskroom/codex/0.9.0/lib/{codex}"),
+            None,
+        ),
+    ] {
+        let found = PathMatch {
+            package: package("@openai/codex", "0.9.0"),
+            ..link("codex", "/usr/bin/codex", &target, EntryKind::Script)
+        };
+        let installs = resolve(&[found], &[], OsFamily::Posix);
+        assert_eq!(
+            installs[0].identity,
+            confirmed(AgentProduct::Codex, Evidence::EntryPoint),
+            "{target}"
+        );
+        assert_eq!(npm_of(installs[0].source), npm, "inventory: {target}");
+        assert_eq!(
+            npm_of(crate::agent_release::npm_source_at(
+                AgentProduct::Codex,
+                &target
+            )),
+            npm,
+            "update advice: {target}"
+        );
+    }
+}
+
+/// A package manager's own store or a prefix under a folder named
+/// `node_modules` is no package, so a copy there is not nested.
+#[test]
+fn only_a_package_between_two_node_modules_is_nesting() {
+    for nested in [
+        "/home/u/proj/node_modules/wrapper/node_modules/@openai/codex/bin/codex.js",
+        "/home/u/proj/node_modules/@scope/wrapper/node_modules/@openai/codex/bin/codex.js",
+        r"C:\Users\u\AppData\Roaming\npm\node_modules\wrapper\node_modules\@openai\codex\bin\codex.js",
+    ] {
+        assert!(nested_package(nested), "{nested}");
+    }
+    for store in [
+        "/home/u/proj/node_modules/.pnpm/@openai+codex@0.9.0/node_modules/@openai/codex/bin/codex.js",
+        "/home/u/proj/node_modules/.bun/@openai+codex@0.9.0/node_modules/@openai/codex/bin/codex.js",
+        "/home/u/proj/node_modules/.store/@openai-codex-npm-0.9.0-ab/node_modules/@openai/codex/bin/codex.js",
+        "/home/u/node_modules/.npm-global/lib/node_modules/@openai/codex/bin/codex.js",
+        "/usr/lib/node_modules/@openai/codex/bin/codex.js",
+        "/a/node_modules/node_modules/@openai/codex/bin/codex.js",
+    ] {
+        assert!(!nested_package(store), "{store}");
     }
 }

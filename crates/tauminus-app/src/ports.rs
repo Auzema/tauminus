@@ -951,7 +951,10 @@ pub enum Unavailable {
     /// stopped: on Linux or macOS, Ctrl+Z returns the shell to its prompt
     /// while the agent process stays alive. Not an exit: the run stays,
     /// stale, and keeps its observation id when `fg` brings the same process
-    /// back. Its exit wait still reports a real exit.
+    /// back, unless another run has replaced it in the pane meanwhile (an
+    /// agent started and bound while this one was stopped); any run `fg`
+    /// brings back then is a new one, found as any other. Its exit wait still reports a real
+    /// exit.
     Suspended,
 }
 

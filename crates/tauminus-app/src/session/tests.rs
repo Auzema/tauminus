@@ -4126,3 +4126,87 @@ async fn foreground_reads_what_runs_in_the_shell_until_the_session_ends() {
         Err(SessionError::NotFound(_))
     ));
 }
+
+/// A local PTY whose adapter minted a probe root.
+struct Rooted;
+
+impl Terminator for Rooted {
+    fn terminate(&self) {}
+
+    fn probe_root(&self) -> Option<crate::ports::ProbeRoot> {
+        Some(crate::ports::ProbeRoot::new(3))
+    }
+}
+
+/// The passive observer hears a pane it owns from the session path: the
+/// output the view is shown, each accepted line, and the end (#1046).
+#[tokio::test(start_paused = true)]
+async fn an_observed_pane_feeds_the_observer() {
+    use crate::observer::engine::Evidence;
+    use crate::observer::feed::{Feed, Lifecycle, Observed};
+    use crate::observer::{ObservationHub, ObserverMode};
+
+    let h = Harness::new(config());
+    let hub = Arc::new(ObservationHub::new(ObserverMode::Passive));
+    hub.register_backend(
+        tauminus_domain::HostRef::Local,
+        crate::ports::ObserverCapability::Supported,
+    );
+    let (feed, mut queues) = Feed::new(Arc::clone(&hub));
+    h.sessions.set_observer_feed(Arc::new(feed));
+    let (events_tx, events) = mpsc::channel(64);
+    let (input, mut input_rx) = mpsc::channel(64);
+    let id = h.sessions.attach(
+        h.sessions.reserve().unwrap(),
+        TerminalStream {
+            input,
+            events,
+            terminator: Box::new(Rooted),
+        },
+        h.sink.clone(),
+        SessionMeta::local(),
+    );
+    assert!(matches!(
+        queues.lifecycle.try_recv(),
+        Ok(Lifecycle::Track { session, .. }) if session == id
+    ));
+
+    // A keystroke is no submit; a line of text is.
+    h.sessions.write(id, b"cla".to_vec()).await.unwrap();
+    h.sessions.write_text(id, "ude\r".to_owned()).await.unwrap();
+    events_tx
+        .send(TerminalEvent::Output(b"\x1b]133;C\x07\x1b[?2004h".to_vec()))
+        .await
+        .unwrap();
+    settle().await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    // A secret is never one.
+    h.sessions
+        .write_secret(id, Secret::new("hunter2\r".to_owned()))
+        .await
+        .unwrap();
+    let mut seen = Vec::new();
+    while let Ok(item) = queues.evidence.try_recv() {
+        assert_eq!(item.session(), id);
+        if let Observed::Evidence { evidence, .. } = item {
+            seen.push(evidence);
+        }
+    }
+    assert_eq!(
+        seen,
+        [
+            Evidence::Submit,
+            Evidence::CommandStart,
+            Evidence::ModeEdge { fresh: true }
+        ]
+    );
+    while input_rx.try_recv().is_ok() {}
+
+    drop(events_tx);
+    settle().await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        queues.lifecycle.try_recv(),
+        Ok(Lifecycle::Ended { session: id })
+    );
+}

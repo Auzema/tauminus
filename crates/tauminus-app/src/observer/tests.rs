@@ -522,8 +522,10 @@ fn a_prompt_without_a_stopped_job_ends_the_run() {
     let id = p.found(1, g, "codex", 11).unwrap();
     let next = apply_read(&p, 1, g, &ForegroundRead::NoForeground);
     assert_eq!(p.hub.snapshot().rows, []);
-    // Starting the agent again is a new run, never the old one.
-    assert_ne!(p.found(1, next, "codex", 11), Ok(id));
+    // Starting the agent again is a new run, never the old one: the hub
+    // takes it, under a new id.
+    let again = p.found(1, next, "codex", 11).unwrap();
+    assert_ne!(again, id);
 }
 
 #[test]
@@ -1117,6 +1119,46 @@ fn an_exit_between_the_read_and_the_registration_gives_gone() {
     // Another process of the same pane still gets a wait.
     probe.set(root, candidate(12));
     assert!(probe.watch_exit(identity(12), Box::new(|| {})).is_ok());
+}
+
+#[test]
+fn a_stopped_agent_still_gets_an_exit_wait_until_it_exits() {
+    let probe = FakeProbe::new(ObserverCapability::Supported);
+    let root = ProbeRoot::new(1);
+    let run = identity(11);
+    probe.set(
+        root,
+        ForegroundRead::Candidate(Candidate {
+            cli: CliId::new("codex").unwrap(),
+            process: run,
+        }),
+    );
+    // Ctrl+Z: no read holds the agent as a candidate any more, but it
+    // lives, so its wait is registered rather than reported `Gone`.
+    probe.set(root, ForegroundRead::Unavailable(Unavailable::Suspended));
+    let fired = Arc::new(AtomicUsize::new(0));
+    let watch = {
+        let fired = Arc::clone(&fired);
+        probe.watch_exit(
+            run,
+            Box::new(move || {
+                fired.fetch_add(1, Ordering::Relaxed);
+            }),
+        )
+    };
+    assert!(watch.is_ok(), "a stopped agent is not gone");
+    assert_eq!(probe.waits(), 1);
+    // Another process in front does not end it either.
+    probe.set(root, ForegroundRead::OtherProcess);
+    assert!(probe.watch_exit(run, Box::new(|| {})).is_ok());
+    // A real exit, stopped or not, fires the wait and ends it.
+    probe.exit(run);
+    assert_eq!(fired.load(Ordering::Relaxed), 1);
+    assert!(matches!(
+        probe.watch_exit(run, Box::new(|| {})),
+        Err(ExitWatchError::Gone)
+    ));
+    drop(watch);
 }
 
 #[test]

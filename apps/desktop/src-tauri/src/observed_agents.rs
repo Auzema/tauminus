@@ -27,20 +27,27 @@
 //! outside any row.
 //!
 //! The composition root decides the hub's mode once ([`OBSERVER_MODE`]).
-//! Until the producer (#1045, #1046) runs, it is
-//! [`ObserverMode::Legacy`]: every pane keeps the foreground path, every
-//! snapshot is empty and no change is ever sent.
+//! With [`ObserverMode::Passive`], [`start_observer`] starts the producer
+//! on this machine's probe (#1045, #1046): local panes are claimed as they
+//! attach and fed to its task. With [`ObserverMode::Legacy`] every pane
+//! keeps the foreground path, every snapshot is empty and no change is ever
+//! sent.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Serialize;
 use specta::Type;
+use tauminus_app::SessionManager;
+use tauminus_app::observer::driver::Driver;
+use tauminus_app::observer::feed::Feed;
 use tauminus_app::observer::{
-    ChangeKind, DetectorClaim, Observation, ObservationChange, ObservationId, ObservationSnapshot,
-    ObservationStream, Observations, ObserverMode, PaneBadge, STREAM_CAPACITY, StreamItem,
+    ChangeKind, DetectorClaim, Observation, ObservationChange, ObservationHub, ObservationId,
+    ObservationSnapshot, ObservationStream, Observations, ObserverMode, PaneBadge, STREAM_CAPACITY,
+    StreamItem,
 };
-use tauminus_app::ports::{ObserverCapability, UnsupportedReason};
+use tauminus_app::ports::{ForegroundProbe, ObserverCapability, UnsupportedReason};
+use tauminus_domain::HostRef;
 use tauminus_domain::agent_status::{Activity, InputKind, TurnResult};
 use tauri::State;
 use tauri::ipc::Channel;
@@ -49,8 +56,33 @@ use crate::agents::{ActivityView, EvidenceSourceView, InputKindView, TurnResultV
 use crate::ipc::{CommandError, ErrorCode, SessionHandle};
 
 /// The observer's composition switch (ADR 0051): a constant, never a
-/// setting. Legacy until the producer is wired (#1045, #1046).
-pub(crate) const OBSERVER_MODE: ObserverMode = ObserverMode::Legacy;
+/// setting. Passive since the producer was measured on real panes on
+/// Windows and Linux (#1050, #1051). A host whose probe is unsupported, as
+/// macOS still is (#1052), claims its panes for the legacy path.
+pub(crate) const OBSERVER_MODE: ObserverMode = ObserverMode::Passive;
+
+/// Starts the producer on this machine's probe when the switch is on:
+/// local sessions attached from now on are claimed and observed. With it
+/// off, nothing starts and no session is claimed.
+pub(crate) fn start_observer(sessions: &SessionManager, hub: &Arc<ObservationHub>) {
+    if OBSERVER_MODE == ObserverMode::Passive {
+        tauri::async_runtime::spawn(producer(sessions, hub, tauminus_pty::local_probe()));
+    }
+}
+
+/// Registers the local backend with `probe`'s capability and sets the feed
+/// on `sessions`; the task to run is returned. A platform with no adapter
+/// registers as unsupported, so its panes keep the foreground path.
+fn producer(
+    sessions: &SessionManager,
+    hub: &Arc<ObservationHub>,
+    probe: Arc<dyn ForegroundProbe>,
+) -> impl Future<Output = ()> + Send + 'static {
+    hub.register_backend(HostRef::Local, probe.capability());
+    let (feed, queues) = Feed::new(Arc::clone(hub));
+    sessions.set_observer_feed(Arc::new(feed));
+    Driver::new(Arc::clone(hub), probe, queues).run()
+}
 
 /// Subscriptions the view may hold at once: one store per window, and
 /// room for a reload racing the release of the old one.

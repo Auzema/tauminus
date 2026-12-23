@@ -32,7 +32,9 @@ pub(super) static EVIDENCE: Evidence = Evidence {
     product: AgentProduct::Kilo,
     presence: Some(Presence {
         one_shot: OneShot {
-            // `--prompt` and `--mini` still open the session.
+            // `--prompt` and `--mini` still open the session, and `attach`
+            // opens it on a running kilo server (`kilo attach --help` on
+            // 7.10.0).
             source: "`kilo --help` on 7.10.0",
             flags: &["-h", "--help", "-v", "--version"],
             commands: &[

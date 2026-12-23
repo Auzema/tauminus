@@ -219,6 +219,8 @@ export const FOREGROUND_SCENARIOS: readonly ForegroundScenario[] = [
       { at: 1100, agent: null },
       { at: 2300, agent: null },
       { at: 2600, agent: null },
+      // Codex starts 1.6 s after the submit at 1200 ms and shows within 3 s of it.
+      { at: 4300, agent: "codex" },
       { at: 6000, agent: "codex" },
     ],
   },

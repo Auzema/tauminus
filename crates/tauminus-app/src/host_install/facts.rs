@@ -232,32 +232,27 @@ pub(super) const HOMEBREW_CELLAR: &str = "Homebrew Cellar";
 /// How the copy of `product` whose link led to `target` is managed: the one rule behind
 /// both the source its row shows and whether its update advice compares it with npm.
 ///
-/// A copy inside the Nix store, or in a Homebrew keg under any prefix (Linuxbrew's older
-/// `~/.linuxbrew`, a custom one), follows its store even where it wraps a Node package.
-/// Node's own keg (`Cellar/node/...`, `Cellar/node@22/...`) is the exception: a package
-/// npm installed there is still npm's. Any other copy is a Node package only when the
-/// file its link led to is one of the product's npm entry points in the catalog. A native
-/// installer's copy, or a file the catalog does not name, has no known layout.
+/// Which store manages a copy is the domain's rule (`agent_inventory::managing_store`),
+/// the one the host inventory follows: a copy inside the Nix store, or in a Homebrew keg
+/// under any prefix (Linuxbrew's older `~/.linuxbrew`, a custom one), follows its store
+/// even where it wraps a Node package, and Node's own keg (`Cellar/node/...`,
+/// `Cellar/node@22/...`) is no such store. A Homebrew cask's copy has no layout the row
+/// names. Any other copy is a Node package only when `agent_release::npm_source_at`
+/// names its npm source: the file its link led to is one of the product's npm entry
+/// points in the catalog, in a package not nested in another one. A native installer's
+/// copy, or a file the catalog does not name, has no known layout.
 pub(super) fn agent_layout(product: AgentProduct, target: &str) -> Option<&'static str> {
-    if target.starts_with("/nix/store/") {
-        return Some(NIX_STORE);
+    use tauminus_domain::agent_inventory::{Store, managing_store};
+    match managing_store(target) {
+        Some(Store::Nix) => Some(NIX_STORE),
+        Some(Store::HomebrewKeg) => Some(HOMEBREW_CELLAR),
+        Some(Store::HomebrewCask) => None,
+        None => matches!(
+            tauminus_domain::agent_release::npm_source_at(product, target),
+            tauminus_domain::agent_product::Fact::Known(_)
+        )
+        .then_some(NODE_PACKAGE),
     }
-    let mut parts = target.split('/');
-    while let Some(part) = parts.next() {
-        if part == "Cellar"
-            && let Some(keg) = parts.next()
-            && !keg.is_empty()
-            && keg != "node"
-            && !keg.starts_with("node@")
-        {
-            return Some(HOMEBREW_CELLAR);
-        }
-    }
-    matches!(
-        tauminus_domain::agent_release::npm_source_at(product, target),
-        tauminus_domain::agent_product::Fact::Known(_)
-    )
-    .then_some(NODE_PACKAGE)
 }
 
 /// The layout of each inspected copy whose target the read kept, by [`agent_layout`],
@@ -726,6 +721,20 @@ mod tests {
             (
                 GeminiCli,
                 "/opt/homebrew/Caskroom/gemini/1/gemini".to_owned(),
+                None,
+            ),
+            // A cask that wraps the npm package is the cask's, not npm's, as the inventory
+            // says.
+            (
+                GeminiCli,
+                format!("/opt/homebrew/Caskroom/gemini/1/libexec/{node}"),
+                None,
+            ),
+            // So is a package nested in another package's `node_modules`.
+            (
+                GeminiCli,
+                "/usr/lib/node_modules/wrapper/node_modules/@google/gemini-cli/dist/index.js"
+                    .to_owned(),
                 None,
             ),
         ] {

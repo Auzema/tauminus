@@ -33,7 +33,9 @@ pub(super) static EVIDENCE: Evidence = Evidence {
     presence: Some(Presence {
         one_shot: OneShot {
             // Its help names no version flag. `shell`, `git`, `play`, `predict` and
-            // `gallery` are interactive but not the agent's session.
+            // `gallery` are interactive but not the agent's session. `join`
+            // joins a shared collab session, the agent's own (`omp join
+            // --help`).
             source: "`omp --help` and `omp -h` on 19.8.9",
             flags: &["-h", "--help", "-p", "--print", "--export", "--alias"],
             commands: &[

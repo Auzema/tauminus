@@ -16,10 +16,12 @@ interface Mark {
 
 /**
  * A small observer on the epic's schedule, to check that the traces catch
- * what they claim to. A first agent sample is confirmed by a second read;
- * an idle read ends the mark; a failed read keeps it, stale. A reset or a
- * replacement starts a new generation, and the correct observer drops any
- * read issued under an older one. `applyStale` turns that check off.
+ * what they claim to. An attach or a submit starts a burst of probes and
+ * cancels the previous burst's probes that have not run yet. A first agent
+ * sample is confirmed by a second read; an idle read ends the mark; a
+ * failed read keeps it, stale. A reset or a replacement starts a new
+ * generation, and the correct observer drops any read issued under an older
+ * one. `applyStale` turns that check off.
  */
 async function runPlanned(
   scenario: ForegroundScenario,
@@ -63,9 +65,13 @@ async function runPlanned(
       record();
     }, delayAt(at));
   };
+  let burst: ReturnType<typeof setTimeout>[] = [];
   const schedule = () => {
+    // A new burst replaces the previous one's probes that have not run yet
+    // (#1042 coalesces these signals); a pending confirming read stays.
+    for (const timer of burst) clearTimeout(timer);
     const issued = generation;
-    for (const offset of PROBES) setTimeout(() => probe(issued, null), offset);
+    burst = PROBES.map((offset) => setTimeout(() => probe(issued, null), offset));
   };
   const reset = () => {
     generation++;

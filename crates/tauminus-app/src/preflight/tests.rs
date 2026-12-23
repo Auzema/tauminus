@@ -3404,6 +3404,8 @@ async fn local_agent_probe_rechecks_only_one_cli_without_replacing_saved_results
     assert_eq!(agents.installs.len(), 1, "{agents:?}");
     assert_eq!(agents.installs[0].paths, [shim]);
     assert_eq!(agents.installs[0].target.as_deref(), Some(target));
+    // The launched entry's own target, which a YOLO grant binds (#1136).
+    assert_eq!(agents.installs[0].entry_targets, [Some(target.to_owned())]);
     assert_eq!(inventory.agents, None);
 }
 

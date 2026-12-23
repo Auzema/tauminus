@@ -14,7 +14,6 @@ use tauminus_app::ports::FoundAgent;
 use tauminus_app::state::StateStore;
 use tauminus_domain::HostRef;
 use tauminus_domain::OsFamily;
-use tauminus_domain::agent_inventory::same_path;
 use tauminus_domain::agent_launch::{AgentCli, AgentMode};
 use tauminus_domain::preflight::{CheckStatus, HostInventory};
 use tauri::State;
@@ -32,6 +31,42 @@ struct Policy {
     /// until it is reviewed again.
     #[serde(default)]
     targets: BTreeMap<String, String>,
+    /// The stamps of the files each selected tool's path and target led to
+    /// when it was granted, by id (#1136). A file replaced or rewritten at
+    /// the same path no longer matches. A policy saved before this field
+    /// grants nothing until it is reviewed again.
+    #[serde(default)]
+    stamps: BTreeMap<String, Stamps>,
+}
+
+impl Policy {
+    /// What the grant of `id` binds besides its path and version.
+    fn binding(&self, id: &str) -> Option<Binding> {
+        Some(Binding {
+            target: self.targets.get(id)?.clone(),
+            stamps: self.stamps.get(id)?.clone(),
+        })
+    }
+}
+
+/// [`tauminus_pty::file_stamp`] of the two files a launch runs through.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Stamps {
+    /// The file the tool's path leads to with its links followed: the shim
+    /// itself, or the program.
+    entry: String,
+    /// The file the scan read that path leads to: the shim's target, or the
+    /// program again.
+    target: String,
+}
+
+/// What a grant binds besides the tool's path and version, and what a
+/// launch must find again: the file the scan read that very path leads to,
+/// and the stamps of both files (#1042 W7, #1136).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Binding {
+    target: String,
+    stamps: Stamps,
 }
 
 #[derive(Serialize, Type, PartialEq)]
@@ -124,31 +159,52 @@ pub(super) fn verified(inventory: &HostInventory, cli: AgentCli) -> Option<Found
     found(inventory, cli).and_then(|(found, blocker)| blocker.is_none().then_some(found))
 }
 
-/// The file `found`'s path leads to, by the agent scan of `inventory`:
-/// the shim or link target, the program itself otherwise. `None` when the
-/// scan did not read one: such a tool is never granted.
+/// The file `found`'s own path leads to, by the agent scan of `inventory`:
+/// the shim or link target, the program itself otherwise. Never the target
+/// of another entry of the same install (#1136). `None` when the scan did
+/// not read one: such a tool is never granted.
 pub(super) fn target(inventory: &HostInventory, found: &FoundAgent) -> Option<String> {
     let family = if cfg!(windows) {
         OsFamily::Windows
     } else {
         OsFamily::Posix
     };
-    let same = |path: &str| same_path(path, &found.executable, family);
     inventory
         .agents
         .as_ref()?
         .installs
         .iter()
-        .find(|install| install.paths.iter().any(|path| same(path)))?
-        .target
-        .clone()
+        .find_map(|install| install.target_of(&found.executable, family))
+        .map(str::to_owned)
+}
+
+/// The stamps of `entry` and `target` as they are now, or `None` when
+/// either cannot be read. Blocking: run it off the async runtime.
+fn read_stamps(entry: &str, target: &str) -> Option<Stamps> {
+    Some(Stamps {
+        entry: tauminus_pty::file_stamp(entry).ok()?,
+        target: tauminus_pty::file_stamp(target).ok()?,
+    })
+}
+
+/// What a grant of `found` would bind now: the target the scan in
+/// `inventory` read for its path, and the stamps of the files as they are
+/// now. `None` when any of them cannot be read: such a tool is never
+/// granted.
+pub(super) async fn binding(inventory: &HostInventory, found: &FoundAgent) -> Option<Binding> {
+    let target = target(inventory, found)?;
+    let (entry, file) = (found.executable.clone(), target.clone());
+    let stamps = tauri::async_runtime::spawn_blocking(move || read_stamps(&entry, &file))
+        .await
+        .ok()??;
+    Some(Binding { target, stamps })
 }
 
 pub(super) async fn granted(
     store: &Arc<dyn StateStore>,
     cli: AgentCli,
     found: &FoundAgent,
-    target: Option<&str>,
+    binding: Option<&Binding>,
 ) -> bool {
     read(store).await.is_ok_and(|(_, p)| {
         p.enabled
@@ -157,8 +213,40 @@ pub(super) async fn granted(
                 found.executable.clone(),
                 found.version.clone(),
             ))
-            && target
-                .is_some_and(|target| p.targets.get(cli.id()).map(String::as_str) == Some(target))
+            && binding.is_some_and(|binding| p.binding(cli.id()).as_ref() == Some(binding))
+    })
+}
+
+/// A YOLO grant as the policy holds it, to check once more on the thread
+/// that spawns the launch, right before the spawn (#1136).
+pub(super) struct Pinned {
+    path: String,
+    binding: Binding,
+}
+
+impl Pinned {
+    /// The tool's path the grant is for: the launch's executable.
+    pub(super) fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// Whether the files the grant bound are still at their paths,
+    /// unchanged. Blocking.
+    pub(super) fn holds(&self) -> bool {
+        read_stamps(&self.path, &self.binding.target).as_ref() == Some(&self.binding.stamps)
+    }
+}
+
+/// The current YOLO grant of `cli`, or `None` when there is none.
+pub(super) async fn pinned(store: &Arc<dyn StateStore>, cli: AgentCli) -> Option<Pinned> {
+    let (_, p) = read(store).await.ok()?;
+    if !p.enabled {
+        return None;
+    }
+    let (_, path, _) = p.selected.iter().find(|(id, _, _)| id == cli.id())?;
+    Some(Pinned {
+        path: path.clone(),
+        binding: p.binding(cli.id())?,
     })
 }
 
@@ -201,12 +289,13 @@ async fn view(preflight: &PreflightState, p: &Policy) -> Result<YoloPolicyView, 
     Ok(snapshot(preflight, p).await?.0)
 }
 
-/// The view, and the target of each available tool by id. A grant binds
-/// both, so a confirmation is refused when either moved while it was open.
+/// The view, and what a grant of each available tool would bind, by id. A
+/// grant binds both, so a confirmation is refused when either moved while it
+/// was open.
 async fn snapshot(
     preflight: &PreflightState,
     p: &Policy,
-) -> Result<(YoloPolicyView, BTreeMap<String, String>), CommandError> {
+) -> Result<(YoloPolicyView, BTreeMap<String, Binding>), CommandError> {
     let (book, _) = preflight.0.as_ref().ok_or_else(stale)?;
     let inventory = book
         .inventory_get(&HostRef::Local)
@@ -214,24 +303,28 @@ async fn snapshot(
         .map_err(|error| failed(&error))?;
     let mut available = Vec::new();
     let mut excluded = Vec::new();
-    let mut targets = BTreeMap::new();
+    let mut bindings = BTreeMap::new();
     for cli in AgentCli::ALL {
         let Some((found, blocker)) = found(&inventory, cli) else {
             continue;
         };
-        let reason = match (blocker, target(&inventory, &found)) {
-            (None, Some(target)) => {
-                targets.insert(cli.id().to_owned(), target);
-                available.push(YoloToolView {
-                    id: cli.id().into(),
-                    path: found.executable,
-                    version: found.version,
-                    flags: yolo_args(cli).iter().copied().map(String::from).collect(),
-                });
-                continue;
-            }
-            (Some(blocker), _) => blocker.into(),
-            (None, None) => YoloExclusionView::UnknownTarget,
+        let reason = match blocker {
+            Some(blocker) => blocker.into(),
+            None => match binding(&inventory, &found).await {
+                Some(bound) => {
+                    bindings.insert(cli.id().to_owned(), bound);
+                    available.push(YoloToolView {
+                        id: cli.id().into(),
+                        path: found.executable,
+                        version: found.version,
+                        flags: yolo_args(cli).iter().copied().map(String::from).collect(),
+                    });
+                    continue;
+                }
+                // The scan did not read where its own path leads, or that
+                // file cannot be read now (#1136).
+                None => YoloExclusionView::UnknownTarget,
+            },
         };
         excluded.push(YoloExcludedView {
             id: cli.id().into(),
@@ -252,7 +345,7 @@ async fn snapshot(
                         &tool.id == id
                             && &tool.path == path
                             && &tool.version == version
-                            && p.targets.get(id) == targets.get(id)
+                            && p.binding(id).as_ref() == bindings.get(id)
                     })
             })
             .map(|(id, _, _)| id.clone())
@@ -260,7 +353,7 @@ async fn snapshot(
         available,
         excluded,
     };
-    Ok((view, targets))
+    Ok((view, bindings))
 }
 
 #[tauri::command]
@@ -287,7 +380,7 @@ pub(crate) async fn agent_set_host_mode(
         return Err(stale());
     }
     if enabled {
-        let (current, targets) = snapshot(&preflight, &policy).await?;
+        let (current, bindings) = snapshot(&preflight, &policy).await?;
         let mut next = Vec::new();
         let mut bound = BTreeMap::new();
         let mut names = Vec::new();
@@ -296,7 +389,7 @@ pub(crate) async fn agent_set_host_mode(
                 next.push((tool.id.clone(), tool.path.clone(), tool.version.clone()));
                 bound.insert(
                     tool.id.clone(),
-                    targets.get(&tool.id).cloned().ok_or_else(stale)?,
+                    bindings.get(&tool.id).cloned().ok_or_else(stale)?,
                 );
                 if !current.enabled || !current.selected.contains(&tool.id) {
                     names.push(AgentCli::from_id(&tool.id).ok_or_else(stale)?.name());
@@ -320,13 +413,21 @@ pub(crate) async fn agent_set_host_mode(
                     "YOLO was not confirmed.",
                 ));
             }
-            // The confirmation was for these paths, versions and targets.
-            if (current, targets) != snapshot(&preflight, &policy).await? {
+            // The confirmation was for these paths, versions, targets and
+            // files as they were before it.
+            if (current, bindings) != snapshot(&preflight, &policy).await? {
                 return Err(stale());
             }
         }
         policy.selected = next;
-        policy.targets = bound;
+        policy.targets = bound
+            .iter()
+            .map(|(id, binding)| (id.clone(), binding.target.clone()))
+            .collect();
+        policy.stamps = bound
+            .into_iter()
+            .map(|(id, binding)| (id, binding.stamps))
+            .collect();
     }
     policy.enabled = enabled;
     policy.revision = policy.revision.checked_add(1).ok_or_else(stale)?;

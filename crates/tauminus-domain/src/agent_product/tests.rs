@@ -816,3 +816,25 @@ mod evidence_slots {
         assert!(slots().iter().all(|(_, e)| !e.results.is_empty()));
     }
 }
+
+/// The inventory runs a version check only for a product with a probe group.
+/// Several later products print their version through a path that also
+/// looks for updates, or beside other programs' versions (`hermes --version`
+/// on 1.0.8 prints its Python and `OpenAI` SDK versions and "Up to date"),
+/// so none of them gets one: their versions come from files alone (#1130).
+#[test]
+fn only_the_first_four_products_have_a_version_check() {
+    let probed: Vec<AgentProduct> = AgentProduct::ALL
+        .into_iter()
+        .filter(|product| product.key(Key::ProbeGroup).is_some())
+        .collect();
+    assert_eq!(
+        probed,
+        [
+            AgentProduct::ClaudeCode,
+            AgentProduct::Codex,
+            AgentProduct::OpenCode,
+            AgentProduct::GeminiCli,
+        ]
+    );
+}

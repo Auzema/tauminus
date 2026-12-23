@@ -28,6 +28,7 @@ pub mod host_install;
 mod host_status;
 mod hosts;
 pub mod inspector;
+pub mod interactive_modes;
 mod keys;
 pub mod link;
 mod mosh;

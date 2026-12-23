@@ -11,10 +11,9 @@ use super::{Arc, HostFacts, HostInstalls, HostRef, InstallLease, Mutex, OsFamily
 use crate::state::StateError;
 use std::collections::HashSet;
 use std::sync::PoisonError;
+use tauminus_domain::agent_inventory::{VersionFrom, Versioned};
 use tauminus_domain::agent_product::{AgentProduct, Fact, InstallSource, Key};
-use tauminus_domain::agent_release::{
-    self, Advice, ChannelRead, CliPackage, Installation, InstalledVersion, Provenance,
-};
+use tauminus_domain::agent_release::{self, Advice, ChannelRead, CliPackage, Installation};
 use tauminus_domain::preflight::{CheckStatus, HostInventory, LatestRelease, ProbeResult};
 
 /// One registry answer of a dependency check: the product, the package asked for, and
@@ -211,9 +210,10 @@ fn release_advice(row: &mut HostDependency, product: AgentProduct, latest: &Late
     let Some(package) = latest.package.as_deref() else {
         return;
     };
-    let version = row.version.clone().map(|text| InstalledVersion {
-        text,
-        provenance: Provenance::Reported,
+    // The row's version is what the CLI's own version check printed.
+    let version = row.version.clone().map(|version| Versioned {
+        version,
+        from: VersionFrom::VersionCommand,
     });
     let copy = Installation::from_source(
         product,

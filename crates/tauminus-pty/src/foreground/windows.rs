@@ -10,6 +10,12 @@
 //! nothing the process could change. The exit wait adds `SYNCHRONIZE`.
 //! A version resource is read only from an image on a fixed local drive, so
 //! no read reaches a network share.
+//!
+//! The observer binds a run on the mode switches a CLI writes, so it needs
+//! the system's `ConPTY` to pass them through to the session's output. Build
+//! 26300 of Windows 11 does, as the observer lab measured there (#1050); an
+//! older build is reported unsupported, and its panes keep the legacy
+//! foreground path until it is measured.
 
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -17,13 +23,16 @@ use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use tauminus_app::ports::{
-    ExitCallback, ExitWatch, ExitWatchError, ProcessIdentity, ReadFailure, Unavailable,
+    ExitCallback, ExitWatch, ExitWatchError, ObserverCapability, ProcessIdentity, ReadFailure,
+    Unavailable, UnsupportedReason,
 };
 use tauminus_domain::agent_product::{AgentProduct, evidence};
+use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, FILETIME, GetLastError, HANDLE,
     INVALID_HANDLE_VALUE, STILL_ACTIVE, UNICODE_STRING,
 };
+use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
 use windows_sys::Win32::System::Threading::{
     GetExitCodeProcess, GetProcessTimes, INFINITE, OpenProcess, PROCESS_ACCESS_RIGHTS,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW,
@@ -46,6 +55,26 @@ const DRIVE_FIXED: u32 = 3;
 /// `STATUS_INFO_LENGTH_MISMATCH`: the buffer was too small.
 const STATUS_INFO_LENGTH_MISMATCH: i32 = 0xC000_0004_u32.cast_signed();
 
+/// The first Windows build whose `ConPTY` was seen passing a CLI's mode
+/// switches through.
+const PASSTHROUGH_BUILD: u32 = 26_300;
+
+/// This system's build number, as the kernel reports it whatever the
+/// application's manifest says.
+#[expect(
+    unsafe_code,
+    reason = "RtlGetVersion fills a version structure owned by this frame"
+)]
+fn windows_build() -> Option<u32> {
+    let mut info = OSVERSIONINFOW {
+        dwOSVersionInfoSize: u32::try_from(size_of::<OSVERSIONINFOW>()).ok()?,
+        ..OSVERSIONINFOW::default()
+    };
+    // SAFETY: `info` is a live OSVERSIONINFOW whose size field is set.
+    let status = unsafe { RtlGetVersion(&raw mut info) };
+    (status >= 0).then_some(info.dwBuildNumber)
+}
+
 /// The local machine, read through Win32.
 #[derive(Default)]
 pub(crate) struct Win32 {
@@ -53,6 +82,13 @@ pub(crate) struct Win32 {
 }
 
 impl System for Win32 {
+    fn capability(&self) -> ObserverCapability {
+        match windows_build() {
+            Some(build) if build >= PASSTHROUGH_BUILD => ObserverCapability::Supported,
+            _ => ObserverCapability::Unsupported(UnsupportedReason::Platform),
+        }
+    }
+
     fn processes(&self) -> Option<Vec<Listed>> {
         super::processes().map(|list| {
             list.into_iter()

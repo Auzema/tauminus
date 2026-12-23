@@ -9,7 +9,7 @@ date = "2026-12-23"
 version = "Hermes Agent v1.0.8 (2026.9.24)"
 source = "install.ps1 from hermesagent.com, %LOCALAPPDATA%\\hermes"
 inventory = { outcome = "pass", detail = "confirmed by its own folder (bin\\hermes.exe); version and source unknown: the launcher has no version resource" }
-presence = { outcome = "blocked", detail = "needs the passive observer (#1046) and its catalog wiring (#1050), not merged" }
+presence = { outcome = "blocked", detail = "the probe names it, but its first-run question (Help improve Hermes?) turns on no terminal mode, so the passive observer showed no row in 0 of 6 starts; a row needs the program's own screen, which was not reached without setting it up; no wrong row and no row from --help, --version or echo; the observer lab (#1046), 2026-12-24" }
 activity = { outcome = "blocked", detail = "no activity source has passed the shared checks yet (#1047, #1050); shown as Unknown" }
 
 [[run]]

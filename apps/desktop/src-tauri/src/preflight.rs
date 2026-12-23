@@ -1184,6 +1184,10 @@ mod tests {
     /// unconfirmed one to its candidates, marks one the last read did not see,
     /// and lists every catalog product with support for the host's system.
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one inventory with each kind of install the view keys"
+    )]
     fn the_view_keys_installs_and_products_by_catalog_id() {
         use tauminus_domain::agent_inventory::{
             AgentInstall, AgentInventory, Evidence, Identity, TargetState, VersionFrom, Versioned,
@@ -1221,6 +1225,10 @@ mod tests {
                     target: Some(r"C:\npm\node_modules\@qwen-code\qwen-code\cli-entry.js".into()),
                     state: TargetState::Resolved,
                     paths: vec![r"C:\npm\qwen.cmd".into(), r"C:\npm\qwen.ps1".into()],
+                    entry_targets: vec![
+                        Some(r"C:\npm\node_modules\@qwen-code\qwen-code\cli-entry.js".into()),
+                        Some(r"C:\npm\node_modules\@qwen-code\qwen-code\cli-entry.js".into()),
+                    ],
                     source: Fact::Known(InstallSource::Npm("@qwen-code/qwen-code")),
                     version: Some(Versioned {
                         version: "0.31.0".into(),
@@ -1235,6 +1243,7 @@ mod tests {
                     target: None,
                     state: TargetState::Unknown,
                     paths: vec![r"C:\tools\goose.exe".into()],
+                    entry_targets: vec![None],
                     source: Fact::Unknown,
                     version: None,
                     observed_ms: Some(20),

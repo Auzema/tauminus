@@ -139,6 +139,70 @@ fn waits_dropped_while_their_processes_exit_fire_at_most_once() {
     }
 }
 
+/// A wait without a pidfd, as on Linux before 5.3 (#1125).
+fn fallback(child: &Child, fired: &Arc<AtomicUsize>) -> Box<dyn ExitWatch> {
+    let count = Arc::clone(fired);
+    watch_with(
+        identity_of(child),
+        None,
+        Box::new(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+        }),
+    )
+    .unwrap()
+}
+
+#[test]
+fn without_a_pidfd_the_wait_fires_once_for_an_exit_and_a_zombie() {
+    // Reaped: the entry is gone.
+    let mut child = sleeper();
+    let fired = Arc::new(AtomicUsize::new(0));
+    let watch = fallback(&child, &fired);
+    assert_eq!(fired.load(Ordering::SeqCst), 0);
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(eventually(|| fired.load(Ordering::SeqCst) == 1));
+    drop(watch);
+    assert_eq!(fired.load(Ordering::SeqCst), 1);
+
+    // Not reaped yet: a zombie has ended too.
+    let mut child = sleeper();
+    let fired = Arc::new(AtomicUsize::new(0));
+    let watch = fallback(&child, &fired);
+    child.kill().unwrap();
+    assert!(eventually(|| fired.load(Ordering::SeqCst) == 1));
+    drop(watch);
+    child.wait().unwrap();
+    assert_eq!(fired.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn without_a_pidfd_a_dropped_wait_never_fires_and_a_live_one_waits() {
+    let mut child = sleeper();
+    let fired = Arc::new(AtomicUsize::new(0));
+    let watch = fallback(&child, &fired);
+    // Several looks while it runs fire nothing.
+    assert!(!eventually(|| fired.load(Ordering::SeqCst) != 0));
+    drop(watch);
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(!eventually(|| fired.load(Ordering::SeqCst) != 0));
+}
+
+/// What a look without a pidfd reads as an end: another start time on the
+/// pid, or no entry. The process itself, running, is no end.
+#[test]
+fn a_look_ends_on_another_start_time_or_no_entry() {
+    let mut child = sleeper();
+    let identity = identity_of(&child);
+    assert!(!ended(identity));
+    let reused = ProcessIdentity::new(identity.pid(), identity.started() + 1);
+    assert!(ended(reused));
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(ended(identity));
+}
+
 #[test]
 fn a_gone_or_reused_process_cannot_be_watched() {
     let mut child = sleeper();

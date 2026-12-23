@@ -1393,7 +1393,8 @@ actions**; there is no "Update all".
     when the check matched its copy to that very package: the file its link
     leads to is one of the package's entry points. Any other copy stays
     Installed and is not compared: a native installer's (Claude Code's
-    updates itself), one from the Nix store or a Homebrew formula, another
+    updates itself), one from the Nix store, a Homebrew formula or cask, a
+    package nested in another package's `node_modules`, another
     package of the same product (OpenCode's `@opencode/cli` is not
     `opencode-ai`), one whose source is unknown (every copy on a Windows
     host until host inventory resolves sources), and one newer than the
@@ -1557,9 +1558,12 @@ actions**; there is no "Update all".
   (#1040). Codex has its own list of verified releases, separate from the
   supervised one. Native consent names the computer, selected tools and consequences before
   enabling or expanding a device-only selection. Legacy defaults grant nothing.
-  A grant binds each tool's path, version and the file that path leads to; a
-  shim that leads elsewhere, at the same path and version, loses its grant at
-  review and at launch until it is confirmed again (#1042 W7).
+  A grant binds each tool's path, version and the file that very path leads to
+  (not another entry of the same install), and both files as they were when
+  granted: their volume and file id (device and inode), size and write time. A
+  shim that leads elsewhere, at the same path and version, or a file replaced
+  or rewritten at its path, loses its grant at review, at launch and in a last
+  check right before the spawn, until it is confirmed again (#1042 W7, #1136).
   Session information reports the launch record or Unknown. Resume never
   inherits elevated rights. Worker and unattended launches retain mandatory
   safeguards, even for a parent with elevated rights. See ADR 0038.

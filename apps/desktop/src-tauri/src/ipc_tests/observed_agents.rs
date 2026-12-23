@@ -21,11 +21,12 @@ use super::{app, app_with_builder, call};
 
 const CHANNEL: u32 = 41;
 
-/// What the view sees with the production switch: every pane is the
-/// foreground path's, and nothing is observed.
+/// What the view sees with the production switch before any session
+/// attaches: no claim, nothing observed, this computer as its probe
+/// reports and a saved host as remote.
 #[test]
-fn the_shipped_switch_keeps_every_pane_on_the_foreground_path() {
-    let (app, _scratch) = app("observed-legacy");
+fn the_shipped_switch_observes_this_computer_only() {
+    let (app, _scratch) = app("observed-passive");
     let id = call(
         &app,
         "observed_agents_watch",
@@ -37,7 +38,6 @@ fn the_shipped_switch_keeps_every_pane_on_the_foreground_path() {
         call(&app, "observed_agents_snapshot", json!({})).unwrap(),
         json!({"watermark": 0, "rows": [], "badges": []})
     );
-    let legacy = json!({"detector": "legacy", "reason": "disabled"});
     for session in [1, 7, 4_000_000] {
         assert_eq!(
             call(
@@ -46,13 +46,16 @@ fn the_shipped_switch_keeps_every_pane_on_the_foreground_path() {
                 json!({"session": session})
             )
             .unwrap(),
-            legacy
+            Value::Null
         );
     }
-    let disabled = json!({"status": "unsupported", "reason": "disabled"});
+    let local = serde_json::to_value(crate::observed_agents::ObserverCapabilityView::from(
+        tauminus_pty::local_probe().capability(),
+    ))
+    .unwrap();
     assert_eq!(
         call(&app, "observed_agents_capability", json!({"host": null})).unwrap(),
-        disabled
+        local
     );
     assert_eq!(
         call(
@@ -61,7 +64,7 @@ fn the_shipped_switch_keeps_every_pane_on_the_foreground_path() {
             json!({"host": "0190a8c4-1d2e-7f00-8000-000000000001"})
         )
         .unwrap(),
-        disabled
+        json!({"status": "unsupported", "reason": "remote"})
     );
     let invalid = call(&app, "observed_agents_capability", json!({"host": "a/b"})).unwrap_err();
     assert_eq!(invalid["code"], "invalid_argument", "{invalid}");

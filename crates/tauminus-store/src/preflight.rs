@@ -320,6 +320,10 @@ mod tests {
                 target: Some("/usr/lib/node_modules/@openai/codex/bin/codex.js".into()),
                 state,
                 paths: vec!["/usr/bin/codex".into(), "/usr/local/bin/codex".into()],
+                entry_targets: vec![
+                    Some("/usr/lib/node_modules/@openai/codex/bin/codex.js".into()),
+                    None,
+                ],
                 source,
                 version: version.map(|(version, from)| Versioned {
                     version: version.into(),
@@ -438,6 +442,26 @@ mod tests {
         let mut empty = inventory.clone();
         empty.agents.as_mut().unwrap().installs[0].paths.clear();
         assert!(encode(&empty).is_err());
+        // Each entry keeps its own target (#1136). A row saved before they were kept reads
+        // as entries whose targets were not read; a list that does not match its paths is
+        // not this build's, and is refused at write time too.
+        let mut old = document.clone();
+        old["agents"]["installs"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("entry_targets")
+            .unwrap();
+        let read = decode(&old.to_string()).unwrap().agents.unwrap();
+        assert_eq!(read.installs[0].entry_targets, [None::<String>, None]);
+        assert_eq!(read.installs[1].entry_targets.len(), 2);
+        assert!(read.installs[1].entry_targets[0].is_some());
+        let mut short = document.clone();
+        short["agents"]["installs"][0]["entry_targets"] = serde_json::json!([null]);
+        assert_eq!(decode(&short.to_string()).unwrap().agents, None);
+        let mut uneven = inventory.clone();
+        let install = &mut uneven.agents.as_mut().unwrap().installs[0];
+        install.entry_targets.push(None);
+        assert!(encode(&uneven).is_err());
     }
 
     #[test]

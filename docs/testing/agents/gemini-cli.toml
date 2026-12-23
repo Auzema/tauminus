@@ -9,7 +9,7 @@ date = "2026-12-23"
 version = "0.74.1"
 source = "npm @google/gemini-cli"
 inventory = { outcome = "pass", detail = "confirmed by its npm entry point; version 0.74.1 and source npm" }
-presence = { outcome = "blocked", detail = "needs the passive observer (#1046) and its catalog wiring (#1050), not merged" }
+presence = { outcome = "pass", detail = "pass: in a local PowerShell pane with shell integration the passive observer showed a row in 6 of 6 starts, 3 typed and 3 behind a 2.5 s sleep; typed starts p50 2053 ms, max 3153 ms; the row went within 35 ms of the prompt; --help, --version and echo gave none; the observer lab (#1046), 2026-12-24" }
 activity = { outcome = "blocked", detail = "no activity source has passed the shared checks yet (#1047, #1050); shown as Unknown" }
 
 [[run]]
@@ -18,5 +18,5 @@ date = "2026-12-23"
 version = "0.74.1"
 source = "npm @google/gemini-cli"
 inventory = { outcome = "blocked", detail = "not run on Linux: the host check runs in the desktop app, which this measurement did not start (#1130)" }
-presence = { outcome = "blocked", detail = "the Linux adapter finds the run in a plain pane in 63 to 82 ms, also behind sleep 1, sees its exit 21 to 22 ms after Ctrl+C, and never counts --help (#1130); the row needs the passive observer (#1046) and its catalog wiring (#1050), not merged" }
+presence = { outcome = "blocked", detail = "the Linux adapter finds the run in a plain pane in 63 to 82 ms, also behind sleep 1, sees its exit 21 to 22 ms after Ctrl+C, and never counts --help (#1130); the passive observer (#1046) was measured on Linux with Claude Code and Codex only" }
 activity = { outcome = "blocked", detail = "no activity source has passed the shared checks yet (#1047, #1050); shown as Unknown" }

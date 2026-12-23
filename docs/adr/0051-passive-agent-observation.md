@@ -128,7 +128,8 @@ A stopped job is a suspension. On Linux or macOS, Ctrl+Z in an agent
 returns the shell to its prompt while the agent process stays alive. When a
 job in the root's session is stopped, the adapter reports
 `Unavailable(Suspended)`, not `NoForeground`: the run stays, stale, and
-`fg` brings back the same process under the same observation id. The
+`fg` brings back the same process under the same observation id, unless
+another run has replaced it in the pane meanwhile. The
 agent's exit wait is unaffected, so a real exit, stopped or not, still ends
 the run.
 
@@ -152,6 +153,7 @@ inside `ObservationHub::batch`:
 | `report(session, generation, process, status)` | A confirmed candidate, or new activity | Starts or updates the run |
 | `status_report(session, generation, process, report, stamp)` | An OSC 7501 report in the pane's output | Sets the run's activity (see Activity of an observed run) |
 | `mark_stale(session, generation)` | A transient read failure, a failed exit registration, a disconnect | The run stays, stale |
+| `mark_fresh(session, generation, process)` | A read verified a stale run's process again, after a read failure, a failed exit registration or a reconnect | Only the stale flag changes; another process is refused (`IdentityChanged`) |
 | `advance(session, generation)` | A reset, a run replacement, a verified prompt return | Removes the run; new generation |
 | `exited(session, generation, process)` | An exit wait fired, or a read verified the end | As `advance`, if that process is the run or the pane has none yet |
 | `rebind(session, to)` | A reconnect gives the pane a new session on the same host, within the reconnect window | New generation; keeps the run, stale, only on the same stable pane of the same instance |
@@ -263,8 +265,10 @@ nothing the channel will not send. Each wake of the forwarding task sends
 what waits, up to the stream's capacity, as one `changes` event; a lagged
 stream or a change that cannot be converted sends `gap`. A window holds at
 most eight subscriptions, and a page reload ends them all. The production
-build composes the hub with `ObserverMode::Legacy`, so until #1046 every
-snapshot is empty and every claim reads `legacy` with `disabled`.
+build composes the hub with `ObserverMode::Passive` (#1046): local panes on
+Windows and Linux are claimed by the observer, and a host whose probe is
+unsupported, as macOS is until #1052, claims its panes `legacy` with
+`platform`. With `Legacy` every claim reads `legacy` with `disabled`.
 
 ### Desktop store and pane ownership
 
@@ -349,6 +353,15 @@ with no new evidence, is missed until the next interaction in that pane.
 The scripts in `foreground-traces.ts` allow for this: each start appears
 within 2 s of its evidence and must show within 3 s.
 
+A row also needs the run's own interactive evidence: a mode the program
+turns on after the submit. A CLI that opens with a plain line prompt, as a
+first-run question or a sign-in start, turns on none, so the probe names it
+but no row shows until its own screen starts and turns a mode on. The
+observer lab met this on Windows with Hermes, Goose, Cline, Amp, Cursor CLI
+and Kiro CLI on a machine where they were not set up; the products that
+started their screen at once showed in every start
+(`docs/testing/agents/`).
+
 Two scenarios test a late read: "late read after reset" and "out-of-order
 read". Each slows the read that would confirm the agent under the epic's
 proposed schedule (probes at 150, 550, 1300 and 2000 ms, and its two-sample
@@ -357,10 +370,15 @@ rule: two reads of one identity at least 300 ms apart), plus the legacy read
 replacement, and a checkpoint just after it resolves expects no mark
 (2050 ms; 2300 and 2600 ms), so an observer that applies a stale result
 fails. `foreground-traces.test.ts` replays both on that schedule, with and
-without dropping stale reads. The epic lets #1046 revise the schedule or the
-rule on evidence, including the interactive evidence it asks for and what an
-attach may use; a change that does so moves the slow windows and those
-checkpoints in the same pull request, with the reason.
+without dropping stale reads. The replay models the schedule with a new
+submit or attach cancelling the previous burst's probes that have not run
+yet, keeping a pending confirming read; `RunTracker` instead defers a
+submit until the window's last planned probe. Both put the confirming read
+inside the slow windows (910 and 1000 ms after the attach).
+The epic lets #1046 revise the schedule or the rule on evidence, including
+the interactive evidence it asks for and what an attach may use; a change
+that does so moves the slow windows and those checkpoints in the same pull
+request, with the reason.
 
 ### Evidence slots
 
@@ -498,12 +516,17 @@ either.
   lifecycle: the 250, 1000 and 3000 ms retries, the two-sample confirmation
   rule, read merging, and claim, rebind and release in the attach and end
   paths. It tests the same scenarios as `foreground-traces.ts` in Rust.
+  It claims local panes only: a remote session keeps the legacy path, so
+  `rebind` and the reconnect window wait for the remote producer.
 - #1047 adds the commands that carry these views, a store that follows
   `ObservationMirror`, and retires `ForegroundWatch` for panes claimed by
   the observer. Replaying `foreground-traces.ts` needs the probe schedule,
-  so the test that meets every checkpoint through the desktop store lands
-  with #1046; until then the characterization tests in
-  `foreground.test.ts` keep the legacy watch.
+  which lives in Rust, so its checkpoints are met there: the tracker's
+  tests replay each scenario (slow start, read failure, late read after a
+  reset, attach, replacement, reconnect, out-of-order read) against the
+  hub the store mirrors, the task's tests run a start, an exit and a
+  session end through it, and a lab test runs real panes (#1050). The characterization tests in `foreground.test.ts`
+  keep the legacy watch for panes it still owns.
 - Evidence reaches the producer from the pump and the input writer as a
   non-blocking per-session signal; neither ever takes the hub's lock or
   waits for the producer, so observation adds nothing measurable to input

@@ -31,11 +31,14 @@ pub(super) static EVIDENCE: Evidence = Evidence {
     product: AgentProduct::Goose,
     presence: Some(Presence {
         one_shot: OneShot {
-            // `session` (`s`) opens the session; so does no command.
+            // `session` (`s`) opens the session; so does no command. `term`
+            // prints its shell setup or session info, or runs one prompt
+            // (`goose term --help` on 1.64.0).
             source: "`goose --help` on 1.64.0",
             flags: &["-h", "--help", "-V", "--version"],
             commands: &[
                 "configure",
+                "term",
                 "info",
                 "doctor",
                 "mcp",
@@ -120,6 +123,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::LongOneShot,
                 &[other(0, GOOSE, "serve")],
+                Expect::Other,
+            ),
+            case(
+                Check::LongOneShot,
+                &[other(0, GOOSE, r#"term run "list files""#)],
                 Expect::Other,
             ),
             case(

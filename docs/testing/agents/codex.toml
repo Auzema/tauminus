@@ -9,7 +9,7 @@ date = "2026-12-23"
 version = "codex-cli 0.179.0"
 source = "npm @openai/codex"
 inventory = { outcome = "pass", detail = "confirmed by its npm entry point; version 0.179.0 and source npm from package.json; .cmd and .ps1 shims are one install" }
-presence = { outcome = "blocked", detail = "needs the passive observer (#1046) and its catalog wiring (#1050), not merged" }
+presence = { outcome = "blocked", detail = "measured on 0.180.0" }
 activity = { outcome = "blocked", detail = "no status report from start to Ctrl+C with no prompt sent, on Windows or Linux; measured through prompts on 0.180.0 (#1049)" }
 
 [[run]]
@@ -18,5 +18,14 @@ date = "2026-12-23"
 version = "codex-cli 0.180.0"
 source = "npm @openai/codex"
 inventory = { outcome = "blocked", detail = "not run again on 0.180.0; 0.179.0 passed" }
-presence = { outcome = "blocked", detail = "needs the passive observer (#1046) and its catalog wiring (#1050), not merged" }
-activity = { outcome = "blocked", detail = "OSC 7501 of the root record reports idle, working, done and the release natively, and an interrupted turn as working then idle (fixture prompts-0.180.0-windows.bin); a permission request needs the Windows sandbox set up and no error was produced, so not every state has passed; an update offer's child record (startup/update, on 0.179.0) sets nothing (#1049); shown as Unknown until the observer is wired (#1050)" }
+presence = { outcome = "pass", detail = "in a local PowerShell pane the passive observer showed a row in 40 of 40 starts, with shell integration on and off, 20 typed and 20 behind a 2.5 s sleep; typed starts p50 508 to 509 ms, max 615 ms; the row went within 35 ms of the prompt; --help, --version and echo gave none; the observer lab (#1046), 2026-12-24. In the app the row and the tab mark came 869 ms after typing codex.cmd and went 2.8 s after Ctrl+C" }
+activity = { outcome = "blocked", detail = "OSC 7501 of the root record reports idle, working, done and the release natively, and an interrupted turn as working then idle (fixture prompts-0.180.0-windows.bin); a permission request needs the Windows sandbox set up and no error was produced, so not every state has passed; an update offer's child record (startup/update, on 0.179.0) sets nothing (#1049); the observer now takes root reports (#1046), but no prompt was sent through the app, so every start showed Unknown" }
+
+[[run]]
+os = "Ubuntu 24.04.4 LTS, Linux 6.18.62"
+date = "2026-12-24"
+version = "codex-cli 0.154.0"
+source = "standalone release, ~/.codex/packages/standalone/releases/0.154.0"
+inventory = { outcome = "blocked", detail = "not run on Linux: the host check runs in the desktop app, which this measurement did not start" }
+presence = { outcome = "pass", detail = "in a local bash pane the passive observer showed a row in 40 of 40 starts, with shell integration on and off, 20 typed and 20 behind a 2.5 s sleep; typed starts p50 487 to 488 ms, max 679 ms; the row went within 28 ms of the prompt; --help, --version and echo gave none; the observer lab (#1046), 2026-12-24" }
+activity = { outcome = "blocked", detail = "no prompt sent, so no status report; every start showed Unknown" }

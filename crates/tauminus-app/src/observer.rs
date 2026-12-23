@@ -140,9 +140,11 @@ use crate::ports::{
     UnsupportedReason,
 };
 
+pub mod driver;
 pub mod engine;
 #[cfg(any(test, feature = "testing"))]
 pub mod fake;
+pub mod feed;
 #[cfg(test)]
 mod tests;
 

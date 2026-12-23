@@ -181,6 +181,15 @@ impl OscScanner {
     /// with nothing found between them in this chunk count once.
     pub fn feed(&mut self, chunk: &[u8]) -> Vec<OscSignal> {
         let mut out = Vec::new();
+        self.scan(chunk, &mut out);
+        out.into_iter().map(|(_, signal)| signal).collect()
+    }
+
+    /// As [`Self::feed`], each signal with the offset in `chunk` just past
+    /// the byte that ended it, appended to `out`: for a caller merging it
+    /// with other scanners' findings in output order.
+    pub fn scan(&mut self, chunk: &[u8], out: &mut Vec<(usize, OscSignal)>) {
+        let first = out.len();
         let mut at = 0;
         while at < chunk.len() {
             match self.mode {
@@ -189,12 +198,12 @@ impl OscScanner {
                         break;
                     };
                     at += found;
-                    if chunk[at] == BEL {
-                        bell(&mut out);
+                    at += 1;
+                    if chunk[at - 1] == BEL {
+                        bell(out, first, at);
                     } else {
                         self.mode = Mode::Escape;
                     }
-                    at += 1;
                 }
                 Mode::Escape => {
                     let byte = chunk[at];
@@ -212,7 +221,7 @@ impl OscScanner {
                         BEL => {
                             // A C0 control inside an escape runs and the
                             // escape goes on.
-                            bell(&mut out);
+                            bell(out, first, at);
                             Mode::Escape
                         }
                         0x00..=0x1f => Mode::Escape,
@@ -241,7 +250,7 @@ impl OscScanner {
                     at += 1;
                     self.mode = match (self.mode, byte) {
                         (Mode::Osc, BEL) => {
-                            self.dispatch(&mut out);
+                            self.dispatch(out, at);
                             Mode::Ground
                         }
                         (Mode::Osc, ESC) => Mode::OscEscape,
@@ -258,7 +267,7 @@ impl OscScanner {
                     if chunk[at] == b'\\' {
                         at += 1;
                         if self.mode == Mode::OscEscape {
-                            self.dispatch(&mut out);
+                            self.dispatch(out, at);
                         }
                         self.mode = Mode::Ground;
                     } else {
@@ -270,20 +279,21 @@ impl OscScanner {
                 }
             }
         }
-        out
     }
 
-    fn dispatch(&mut self, out: &mut Vec<OscSignal>) {
+    fn dispatch(&mut self, out: &mut Vec<(usize, OscSignal)>, end: usize) {
         if let Some(signal) = parse_osc(&self.payload) {
-            out.push(signal);
+            out.push((end, signal));
         }
         self.payload.clear();
     }
 }
 
-fn bell(out: &mut Vec<OscSignal>) {
-    if out.last() != Some(&OscSignal::Bell) {
-        out.push(OscSignal::Bell);
+/// A bell, unless the last signal of this chunk (from `first` on) was one.
+fn bell(out: &mut Vec<(usize, OscSignal)>, first: usize, end: usize) {
+    let after_bell = out.len() > first && out.last().is_some_and(|(_, s)| *s == OscSignal::Bell);
+    if !after_bell {
+        out.push((end, OscSignal::Bell));
     }
 }
 

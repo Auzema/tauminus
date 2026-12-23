@@ -1032,10 +1032,16 @@ detail. `ObserverMode` is the one switch between this path and the legacy
 The port, the hub with its fakes, the wire views and their fixtures exist,
 and so do the five `observed_agents_*` commands and the desktop's
 ephemeral store that carry the views to the webview (#1047, described in
-ADR 0051). Nothing drives the hub yet: production runs
-`ObserverMode::Legacy`, so the store reads an idle hub and every pane keeps
-`ForegroundWatch`. The observer that schedules reads, follows session
-lifecycles and claims panes arrives with #1046.
+ADR 0051). Production runs `ObserverMode::Passive` (#1046): the session
+manager's feed (`observer::feed`) sends each local pane's output marks,
+mode switches, OSC 7501 reports and submits to the observer task
+(`observer::driver`). The task follows session lifecycles and runs
+`RunTracker` (`observer::engine`, #1091), which decides when to read a
+root, what a read means for the pane's run, and when to stop. Only local
+panes ever have `ForegroundWatch`: one the observer or the managed path
+claims drops it, and a local pane the observer does not claim keeps it (a
+stream with no probe root, such as a WSL shell, and every pane on a host
+whose probe is unsupported, macOS until #1052). Remote panes have neither.
 
 ### Concurrency
 

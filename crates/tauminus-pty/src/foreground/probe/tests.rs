@@ -145,6 +145,27 @@ fn claude_through_a_cmd_shim_is_a_candidate() {
     assert_eq!(read(&probe, &lease), candidate("claude-code", 301, 31));
 }
 
+/// Git Bash: its `bin\bash.exe` launcher is the root and starts the real
+/// shell, and a command runs below a fork of it.
+#[test]
+fn an_agent_below_git_bash_is_a_candidate_and_its_prompt_is_idle() {
+    const LAUNCHER: &str = r"C:\Program Files\Git\bin\bash.exe";
+    const BASH: &str = r"C:\Program Files\Git\usr\bin\bash.exe";
+    let fake = Arc::new(Fake::new());
+    fake.add(100, 4, 10, LAUNCHER, "--login -i");
+    let probe = Probe::new(Arc::clone(&fake));
+    let lease = probe.register(100).expect("the launcher is inspectable");
+    fake.add(200, 100, 20, BASH, "--login -i");
+    assert_eq!(read(&probe, &lease), ForegroundRead::NoForeground);
+    fake.add(300, 200, 30, BASH, "--login -i");
+    fake.add(400, 300, 40, CLAUDE, "");
+    assert_eq!(read(&probe, &lease), candidate("claude-code", 400, 40));
+    // Another command there is another process.
+    fake.remove(400);
+    fake.add(401, 300, 41, r"C:\Program Files\Git\usr\bin\sleep.exe", "5");
+    assert_eq!(read(&probe, &lease), ForegroundRead::OtherProcess);
+}
+
 #[test]
 fn codex_through_cmd_and_node_is_its_native_binary() {
     let fake = Arc::new(Fake::new());
@@ -523,4 +544,7 @@ fn wsl_below_a_shell_is_never_a_candidate() {
     fake.remove(201);
     fake.remove(200);
     assert_eq!(read(&probe, &lease), ForegroundRead::NoForeground);
+    // WSL's own `bash.exe` is no Git Bash: never idle, never walked.
+    fake.add(202, 100, 22, r"C:\Windows\System32\bash.exe", "");
+    assert_eq!(read(&probe, &lease), ForegroundRead::OtherProcess);
 }

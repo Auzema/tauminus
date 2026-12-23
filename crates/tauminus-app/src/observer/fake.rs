@@ -28,9 +28,16 @@ use crate::ports::{
 /// that one batch is one pass. Its exit waits behave as the port requires:
 /// dropping a watch waits for its callback when that is running, and a
 /// process that has exited gets `Gone`.
+///
+/// A process lives from the first read set to hold it as a candidate until
+/// [`FakeProbe::exit`]. A later read that no longer finds it, such as
+/// [`Unavailable::Suspended`] for a stopped agent or another process in
+/// front, does not end it: only an exit does, as for a real process.
 pub struct FakeProbe {
     capability: ObserverCapability,
     reads: Mutex<HashMap<ProbeRoot, ForegroundRead>>,
+    /// Every process a read was set to hold as a candidate.
+    started: Mutex<HashSet<ProcessIdentity>>,
     waits: Arc<Waits>,
     next_wait: AtomicU64,
     batches: AtomicUsize,
@@ -56,6 +63,7 @@ impl FakeProbe {
         Self {
             capability,
             reads: Mutex::new(HashMap::new()),
+            started: Mutex::new(HashSet::new()),
             waits: Arc::default(),
             next_wait: AtomicU64::new(0),
             batches: AtomicUsize::new(0),
@@ -63,8 +71,15 @@ impl FakeProbe {
     }
 
     /// What a read of `root` finds from now on. Unset roots read as
-    /// [`Unavailable::RootUnknown`].
+    /// [`Unavailable::RootUnknown`]. A candidate's process starts here, and
+    /// lives until [`Self::exit`] whatever the root reads later.
     pub fn set(&self, root: ProbeRoot, read: ForegroundRead) {
+        if let ForegroundRead::Candidate(candidate) = &read {
+            self.started
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(candidate.process);
+        }
         self.reads
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -72,7 +87,8 @@ impl FakeProbe {
     }
 
     /// Ends `process`: records it, so a later [`ForegroundProbe::watch_exit`]
-    /// for it returns [`ExitWatchError::Gone`] whatever a read still finds,
+    /// for it returns [`ExitWatchError::Gone`] whatever a read still finds
+    /// (a process never set as a candidate gets `Gone` too),
     /// and runs every wait registered for it, outside the lock, as an
     /// adapter's wait thread does.
     pub fn exit(&self, process: ProcessIdentity) {
@@ -186,12 +202,13 @@ impl ForegroundProbe for FakeProbe {
         process: ProcessIdentity,
         exited: ExitCallback,
     ) -> Result<Box<dyn ExitWatch>, ExitWatchError> {
-        let alive = self
-            .reads
+        // Started, not "read as a candidate now": a stopped agent reads as
+        // `Suspended` and is still alive.
+        let started = self
+            .started
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .values()
-            .any(|read| matches!(read, ForegroundRead::Candidate(c) if c.process == process));
+            .contains(&process);
         let mut map = self
             .waits
             .map
@@ -203,7 +220,7 @@ impl ForegroundProbe for FakeProbe {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .contains(&process);
-        if !alive || gone {
+        if !started || gone {
             return Err(ExitWatchError::Gone);
         }
         let key = self.next_wait.fetch_add(1, Ordering::Relaxed);

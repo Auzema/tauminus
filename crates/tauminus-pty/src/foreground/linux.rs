@@ -8,14 +8,19 @@
 //! process still has the verified start time. A thread of its own polls the
 //! pidfd and the read end of a pipe; dropping the watch closes the write
 //! end and joins the thread, so no callback runs once the drop returns.
-//! Without pidfds (Linux before 5.3) registration fails, and the run stays
-//! until a read finds the prompt: the observer reads on terminal evidence,
-//! never on a timer.
+//! Without pidfds (Linux before 5.3, or a seccomp filter that refuses
+//! `pidfd_open`), the wait's thread looks at the process's own `/proc`
+//! entry every [`FALLBACK`] instead, until it is gone, has another start
+//! time or is a zombie (#1125). That costs one thread and two small reads a
+//! second for each bound agent run, never anything for an idle prompt, and
+//! the drop stops it as it stops a pidfd wait. A look that is refused (a
+//! `/proc` mounted with `hidepid`) proves nothing and the wait goes on.
 
 use std::fs::{self, File};
 use std::io::{self, Read as _};
 use std::os::fd::{AsFd as _, OwnedFd};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use nix::errno::Errno;
 use nix::fcntl::OFlag;
@@ -28,6 +33,9 @@ use super::group::{ProcFs, Refused, Stat};
 /// The most of a command line read: enough for the program, a script
 /// path and the options before a command.
 const MAX_ARGUMENTS: u64 = 64 * 1024;
+
+/// How often a wait without a pidfd looks at its process.
+pub(crate) const FALLBACK: Duration = Duration::from_millis(500);
 
 /// This machine's `/proc`.
 #[derive(Debug, Default)]
@@ -95,30 +103,45 @@ impl ProcFs for Procfs {
             .and_then(Pid::from_raw)
             .ok_or(ExitWatchError::Gone)?;
         let pidfd = match pidfd_open(pid, PidfdFlags::empty()) {
-            Ok(fd) => fd,
+            Ok(fd) => Some(fd),
             Err(rustix::io::Errno::SRCH) => return Err(ExitWatchError::Gone),
+            // No pidfds here: the bounded fallback.
+            Err(rustix::io::Errno::NOSYS | rustix::io::Errno::PERM) => None,
             Err(_) => return Err(ExitWatchError::Failed(ReadFailure::Identity)),
         };
-        // The pidfd pins whatever has the pid now: it must be the verified
-        // process, by its start time.
-        match read_stat(process.pid()) {
-            Ok(stat) if stat.start == process.started() => {}
-            Ok(_) | Err(Refused::Gone) => return Err(ExitWatchError::Gone),
-            Err(Refused::Denied | Refused::Failed) => {
-                return Err(ExitWatchError::Failed(ReadFailure::Identity));
-            }
-        }
-        let (cancelled, cancel) = nix::unistd::pipe2(OFlag::O_CLOEXEC)
-            .map_err(|_| ExitWatchError::Failed(ReadFailure::Identity))?;
-        let thread = std::thread::Builder::new()
-            .name("tauminus-exit-wait".into())
-            .spawn(move || wait(&pidfd, &cancelled, exited))
-            .map_err(|_| ExitWatchError::Failed(ReadFailure::Identity))?;
-        Ok(Box::new(PidfdWatch {
-            cancel: Some(cancel),
-            thread: Some(thread),
-        }))
+        watch_with(process, pidfd, exited)
     }
+}
+
+/// Registers a wait for `process`, on `pidfd` when there is one, else by
+/// looking at its `/proc` entry.
+pub(crate) fn watch_with(
+    process: ProcessIdentity,
+    pidfd: Option<OwnedFd>,
+    exited: ExitCallback,
+) -> Result<Box<dyn ExitWatch>, ExitWatchError> {
+    // Whatever has the pid now must be the verified process, by its start
+    // time; a pidfd pins it from here on.
+    match read_stat(process.pid()) {
+        Ok(stat) if stat.start == process.started() => {}
+        Ok(_) | Err(Refused::Gone) => return Err(ExitWatchError::Gone),
+        Err(Refused::Denied | Refused::Failed) => {
+            return Err(ExitWatchError::Failed(ReadFailure::Identity));
+        }
+    }
+    let (cancelled, cancel) = nix::unistd::pipe2(OFlag::O_CLOEXEC)
+        .map_err(|_| ExitWatchError::Failed(ReadFailure::Identity))?;
+    let thread = std::thread::Builder::new()
+        .name("tauminus-exit-wait".into())
+        .spawn(move || match pidfd {
+            Some(pidfd) => wait(&pidfd, &cancelled, exited),
+            None => look(process, &cancelled, exited),
+        })
+        .map_err(|_| ExitWatchError::Failed(ReadFailure::Identity))?;
+    Ok(Box::new(PidfdWatch {
+        cancel: Some(cancel),
+        thread: Some(thread),
+    }))
 }
 
 /// A registered wait: its thread, and the pipe end that stops it.
@@ -165,6 +188,45 @@ fn wait(pidfd: &OwnedFd, cancelled: &OwnedFd, exited: ExitCallback) {
             return;
         }
     }
+}
+
+/// Waits without a pidfd: every [`FALLBACK`], unless the watch is dropped
+/// first, looks whether the process is still the verified one and alive.
+fn look(process: ProcessIdentity, cancelled: &OwnedFd, exited: ExitCallback) {
+    let every = PollTimeout::try_from(FALLBACK).unwrap_or(PollTimeout::MAX);
+    loop {
+        let mut fds = [PollFd::new(cancelled.as_fd(), PollFlags::POLLIN)];
+        match poll(&mut fds, every) {
+            Err(Errno::EINTR) | Ok(0) => {}
+            // Dropped, or it cannot wait: no callback.
+            Err(_) | Ok(_) => return,
+        }
+        if ended(process) {
+            exited();
+            return;
+        }
+    }
+}
+
+/// Whether `process` is gone: no entry, another start time on its pid, or
+/// a zombie waiting to be reaped. A refused look is not an end. A thread
+/// group leader that exits before its other threads also shows as a
+/// zombie; agent CLIs do not do that, and the run then ends early rather
+/// than stay.
+fn ended(process: ProcessIdentity) -> bool {
+    let line = match fs::read_to_string(format!("/proc/{}/stat", process.pid())) {
+        Ok(line) => line,
+        Err(error) => return refused(&error) == Refused::Gone,
+    };
+    let line = line.trim_end();
+    let Some(stat) = Stat::parse(line) else {
+        return false;
+    };
+    let zombie = line
+        .rsplit_once(") ")
+        .and_then(|(_, rest)| rest.split_ascii_whitespace().next())
+        .is_some_and(|state| matches!(state, "Z" | "X"));
+    stat.start != process.started() || zombie
 }
 
 fn read_stat(pid: u32) -> Result<Stat, Refused> {

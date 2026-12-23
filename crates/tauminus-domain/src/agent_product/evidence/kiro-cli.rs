@@ -32,6 +32,8 @@ pub(super) static EVIDENCE: Evidence = Evidence {
     presence: Some(Presence {
         one_shot: OneShot {
             // `-v` is verbose. `chat` and its resume flags open the session.
+            // `crew` launches Kiro Crew, another program, installing it
+            // first if it is missing (`kiro-cli crew --help` on 3.13.0).
             source: "`kiro-cli --help` on 3.13.0",
             flags: &["-h", "--help", "-V", "--version"],
             commands: &[
@@ -42,6 +44,7 @@ pub(super) static EVIDENCE: Evidence = Evidence {
                 "profile",
                 "settings",
                 "diagnostic",
+                "crew",
                 "issue",
                 "mcp",
                 "powers",
@@ -98,6 +101,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::HelpVersion,
                 &[other(0, KIRO, "--version")],
+                Expect::Other,
+            ),
+            case(
+                Check::LongOneShot,
+                &[other(0, KIRO, "crew")],
                 Expect::Other,
             ),
             case(

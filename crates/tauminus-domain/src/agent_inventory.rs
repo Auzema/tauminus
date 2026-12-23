@@ -208,6 +208,12 @@ pub struct AgentInstall {
     /// Every `PATH` entry that leads to this install, in `PATH` order. The
     /// first is the one a shell runs by that name.
     pub paths: Vec<String>,
+    /// Where each of `paths` leads, one for each, in the same order: the
+    /// file the check read there (the link or shim target, or the program
+    /// itself), or `None` where its target was missing, denied or not
+    /// followed. `target` is the best-read entry's; a grant for one entry
+    /// binds that entry's own ([`AgentInstall::target_of`], #1136).
+    pub entry_targets: Vec<Option<String>>,
     /// The catalog install source the metadata proved, else unknown.
     pub source: Fact<InstallSource>,
     /// `None`: the version is unknown.
@@ -215,6 +221,23 @@ pub struct AgentInstall {
     /// When this install was last read. Older than the inventory's
     /// `checked_ms` means stale: kept from a check that did conclude.
     pub observed_ms: Option<i64>,
+}
+
+impl AgentInstall {
+    /// The file the entry `path`, one of `paths`, leads to, when the check
+    /// read it there. Never another entry's target: two shims of one
+    /// package can lead to different files (#1136).
+    #[must_use]
+    pub fn target_of(&self, path: &str, family: OsFamily) -> Option<&str> {
+        if self.entry_targets.len() != self.paths.len() {
+            return None;
+        }
+        self.paths
+            .iter()
+            .zip(&self.entry_targets)
+            .find(|(entry, _)| same_path(entry, path, family))
+            .and_then(|(_, target)| target.as_deref())
+    }
 }
 
 /// The agent CLI installations of one host, as its last check left them.
@@ -313,6 +336,11 @@ fn install(
         .min_by_key(|m| state_rank(m.state))
         .unwrap_or(members[0]);
     let paths: Vec<String> = members.iter().map(|m| m.path.clone()).collect();
+    // Each entry's own target, only where the check could read it.
+    let entry_targets: Vec<Option<String>> = members
+        .iter()
+        .map(|m| m.target.clone().filter(|_| m.state.readable()))
+        .collect();
     let mut names: Vec<AgentProduct> = Vec::new();
     for m in members {
         for candidate in candidates(&m.command) {
@@ -354,6 +382,7 @@ fn install(
         target: best.target.clone(),
         state: best.state,
         paths,
+        entry_targets,
         source,
         version,
         observed_ms: None,
@@ -494,7 +523,7 @@ fn npm_source(
             _ => None,
         });
     match (listed, package) {
-        (Some(source), Some(meta)) if meta.name == name && !nested(target) => (
+        (Some(source), Some(meta)) if meta.name == name && !nested_package(target) => (
             Fact::Known(source),
             meta.version.clone().map(|version| Versioned {
                 version,
@@ -545,9 +574,15 @@ fn npm_package(path: &str) -> Option<String> {
 }
 
 /// Whether the package a path lies in sits inside another package's
-/// `node_modules`. pnpm's own store (`node_modules/.pnpm/...`) is not a
-/// package.
-fn nested(path: &str) -> bool {
+/// `node_modules`, so that the outer package's channel decides its version.
+/// Only a package path between the two `node_modules` counts: one name, or
+/// a scope and a name, neither starting with a dot. So a package manager's
+/// own store (pnpm's `.pnpm`, Bun's `.bun`, Yarn's `.store`) or a prefix
+/// under a folder named `node_modules` is not nesting. The one
+/// rule for this: the update advice's npm source (`agent_release::npm_source_at`)
+/// follows it too, so a nested copy is npm's in neither.
+#[must_use]
+pub fn nested_package(path: &str) -> bool {
     let parts: Vec<&str> = path.split(['/', '\\']).collect();
     let mut at = parts
         .iter()
@@ -558,8 +593,12 @@ fn nested(path: &str) -> bool {
     let (Some(last), Some(before)) = (at.next(), at.next()) else {
         return false;
     };
-    let between = &parts[before + 1..last];
-    between.first().is_none_or(|p| *p != ".pnpm")
+    let named = |part: &&str| !part.is_empty() && !part.starts_with('.');
+    match &parts[before + 1..last] {
+        [name] => named(name) && !name.starts_with('@'),
+        [scope, name] => scope.starts_with('@') && scope.len() > 1 && named(name),
+        _ => false,
+    }
 }
 
 /// The Homebrew prefixes whose Cellar and Caskroom the check trusts, as the
@@ -579,25 +618,50 @@ fn in_brew_room(target: &str) -> bool {
     })
 }
 
-/// Whether a store manages the copy at `target`, under any prefix: the Nix
+/// A store that manages a copy, whatever package lies inside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Store {
+    /// The Nix store (`/nix/store/...`).
+    Nix,
+    /// A Homebrew keg (`.../Cellar/<keg>/...`) other than Node's own.
+    HomebrewKeg,
+    /// A Homebrew cask (`.../Caskroom/<cask>/...`).
+    HomebrewCask,
+}
+
+/// The store that manages the copy at `target`, under any prefix: the Nix
 /// store, a Homebrew cask (`.../Caskroom/<cask>/...`), or a Homebrew keg
 /// (`.../Cellar/<keg>/...`) other than Node's own (`node`, `node@22`), whose
 /// global `node_modules` a keg-only Node's npm installs into. Such a copy is
 /// never npm's, even when an npm package lies inside it, so its release is
-/// the store's, not the registry's. The inventory's sources follow it; the
-/// update advice (#1058) still has its own copy of the rule until it reads
-/// this inventory (recorded on #1042).
+/// the store's, not the registry's. This is the one rule for it: the
+/// inventory's sources, the update advice's npm source
+/// (`agent_release::npm_source_at`) and the layout a dependency row shows
+/// all follow it. The first `Cellar` or `Caskroom` component decides.
 #[must_use]
-pub fn store_managed(target: &str) -> bool {
+pub fn managing_store(target: &str) -> Option<Store> {
     if target.starts_with("/nix/store/") {
-        return true;
+        return Some(Store::Nix);
     }
     let parts: Vec<&str> = target.split('/').collect();
-    parts.windows(2).find_map(|pair| match pair {
-        ["Caskroom", cask] => Some(!cask.is_empty()),
-        ["Cellar", keg] => Some(!keg.is_empty() && *keg != "node" && !keg.starts_with("node@")),
+    let (room, name) = parts.windows(2).find_map(|pair| match pair {
+        [room @ ("Cellar" | "Caskroom"), name] => Some((*room, *name)),
         _ => None,
-    }) == Some(true)
+    })?;
+    if name.is_empty() {
+        return None;
+    }
+    match room {
+        "Caskroom" => Some(Store::HomebrewCask),
+        _ if name == "node" || name.starts_with("node@") => None,
+        _ => Some(Store::HomebrewKeg),
+    }
+}
+
+/// Whether a store manages the copy at `target` ([`managing_store`]).
+#[must_use]
+pub fn store_managed(target: &str) -> bool {
+    managing_store(target).is_some()
 }
 
 /// Whether `target` lies in a Homebrew Node keg (`node`, `node@22`), whose

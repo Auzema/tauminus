@@ -208,6 +208,9 @@ const SCRIPT: &str = r#"try {
     $here = $p.folder
     LOCATION
     foreach ($pair in $p.env) { [Environment]::SetEnvironmentVariable($pair[0], $pair[1], 'Process') }
+    # cmd.exe, which runs a batch launcher, would look for a bare name such
+    # as node in the project folder before PATH; a repository could ship it.
+    [Environment]::SetEnvironmentVariable('NoDefaultCurrentDirectoryInExePath', '1', 'Process')
     $scriptFile = if ($p.mode -eq 'script') { $p.program }
     $program = $p.program
     $line = $p.line
@@ -1201,6 +1204,22 @@ mod tests {
         let (command, staging) = remote_launch(launch, folder, NAME).unwrap();
         let data = serde_json::from_slice(&staging.data).unwrap();
         (command, staging, data)
+    }
+
+    /// A batch launcher runs in cmd.exe, which finds a bare program name in
+    /// the current folder before PATH: the launch turns that off before any
+    /// program starts, so a project's own node.cmd never takes an agent's
+    /// arguments.
+    #[test]
+    fn no_launched_program_is_found_in_the_project_folder() {
+        let script = script();
+        let off = script
+            .find("[Environment]::SetEnvironmentVariable('NoDefaultCurrentDirectoryInExePath', '1', 'Process')")
+            .expect("the search of the current folder is turned off");
+        let first_start = script
+            .find("[Diagnostics.Process]::Start(")
+            .expect("the script starts a program");
+        assert!(off < first_start);
     }
 
     #[test]
@@ -2508,6 +2527,7 @@ mod tests {
             &HostRef::Local,
             None,
             Some(pin.clone()),
+            None,
             size,
         );
         let change_branch = async {
@@ -2554,7 +2574,15 @@ mod tests {
         std::fs::write(&head, b"ref: refs/heads/other\n").unwrap();
         assert!(
             launcher()
-                .open(&shells, &preflight, &HostRef::Local, None, Some(pin), size)
+                .open(
+                    &shells,
+                    &preflight,
+                    &HostRef::Local,
+                    None,
+                    Some(pin),
+                    None,
+                    size
+                )
                 .await
                 .is_err()
         );

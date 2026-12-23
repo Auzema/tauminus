@@ -393,12 +393,17 @@ fn the_view_holds_a_bounded_number_of_subscriptions() {
     observed.clear_streams();
 }
 
-/// The production switch keeps every pane on the foreground path: nothing
-/// is claimed, every snapshot is empty and the stream stays silent.
+/// The switch is on in production.
+#[test]
+fn the_production_switch_is_passive() {
+    assert_eq!(OBSERVER_MODE, ObserverMode::Passive);
+}
+
+/// The switch off keeps every pane on the foreground path: nothing is
+/// claimed, every snapshot is empty and the stream stays silent.
 #[test]
 fn the_legacy_switch_observes_nothing() {
-    assert_eq!(OBSERVER_MODE, ObserverMode::Legacy);
-    let hub = Arc::new(ObservationHub::new(OBSERVER_MODE));
+    let hub = Arc::new(ObservationHub::new(ObserverMode::Legacy));
     let observed = ObservedAgents::new(hub.clone());
     let (send, received) = mpsc::channel();
     observed
@@ -418,4 +423,91 @@ fn the_legacy_switch_observes_nothing() {
     );
     assert!(received.recv_timeout(Duration::from_millis(50)).is_err());
     observed.clear_streams();
+}
+
+/// A local PTY whose adapter minted `root`.
+struct Rooted(tauminus_app::ports::ProbeRoot);
+
+impl tauminus_app::ports::Terminator for Rooted {
+    fn terminate(&self) {}
+
+    fn probe_root(&self) -> Option<tauminus_app::ports::ProbeRoot> {
+        Some(self.0)
+    }
+}
+
+/// A view that takes everything it is sent.
+struct Quiet;
+
+impl tauminus_app::ports::OutputSink for Quiet {
+    fn send_output(&self, _batch: Vec<u8>) -> Result<(), tauminus_app::ports::SinkClosed> {
+        Ok(())
+    }
+
+    fn send_exit(&self, _code: Option<u32>) {}
+}
+
+/// With the switch on, the producer claims a local pane as it attaches and
+/// shows a CLI started in it by hand (#1046).
+#[tokio::test(start_paused = true)]
+async fn the_producer_shows_an_agent_started_in_a_local_pane() {
+    use tauminus_app::observer::fake::{FakeProbe, identity};
+    use tauminus_app::ports::{
+        Candidate, CliId, ForegroundRead, ProbeRoot, TerminalEvent, TerminalStream,
+    };
+    use tauminus_app::{SessionConfig, SessionManager};
+    use tauminus_domain::SessionMeta;
+
+    let hub = Arc::new(ObservationHub::new(ObserverMode::Passive));
+    let probe = Arc::new(FakeProbe::new(ObserverCapability::Supported));
+    let sessions = SessionManager::new(SessionConfig::default());
+    let task = tokio::spawn(producer(
+        &sessions,
+        &hub,
+        Arc::clone(&probe) as Arc<dyn ForegroundProbe>,
+    ));
+    let root = ProbeRoot::new(1);
+    probe.set(root, ForegroundRead::NoForeground);
+    let (events_tx, events) = tokio::sync::mpsc::channel(8);
+    let (input, _input) = tokio::sync::mpsc::channel(8);
+    let id = sessions.attach(
+        sessions.reserve().unwrap(),
+        TerminalStream {
+            input,
+            events,
+            terminator: Box::new(Rooted(root)),
+        },
+        Quiet,
+        SessionMeta::local(),
+    );
+    assert!(matches!(
+        hub.detector(id),
+        Some(DetectorClaim::Observer { .. })
+    ));
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    sessions.write(id, b"claude\r".to_vec()).await.unwrap();
+    probe.set(
+        root,
+        ForegroundRead::Candidate(Candidate {
+            cli: CliId::new("claude-code").unwrap(),
+            process: identity(10),
+        }),
+    );
+    events_tx
+        .send(TerminalEvent::Output(b"\x1b[?2004h".to_vec()))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let rows = hub.snapshot().rows;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].session, id);
+    assert_eq!(rows[0].status.cli.as_str(), "claude-code");
+
+    // The session ends: its row and claim go.
+    drop(events_tx);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(hub.snapshot().rows, []);
+    assert_eq!(hub.detector(id), None);
+    task.abort();
 }

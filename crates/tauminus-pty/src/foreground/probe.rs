@@ -99,6 +99,12 @@ pub(crate) trait System: Send + Sync + 'static {
     /// `command_line`, its command line.
     fn inspect(&self, pid: u32, command_line: bool) -> Result<Inspected, Refused>;
 
+    /// Whether the observer can rely on this system: its terminal must pass
+    /// the mode switches a CLI makes through to the session's output.
+    fn capability(&self) -> ObserverCapability {
+        ObserverCapability::Supported
+    }
+
     /// The product whose vendor's version resource `image` carries, if any.
     fn signed_product(&self, image: &str) -> Option<AgentProduct>;
 
@@ -181,7 +187,7 @@ impl<S: System> Probe<S> {
 
 impl<S: System> ForegroundProbe for Probe<S> {
     fn capability(&self) -> ObserverCapability {
-        ObserverCapability::Supported
+        self.system.capability()
     }
 
     fn read(&self, roots: &[ProbeRoot]) -> Vec<ForegroundRead> {
@@ -308,8 +314,15 @@ impl<S: System> Walk<'_, S> {
             Kind::Wrapper if depth + 1 >= MAX_DEPTH => Found::Other,
             Kind::Wrapper => {
                 let below = self.children(pid, inspected.created, depth + 1);
+                if below.is_empty() && posix_shell(name) {
+                    // A POSIX shell at its own prompt, as the one Git
+                    // Bash's launcher starts below the pane's root: no
+                    // command is in front.
+                    return None;
+                }
                 if below.is_empty() {
-                    // A shell at its own prompt, or a shim still starting.
+                    // A Windows shell at its own prompt, or a shim still
+                    // starting.
                     Found::Other
                 } else {
                     combine(below)
@@ -363,9 +376,23 @@ fn combine(found: Vec<Found>) -> Found {
 
 /// The lowercase list names worth inspecting: an agent, a wrapper.
 fn interesting(name: &str) -> bool {
+    windows_shell(name) || posix_shell(name) || wants_arguments(name) || launcher(name)
+}
+
+/// A Windows shell, which runs what is typed as its children.
+fn windows_shell(name: &str) -> bool {
     matches!(name, "cmd.exe" | "powershell.exe" | "pwsh.exe")
-        || wants_arguments(name)
-        || launcher(name)
+}
+
+/// A POSIX shell built for Windows (Git Bash, MSYS2, Cygwin). Git Bash's
+/// `bin\bash.exe` is a launcher that starts `usr\bin\bash.exe`, and a
+/// fork there is a new process of the same image: what is typed runs
+/// below one or more of them.
+fn posix_shell(name: &str) -> bool {
+    matches!(
+        name,
+        "bash.exe" | "sh.exe" | "dash.exe" | "zsh.exe" | "fish.exe"
+    )
 }
 
 /// Whether identifying a process of this list name needs its arguments:
@@ -422,7 +449,10 @@ fn identify(
         return agent(product, rest);
     }
     match name {
-        "cmd.exe" | "powershell.exe" | "pwsh.exe" => Kind::Wrapper,
+        _ if windows_shell(name) => Kind::Wrapper,
+        // `System32\bash.exe` is WSL's launcher: what runs there is not
+        // this machine's process tree.
+        _ if posix_shell(name) && !lower.contains(r"\windows\system32\") => Kind::Wrapper,
         "node.exe" => node(rest),
         _ if launcher(name) => Kind::Wrapper,
         _ => Kind::Other,

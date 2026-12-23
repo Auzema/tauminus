@@ -125,9 +125,17 @@ pub enum EntryKind {
 /// an entry point implies the product's [`InstallSource::Vendor`] install.
 ///
 /// A match says the file lies where the product's install puts it, no
-/// more: how strong that is depends on the entry (a `bin/hermes` match
-/// alone does not verify a run). A known list may be incomplete, so a
-/// miss is never evidence that a program is not the product.
+/// more, and how strong that is depends on the entry. A `bin/hermes` match
+/// alone does not verify Hermes Agent: any Python console script named
+/// `hermes` runs from such a path ([`EntryKind::Python`]).
+///
+/// A known list may be incomplete, so a miss is never evidence that a
+/// program is not the product. A fixed trailing path cannot express a file
+/// named after its version, such as Claude Code's native installer's
+/// `~/.local/share/claude/versions/<version>`: that layout is listed only
+/// through a [`VERSION`] component, and one that no entry expresses, such
+/// as the plain `~\.local\bin\claude.exe` the same installer places on
+/// Windows, is missed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EntryPoint {
     pub kind: EntryKind,
@@ -347,9 +355,10 @@ pub struct LegacyKeys {
     pub probe_group: Option<&'static str>,
     pub foreground: Option<&'static str>,
     pub rule_set: Option<&'static str>,
-    /// The npm package the host check reads the newest release of, as
-    /// `agent_release` keys its reads by probe group. One of the product's
-    /// npm install sources; which channel to trust is the update advice's.
+    /// The npm package the host check reads the newest release of. One of
+    /// the product's npm install sources. `agent_release` matches a read to
+    /// a copy by product and package: only a copy of this very package, on
+    /// the channel the catalog verified for it, is compared with the read.
     pub release_package: Option<&'static str>,
 }
 
@@ -853,9 +862,10 @@ static CATALOG: [Profile; 18] = [
     // it is not deprecated and its `latest` tag names its newest stable
     // release (1.19.6, 2026-11-17), so **Up to date** is true for that
     // package, while `@opencode/cli` is at 2.6.7. A copy of `@opencode/cli`
-    // gets no advice, because its channel is not verified here. If
-    // `opencode-ai` is deprecated, its channel becomes `Unknown`, as Pi's
-    // old package's.
+    // gets no advice, though its `latest` channel is known: the update
+    // advice compares only copies of the product's release package,
+    // `opencode-ai`, and never reads `@opencode/cli`. If `opencode-ai` is
+    // deprecated, its channel becomes `Unknown`, as Pi's old package's.
     Profile {
         product: AgentProduct::OpenCode,
         id: "opencode",
@@ -1085,10 +1095,14 @@ static CATALOG: [Profile; 18] = [
         &[
             vendor(Fact::Known(Channel::SelfUpdate)),
             npm("@ampcode/cli"),
-            // The former name still releases in step: on 2026-12-22 both
-            // packages' `latest` dist-tag named 0.0.1797912038-g99059a, both
-            // were modified that day, and neither release is deprecated. If
-            // it stops, its channel becomes `Unknown`, as Pi's old package's.
+            // The former name still releases in step, so its `latest` tag
+            // names the current release: on 2026-12-22 both packages'
+            // `latest` dist-tag named 0.0.1797912038-g99059a, and on
+            // 2026-12-24 both named 0.0.1798041645-g10a51e, both modified on
+            // 2026-12-23, neither deprecated. Amp has no release package, so
+            // nothing compares a copy with either channel yet; before it gets
+            // one, check this again. If the former name stops releasing, its
+            // channel becomes `Unknown`, as Pi's old package's.
             npm("@sourcegraph/amp"),
         ],
         platforms(Os::Unknown, Os::Supported, Os::Supported),
