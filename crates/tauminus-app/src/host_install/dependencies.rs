@@ -138,7 +138,8 @@ fn dependency(
 /// The install source of the copy of `cli` the facts read resolved to its file, by the
 /// same rule as the layout its row shows ([`facts::agent_layout`]): npm only for a
 /// Node package, so a store copy and one with no known layout are unknown and go
-/// uncompared. Host inventory (#1057) takes this over.
+/// uncompared. Host inventory takes this over in the follow-up on #1042:
+/// <https://github.com/KKloudTarus/tauminus/issues/1042#issuecomment-7953123668>.
 fn inspected_source(facts: &HostFacts, product: AgentProduct, cli: &str) -> Fact<InstallSource> {
     match facts.agent_targets.get(cli) {
         Some(target) if facts::agent_layout(product, target) == Some(facts::NODE_PACKAGE) => {

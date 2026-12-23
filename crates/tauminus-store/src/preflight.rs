@@ -36,6 +36,10 @@ struct Document {
     agent_sources: std::collections::BTreeMap<String, (String, String)>,
     #[serde(default)]
     agent_latest: std::collections::BTreeMap<String, StoredLatest>,
+    /// Read leniently: a section this build cannot read (written by a newer one) is dropped
+    /// alone, and the next check replaces it, so the shells and their preference survive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agents: Option<serde_json::Value>,
     probes: Vec<Probe>,
 }
 #[derive(Serialize, Deserialize)]
@@ -90,6 +94,7 @@ fn encode(inventory: &HostInventory) -> Result<String, StateError> {
             .collect(),
         default_shell: inventory.default_shell.clone(),
         host_binding: inventory.host_binding.clone(),
+        agents: inventory.agents.as_ref().map(agents::encode).transpose()?,
         probes: inventory
             .probes
             .iter()
@@ -192,6 +197,7 @@ fn decode(payload: &str) -> Result<HostInventory, StateError> {
         default_shell: document.default_shell,
         host_binding: document.host_binding,
         agent_sources: document.agent_sources,
+        agents: document.agents.and_then(agents::decode),
         agent_latest: document
             .agent_latest
             .into_iter()
@@ -199,6 +205,8 @@ fn decode(payload: &str) -> Result<HostInventory, StateError> {
             .collect(),
     })
 }
+mod agents;
+
 impl InventoryStore for StateInventory {
     fn get<'a>(&'a self, host: &'a HostRef) -> BoxFuture<'a, Result<HostInventory, StateError>> {
         Box::pin(async move {
@@ -240,6 +248,10 @@ impl std::fmt::Debug for StateInventory {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tauminus_domain::agent_inventory::{
+        AgentInstall, AgentInventory, Evidence, Identity, TargetState, VersionFrom, Versioned,
+    };
+    use tauminus_domain::agent_product::{AgentProduct, Fact, InstallSource};
     #[tokio::test]
     async fn persists_per_host_and_refuses_newer_data() {
         let state = Arc::new(tauminus_app::state::MemoryStateStore::default());
@@ -280,6 +292,7 @@ mod tests {
             }],
             default_shell: Some("/bin/fish".into()),
             host_binding: None,
+            agents: Some(agent_inventory()),
         };
         store.put(&HostRef::Local, &inventory, 42).await.unwrap();
         assert_eq!(store.get(&HostRef::Local).await.unwrap(), inventory);
@@ -296,6 +309,135 @@ mod tests {
             .await
             .unwrap();
         assert!(store.get(&other).await.is_err());
+    }
+
+    /// Every kind of install: confirmed by each evidence, inconclusive, every target state,
+    /// a known and an unknown source, a version of each provenance and none, a stale one.
+    fn agent_inventory() -> AgentInventory {
+        let install =
+            |identity, state, source, version: Option<(&str, VersionFrom)>, at| AgentInstall {
+                identity,
+                target: Some("/usr/lib/node_modules/@openai/codex/bin/codex.js".into()),
+                state,
+                paths: vec!["/usr/bin/codex".into(), "/usr/local/bin/codex".into()],
+                source,
+                version: version.map(|(version, from)| Versioned {
+                    version: version.into(),
+                    from,
+                }),
+                observed_ms: Some(at),
+            };
+        let confirmed = |product, by| Identity::Confirmed { product, by };
+        AgentInventory {
+            status: CheckStatus::Failed,
+            reason: Some("probe exceeded 15 s".into()),
+            checked_ms: 42,
+            observed_ms: Some(41),
+            installs: vec![
+                install(
+                    confirmed(AgentProduct::Codex, Evidence::EntryPoint),
+                    TargetState::Resolved,
+                    Fact::Known(InstallSource::Npm("@openai/codex")),
+                    Some(("0.179.0", VersionFrom::PackageMetadata)),
+                    41,
+                ),
+                install(
+                    confirmed(AgentProduct::ClaudeCode, Evidence::VersionCommand),
+                    TargetState::Itself,
+                    Fact::Unknown,
+                    Some(("2.1.355", VersionFrom::VersionCommand)),
+                    41,
+                ),
+                install(
+                    confirmed(AgentProduct::OhMyPi, Evidence::InstallPath),
+                    TargetState::Resolved,
+                    Fact::Known(InstallSource::HomebrewFormula("can1357/tap/omp")),
+                    Some(("3.1.0", VersionFrom::InstallPath)),
+                    41,
+                ),
+                install(
+                    confirmed(AgentProduct::ClaudeCode, Evidence::FileMetadata),
+                    TargetState::Denied,
+                    Fact::Known(InstallSource::WinGet("Anthropic.ClaudeCode")),
+                    Some(("2.1.355.0", VersionFrom::FileMetadata)),
+                    41,
+                ),
+                install(
+                    Identity::Inconclusive {
+                        candidates: vec![AgentProduct::Pi, AgentProduct::OhMyPi],
+                    },
+                    TargetState::Missing,
+                    Fact::Unknown,
+                    None,
+                    40,
+                ),
+                AgentInstall {
+                    target: None,
+                    ..install(
+                        Identity::Inconclusive {
+                            candidates: vec![AgentProduct::Goose],
+                        },
+                        TargetState::Unknown,
+                        Fact::Unknown,
+                        None,
+                        41,
+                    )
+                },
+            ],
+        }
+    }
+
+    /// The agent section is read leniently: one this build cannot read is dropped alone, an
+    /// install of a product it does not know is dropped, and a source its catalog does not
+    /// list for the product reads as unknown.
+    #[test]
+    fn an_agent_section_round_trips_and_an_unreadable_one_drops_alone() {
+        let inventory = HostInventory {
+            default_shell: Some("/bin/fish".into()),
+            agents: Some(agent_inventory()),
+            ..HostInventory::default()
+        };
+        let text = encode(&inventory).unwrap();
+        assert_eq!(decode(&text).unwrap(), inventory);
+        // Saved before the inventory existed.
+        let old = r#"{"version":1,"default_shell":"/bin/fish","probes":[]}"#;
+        assert_eq!(decode(old).unwrap().agents, None);
+        let mut document: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let installs = |document: &mut serde_json::Value| {
+            document["agents"]["installs"]
+                .as_array_mut()
+                .unwrap()
+                .clone()
+        };
+        // A newer build's state, evidence or shape: the section goes, the shell stays.
+        for (field, value) in [
+            ("state", serde_json::json!("teleported")),
+            ("evidence", serde_json::json!("hunch")),
+            ("paths", serde_json::json!([])),
+            ("version_from", serde_json::json!(null)),
+            ("paths", serde_json::json!("not a list")),
+        ] {
+            let mut changed = document.clone();
+            changed["agents"]["installs"][0][field] = value;
+            let read = decode(&changed.to_string()).unwrap();
+            assert_eq!(read.agents, None, "{field}");
+            assert_eq!(read.default_shell.as_deref(), Some("/bin/fish"));
+        }
+        // A product this catalog does not know: only that install goes.
+        let mut unknown = document.clone();
+        unknown["agents"]["installs"][0]["product"] = serde_json::json!("future-agent");
+        let read = decode(&unknown.to_string()).unwrap().agents.unwrap();
+        assert_eq!(read.installs.len(), installs(&mut document).len() - 1);
+        // A source the catalog does not list for the product is unknown.
+        let mut foreign = document.clone();
+        foreign["agents"]["installs"][0]["source"] =
+            serde_json::json!({"kind": "npm", "name": "@evil/codex"});
+        let read = decode(&foreign.to_string()).unwrap().agents.unwrap();
+        assert_eq!(read.installs[0].source, Fact::Unknown);
+        // An install the inventory never holds is refused at write time.
+        let mut empty = inventory.clone();
+        empty.agents.as_mut().unwrap().installs[0].paths.clear();
+        assert!(encode(&empty).is_err());
     }
 
     #[test]

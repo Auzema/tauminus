@@ -24,7 +24,7 @@ interface PlainSshHostImpact {
 }
 
 /** An open file whose text differs from what was last saved (ADR 0041). */
-export interface UnsavedFileImpact {
+interface UnsavedFileImpact {
   readonly projectId: string;
   readonly projectName: string;
   /** Where the project lives: "This computer" or the saved host's name. */

@@ -58,6 +58,22 @@ const AGENT_MARKS: Readonly<Record<string, Mark>> = {
   Cursor: mark("cursor", "Cursor", { mono: true }),
 };
 
+/** The same marks by the agent catalog's stable product id (`claude-code`, `omp`). */
+const PRODUCT_MARKS: Readonly<Record<string, Mark | undefined>> = {
+  "claude-code": AGENT_MARKS["Claude Code"],
+  codex: AGENT_MARKS["Codex"],
+  opencode: AGENT_MARKS["OpenCode"],
+  hermes: AGENT_MARKS["Hermes"],
+  omp: AGENT_MARKS["oh-my-pi"],
+  pi: AGENT_MARKS["Pi"],
+  cursor: AGENT_MARKS["Cursor"],
+};
+
+/** The mark of a catalog product by its stable id, or `undefined` for one without a mark. */
+export function productMark(id: string | undefined): Mark | undefined {
+  return id !== undefined && Object.hasOwn(PRODUCT_MARKS, id) ? PRODUCT_MARKS[id] : undefined;
+}
+
 /** The mark of an agent CLI, or `undefined` for one without a mark (Gemini CLI, a custom command). */
 export function agentMark(agent: string | undefined): Mark | undefined {
   return agent !== undefined && Object.hasOwn(AGENT_MARKS, agent) ? AGENT_MARKS[agent] : undefined;

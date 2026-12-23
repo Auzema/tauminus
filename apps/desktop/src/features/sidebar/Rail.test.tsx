@@ -504,6 +504,8 @@ function checkedSystems(systems: Record<string, string>): PreflightClient {
           ]
         : [],
       defaultShell: null,
+      agents: null,
+      products: [],
     };
   };
   return {

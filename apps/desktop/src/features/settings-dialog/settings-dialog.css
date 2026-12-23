@@ -1361,6 +1361,35 @@ button.tm-set-info {
 .tm-set-agents [data-tone="bad"] {
   color: var(--tm-red);
 }
+.tm-set-agents [data-tone="warn"] {
+  color: var(--tm-amber);
+}
+/* One installation of a product: its PATH entries, then its facts. */
+.tm-set-agent-install {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--tm-space-1) 0 var(--tm-space-1) var(--tm-space-4);
+  min-width: 0;
+}
+.tm-set-agent-install + .tm-set-agent-install {
+  border-top: 1px dashed var(--tm-line);
+}
+.tm-set-agent-install[data-stale] code {
+  color: var(--tm-muted);
+}
+/* The catalog products not found, folded so they never flood the list. */
+.tm-set-agents-more {
+  margin-top: var(--tm-space-2);
+  font-size: var(--tm-fs-xs);
+  color: var(--tm-muted);
+}
+.tm-set-agents-more summary {
+  cursor: pointer;
+}
+.tm-set-agents-more .tm-set-desc {
+  margin: var(--tm-space-1) 0 0;
+}
 .tm-set-agents code {
   display: block;
   color: var(--tm-text2);

@@ -969,6 +969,38 @@ fact not confirmed by the vendor's documentation or registry is `Unknown`.
   `AgentCli` ids in workspace files, launch records and the launch policy
   (`claude-code`, `gemini-cli`). A custom command has no product. Tests in the domain, app,
   PTY, agents and desktop crates hold each key space to the catalog.
+- Installations come from the host check, not from terminal input or
+  foreground observation. After the explicit groups, a full check runs one
+  more read-only script that lists every catalog command on the host's
+  `PATH` and reads bounded metadata next to it: where a symbolic link or npm
+  shim leads, that npm package's `package.json`, the first line of the
+  target, and on Windows a native program's version resource. It starts
+  none of them; `claude --version` and the other explicit groups stay as
+  they were. `agent_inventory::resolve` in the domain groups the paths by
+  installation (npm package, Homebrew keg or cask, `WinGet` package, else
+  file, split by product where one launcher serves unrelated commands),
+  keeps every path to one, and names a product only with evidence beyond
+  the name: a catalog entry point (the native Claude Code installer's
+  `versions/<version>` file among them), a catalog install path, a version
+  resource, or this check's own explicit version banner for that path when
+  the banner names the product. A Python console script matching a catalog
+  entry point is not such evidence on its own: any script of that name in a
+  virtual environment matches it. Two narrow exceptions: a vendor launcher
+  in its product's own folder (Cursor CLI's `cursor-agent` and `agent`
+  `.cmd` and `.ps1` in `AppData/Local/cursor-agent`), whose target the
+  check does not follow, confirms that product with no version; and on
+  Windows a uv console-script program (a trampoline) is followed by its
+  last bytes, read and never run, to the interpreter of its tool
+  environment, whose `uv/tools/<package>` folder names the PyPI package
+  (Aider's `aider-chat`) and groups every path into that environment as one
+  install. The rest stay inconclusive with their candidates. Each install records its source when the metadata proves a
+  catalog one, and its version with where it came from. A copy in the Nix
+  store, a Homebrew Cellar keg or a Caskroom (`store_managed`), at any
+  prefix, is never an npm source, even with an npm package inside it; only
+  Node's own keg (`node`, `node@22`) holds npm's global packages. The
+  result is `HostInventory::agents`, stored with the host's facts and
+  dropped when the host is repointed; a failed check keeps the last
+  installs, stale, as the groups do.
 - Update advice (`agent_release`) keeps the installed copy apart from the
   release read. An `Installation` names the product, the install source
   inventory found for that copy, the channel it follows (the catalog's for
@@ -977,9 +1009,10 @@ fact not confirmed by the vendor's documentation or registry is `Unknown`.
   from the product's release package on that package's npm `latest`
   channel, and `checked_packages` is the fixed set a dependency check asks
   for. Any other source, package or channel, or an unknown one, gets no
-  comparison. Until host inventory (#1057) resolves sources, the dependency
-  check takes a copy's source from the facts read on POSIX hosts, and on
-  Windows hosts it is unknown.
+  comparison. Until the
+  [follow-up on #1042](https://github.com/KKloudTarus/tauminus/issues/1042#issuecomment-7953123668)
+  wires host inventory into it, the dependency check takes a copy's source
+  from the facts read on POSIX hosts, and on Windows hosts it is unknown.
 
 ### Passive agent observation
 

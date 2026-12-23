@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+id = "hermes"
+
+[[run]]
+os = "Windows 11 Pro 10.0.26300"
+date = "2026-12-23"
+version = "Hermes Agent v1.0.8 (2026.9.24)"
+source = "install.ps1 from hermesagent.com, %LOCALAPPDATA%\\hermes"
+inventory = { outcome = "pass", detail = "confirmed by its own folder (bin\\hermes.exe); version and source unknown: the launcher has no version resource" }
+presence = { outcome = "blocked", detail = "needs the passive observer (#1046) and its catalog wiring (#1050), not merged" }
+activity = { outcome = "blocked", detail = "no activity source has passed the shared checks yet (#1047, #1050); shown as Unknown" }

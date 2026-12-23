@@ -206,14 +206,16 @@ fn entry_points_are_relative_paths_that_identify_one_product() {
                 "a file name alone is a command name: {entry:?}"
             );
             assert!(seen.insert(entry.path), "{entry:?}");
+            // A path as an install leaves it, with a release in place of the placeholder.
+            let path = entry.path.replace(VERSION, "2.1.355");
             assert_eq!(
-                by_entry_point(entry.path, entry.kind).collect::<Vec<_>>(),
+                by_entry_point(&path, entry.kind).collect::<Vec<_>>(),
                 [product]
             );
             // Run by anything else, the same file is not evidence.
             for runner in [EntryKind::Native, EntryKind::Script, EntryKind::Python] {
                 if runner != entry.kind {
-                    assert_eq!(by_entry_point(entry.path, runner).count(), 0, "{entry:?}");
+                    assert_eq!(by_entry_point(&path, runner).count(), 0, "{entry:?}");
                 }
             }
         }
@@ -234,11 +236,65 @@ fn unverified_entry_points_are_unknown_and_known_ones_are_never_empty() {
     assert_eq!(
         unknown,
         [
-            AgentProduct::CursorCli,
             AgentProduct::KiroCli,
             AgentProduct::Goose,
             AgentProduct::Aider,
         ]
+    );
+}
+
+/// The native installer names each release's file after its version; only a
+/// release version stands in for the placeholder, and only there.
+#[test]
+fn the_native_claude_installer_layout_matches_with_its_version() {
+    let native = |path| by_entry_point(path, EntryKind::Native).collect::<Vec<_>>();
+    for (path, version) in [
+        (
+            "/Users/test/.local/share/claude/versions/2.1.354",
+            "2.1.354",
+        ),
+        ("/home/test/.local/share/claude/versions/10.0.1", "10.0.1"),
+        (
+            r"C:\Users\dev\.local\share\claude\versions\2.1.355",
+            "2.1.355",
+        ),
+    ] {
+        assert_eq!(native(path), [AgentProduct::ClaudeCode], "{path}");
+        let entry = AgentProduct::ClaudeCode
+            .profile()
+            .entry_points
+            .known()
+            .unwrap()
+            .iter()
+            .find(|e| e.matches(path))
+            .unwrap();
+        assert_eq!(entry.version(path), Some(version));
+    }
+    for path in [
+        "/Users/test/.local/share/claude/versions/2.1",
+        "/Users/test/.local/share/claude/versions/2.1.354.bak",
+        "/Users/test/.local/share/claude/versions/2.1.x",
+        "/Users/test/.local/share/claude/versions/{version}",
+        "/Users/test/.local/share/other/versions/2.1.354",
+        "/Users/test/claude/versions/2.1.354",
+        "/opt/bin/2.1.354",
+        // The Windows installer's own copy is a name, not a layout.
+        r"C:\Users\dev\.local\bin\claude.exe",
+    ] {
+        assert_eq!(native(path).len(), 0, "{path}");
+    }
+    assert_eq!(
+        by_entry_point("/u/.local/share/claude/versions/2.1.354", EntryKind::Script).count(),
+        0
+    );
+    // An entry point without the placeholder has no version to give.
+    let npm = EntryPoint {
+        kind: EntryKind::Script,
+        path: "node_modules/@anthropic-ai/claude-code/cli.js",
+    };
+    assert_eq!(
+        npm.version("/lib/node_modules/@anthropic-ai/claude-code/cli.js"),
+        None
     );
 }
 
@@ -256,10 +312,16 @@ fn hermes_is_found_by_its_python_console_script() {
     assert_eq!(
         AgentProduct::HermesAgent.profile().entry_points,
         Fact::Known(
-            &[EntryPoint {
-                kind: EntryKind::Python,
-                path: "bin/hermes",
-            }][..]
+            &[
+                EntryPoint {
+                    kind: EntryKind::Python,
+                    path: "bin/hermes",
+                },
+                EntryPoint {
+                    kind: EntryKind::Native,
+                    path: "AppData/Local/hermes/bin/hermes.exe",
+                },
+            ][..]
         )
     );
     // Another program's script, or a longer name, is not Hermes.
@@ -528,5 +590,55 @@ fn every_product_has_an_install_source_and_npm_names_are_valid() {
                 assert!(!bare.is_empty() && !bare.contains('/'), "{name}");
             }
         }
+    }
+}
+
+/// The Windows install scripts put each product in a folder of its own, as
+/// they were seen on 2026-12-23; the same file name in a shared folder, or a
+/// folder of another name, is only a command name.
+#[test]
+fn windows_vendor_layouts_identify_their_product() {
+    let native = |path: &str| by_entry_point(path, EntryKind::Native).collect::<Vec<_>>();
+    for (path, product) in [
+        (
+            r"C:\Users\dev\AppData\Local\hermes\bin\hermes.exe",
+            AgentProduct::HermesAgent,
+        ),
+        (
+            r"C:\Users\dev\AppData\Local\omp\omp.exe",
+            AgentProduct::OhMyPi,
+        ),
+        (r"C:\Users\dev\.amp\bin\amp.exe", AgentProduct::Amp),
+    ] {
+        assert_eq!(native(path), [product], "{path}");
+    }
+    for path in [
+        r"C:\Users\dev\.local\bin\hermes.exe",
+        r"C:\Users\dev\AppData\Local\other\omp.exe",
+        r"C:\Users\dev\AppData\Local\hermes\hermes.exe",
+        r"C:\Program Files\amp\bin\amp.exe",
+        r"C:\Users\dev\.local\bin\aider.exe",
+    ] {
+        assert_eq!(native(path).len(), 0, "{path}");
+    }
+    // Cursor's launchers are evidence only as launchers, and only in its own folder.
+    let launcher = |path: &str| by_entry_point(path, EntryKind::Launcher).collect::<Vec<_>>();
+    for file in [
+        "cursor-agent.cmd",
+        "cursor-agent.ps1",
+        "agent.cmd",
+        "agent.ps1",
+    ] {
+        let path = format!(r"C:\Users\dev\AppData\Local\cursor-agent\{file}");
+        assert_eq!(launcher(&path), [AgentProduct::CursorCli], "{path}");
+        assert_eq!(native(&path).len(), 0, "{path}");
+    }
+    for path in [
+        r"C:\Users\dev\AppData\Local\cursor-agent\versions\agent.cmd",
+        r"C:\Users\dev\AppData\Local\cursor\agent.cmd",
+        r"C:\Users\dev\AppData\Local\cursor-agent\cursor-agent.exe",
+        r"C:\Users\dev\AppData\Local\hermes\bin\hermes.exe",
+    ] {
+        assert_eq!(launcher(path).len(), 0, "{path}");
     }
 }

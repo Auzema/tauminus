@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+id = "claude-code"
+
+[[run]]
+os = "Windows 11 Pro 10.0.26300"
+date = "2026-12-23"
+version = "2.1.355 (Claude Code)"
+source = "native installer, ~\\.local\\bin\\claude.exe"
+inventory = { outcome = "pass", detail = "confirmed by its version resource (Claude Code 2.1.355); source unknown, as ~\\.local\\bin is a shared folder" }
+presence = { outcome = "blocked", detail = "needs the passive observer (#1046) and its catalog wiring (#1050), not merged" }
+activity = { outcome = "blocked", detail = "no activity source has passed the shared checks yet (#1047, #1050); shown as Unknown" }

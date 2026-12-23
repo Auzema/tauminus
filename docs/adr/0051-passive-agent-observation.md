@@ -135,8 +135,9 @@ the run.
 `CliId` is opaque and shaped (lowercase letters, digits and inner hyphens,
 at most 32 bytes). An adapter makes one only from the catalog id of the
 product it verified, never from a process name or anything else it read.
-The product catalog (#1056) will own the ids; until it lands, they are the
-ids the PTY already recognizes.
+The product catalog (`tauminus_domain::agent_product`, #1056) owns the
+ids: an adapter takes `AgentProduct::id` of the product it verified, and a
+test holds every catalog id to the `CliId` shape.
 
 ### Runs and generations
 
@@ -319,5 +320,5 @@ checkpoints in the same pull request, with the reason.
   non-blocking per-session signal; neither ever takes the hub's lock or
   waits for the producer, so observation adds nothing measurable to input
   or output latency.
-- When #1056 lands, `CliId` is built only from its catalog, and the
-  desktop view can refuse an id the catalog does not know.
+- With the catalog of #1056 in place, `CliId` is built only from it, and
+  the desktop view can refuse an id the catalog does not know.

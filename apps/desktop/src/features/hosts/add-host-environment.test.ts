@@ -38,7 +38,7 @@ const probe = (
 ): Probe => ({ group, status, reason, checkedMs: 1, observedMs: 1, data });
 
 function inventory(probes: Probe[], defaultShell: string | null = null): InventoryView {
-  return { probes, defaultShell };
+  return { probes, defaultShell, agents: null, products: [] };
 }
 
 const BASH = fact("bash", "bash 5.2", { path: "/bin/bash", login: true });

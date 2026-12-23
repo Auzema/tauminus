@@ -52,6 +52,8 @@ const probe = (group: string, status: string, data: Fact[] = [], reason: string 
 const view = (probes: Probe[], defaultShell: string | null = null): InventoryView => ({
   probes,
   defaultShell,
+  agents: null,
+  products: [],
 });
 
 const BASH = fact("bash", "bash 5.2", { path: "/bin/bash", login: true });

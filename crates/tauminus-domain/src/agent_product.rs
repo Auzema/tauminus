@@ -105,36 +105,82 @@ pub enum EntryKind {
     /// A Python console entry point. Its path names no package, so it is
     /// evidence only when a Python interpreter runs it: a native program at
     /// the same path is not the product, which is why [`by_entry_point`]
-    /// takes what runs the file.
+    /// takes what runs the file. Even then any console script of that name
+    /// matches, so a match is a candidate, not a verified run, and the host
+    /// inventory never confirms a product by it alone.
     Python,
+    /// A Windows batch or `PowerShell` launcher that the vendor's installer
+    /// puts in a folder of its own, and that starts the product by a route
+    /// the host check does not follow (a release it picks at run time). Its
+    /// own path is the evidence, so an entry of this kind names that folder.
+    Launcher,
 }
 
 /// A file a product's install places, as a trailing path with `/`
-/// separators, matched on whole components. A program running from it
-/// is that product's, as far as its path can tell.
+/// separators, matched on whole components. A [`VERSION`] component
+/// stands for one release version, as the vendor's own installer names a
+/// file after it; such an entry point implies the product's
+/// [`InstallSource::Vendor`] install.
+///
+/// A match says the file lies where the product's install puts it, no
+/// more: how strong that is depends on the entry (a `bin/hermes` match
+/// alone does not verify a run). A known list may be incomplete, so a
+/// miss is never evidence that a program is not the product.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EntryPoint {
     pub kind: EntryKind,
     pub path: &'static str,
 }
 
+/// The [`EntryPoint`] component that matches one release version: three
+/// dot-separated numbers, as the native installer of Claude Code names
+/// each release.
+pub const VERSION: &str = "{version}";
+
 impl EntryPoint {
     /// Whether `path` ends with this entry point on a component boundary.
     /// Separators may be `/` or `\`; case matters. O(n).
     #[must_use]
     pub fn matches(&self, path: &str) -> bool {
-        let want = self.path.as_bytes();
-        let have = path.as_bytes();
-        if have.len() < want.len() {
-            return false;
-        }
-        let start = have.len() - want.len();
-        let same = have[start..]
-            .iter()
-            .zip(want)
-            .all(|(&h, &w)| h == w || (w == b'/' && h == b'\\'));
-        same && (start == 0 || matches!(have[start - 1], b'/' | b'\\'))
+        self.captures(path).is_some()
     }
+
+    /// The release version a [`VERSION`] component of this entry point
+    /// matched in `path`, when it has one and `path` matches. O(n).
+    #[must_use]
+    pub fn version<'a>(&self, path: &'a str) -> Option<&'a str> {
+        self.captures(path)?.version
+    }
+
+    /// `Some` when `path` matches, with what a [`VERSION`] component held.
+    fn captures<'a>(&self, path: &'a str) -> Option<Captured<'a>> {
+        let mut have = path.rsplit(['/', '\\']);
+        let mut version = None;
+        for want in self.path.rsplit('/') {
+            let part = have.next()?;
+            if want == VERSION {
+                release(part).then_some(())?;
+                version = Some(part);
+            } else if part != want {
+                return None;
+            }
+        }
+        Some(Captured { version })
+    }
+}
+
+/// What a matching path held for an entry point's placeholders.
+struct Captured<'a> {
+    version: Option<&'a str>,
+}
+
+/// Three dot-separated numbers and nothing else.
+fn release(text: &str) -> bool {
+    let parts: Vec<&str> = text.split('.').collect();
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Where a vendor publishes a product.
@@ -308,7 +354,8 @@ pub struct Profile {
     pub name: &'static str,
     pub aliases: &'static [Alias],
     /// The files an install places. Unknown where nobody has confirmed them;
-    /// a known list is never empty.
+    /// a known list is never empty, and may still miss a layout, so a path
+    /// outside it proves nothing.
     pub entry_points: Fact<&'static [EntryPoint]>,
     pub installs: &'static [Install],
     pub platforms: Platforms,
@@ -493,6 +540,13 @@ const fn native(path: &'static str) -> EntryPoint {
     }
 }
 
+const fn launcher(path: &'static str) -> EntryPoint {
+    EntryPoint {
+        kind: EntryKind::Launcher,
+        path,
+    }
+}
+
 const fn python(path: &'static str) -> EntryPoint {
     EntryPoint {
         kind: EntryKind::Python,
@@ -597,6 +651,12 @@ static CATALOG: [Profile; 18] = [
     // itself, npm, Homebrew cask `claude-code`, WinGet `Anthropic.ClaudeCode`;
     // macOS 13+, Windows 10 1809+, Ubuntu 20.04+, Debian 10+, Alpine 3.19+.
     // npm `bin`: `cli.js` in 0.2.33 to 2.1.112, `bin/claude.exe` from 2.1.113.
+    // The native installer keeps each release at
+    // `~/.local/share/claude/versions/<version>` behind a `~/.local/bin/claude`
+    // link on macOS and Linux, as the foreground badge already reads it. On
+    // Windows it places a plain `~\.local\bin\claude.exe`, a name any program
+    // could have, so that path is not listed: its version resource or version
+    // check has to say what it is.
     Profile {
         product: AgentProduct::ClaudeCode,
         id: "claude-code",
@@ -605,6 +665,7 @@ static CATALOG: [Profile; 18] = [
         entry_points: Fact::Known(&[
             node("node_modules/@anthropic-ai/claude-code/cli.js"),
             native("node_modules/@anthropic-ai/claude-code/bin/claude.exe"),
+            native(".local/share/claude/versions/{version}"),
         ]),
         installs: &[
             vendor(Fact::Known(Channel::SelfUpdate)),
@@ -662,15 +723,19 @@ static CATALOG: [Profile; 18] = [
     // The install scripts put it in a Python virtual environment, and its
     // `pyproject.toml` declares the console script `hermes`, which the
     // foreground badge already reads from a Python command line. That is
-    // the POSIX layout; a Windows environment's `Scripts\hermes.exe` launcher
-    // is not confirmed, so it is not listed.
+    // the POSIX layout. On Windows the install script puts a launcher at
+    // `%LOCALAPPDATA%\hermes\bin\hermes.exe`, in Hermes's own folder (seen
+    // installing 1.0.8 on Windows 11, 2026-12-23).
     // The npm package `hermes-agent` is someone else's wrapper, not listed.
     detected(
         AgentProduct::HermesAgent,
         "hermes",
         "Hermes Agent",
         &[primary("hermes")],
-        Fact::Known(&[python("bin/hermes")]),
+        Fact::Known(&[
+            python("bin/hermes"),
+            native("AppData/Local/hermes/bin/hermes.exe"),
+        ]),
         &[vendor(Fact::Known(Channel::SelfUpdate))],
         ALL_THREE,
         badge("hermes"),
@@ -702,6 +767,8 @@ static CATALOG: [Profile; 18] = [
     // https://github.com/can1357/oh-my-pi and https://omp.sh: install
     // scripts, Homebrew `can1357/tap/omp`, bun with the npm package; macOS,
     // Linux and Windows. Its npm `bin` was `pi` in 1.337.0 to 2.3.1337.
+    // The Windows install script puts `omp.exe` in its own
+    // `%LOCALAPPDATA%\omp` (seen installing 19.8.9, 2026-12-23).
     detected(
         AgentProduct::OhMyPi,
         "omp",
@@ -713,6 +780,7 @@ static CATALOG: [Profile; 18] = [
         Fact::Known(&[
             node("node_modules/@oh-my-pi/pi-coding-agent/dist/cli.js"),
             node("node_modules/@oh-my-pi/pi-coding-agent/src/cli.ts"),
+            native("AppData/Local/omp/omp.exe"),
         ]),
         &[
             vendor(Fact::Unknown),
@@ -801,7 +869,11 @@ static CATALOG: [Profile; 18] = [
     // Homebrew cask `cursor-cli` installs `cursor-agent`; https://cursor.com/cli
     // shows `agent`. Its documentation now redirects to
     // https://docs.grok.com/build/overview: macOS and Linux (glibc 2.28+);
-    // Windows is not stated plainly.
+    // Windows is not stated plainly. Its Windows installer puts
+    // `cursor-agent` and `agent` launchers, each a `.cmd` and a `.ps1`, in its
+    // own `%LOCALAPPDATA%\cursor-agent`, and runs the newest release under
+    // `versions\` with the node.exe shipped there (seen installing it,
+    // 2026-12-23).
     detected(
         AgentProduct::CursorCli,
         "cursor",
@@ -814,7 +886,12 @@ static CATALOG: [Profile; 18] = [
                 "a generic name other programs use",
             ),
         ],
-        Fact::Unknown,
+        Fact::Known(&[
+            launcher("AppData/Local/cursor-agent/cursor-agent.cmd"),
+            launcher("AppData/Local/cursor-agent/cursor-agent.ps1"),
+            launcher("AppData/Local/cursor-agent/agent.cmd"),
+            launcher("AppData/Local/cursor-agent/agent.ps1"),
+        ]),
         &[vendor(Fact::Unknown), cask("cursor-cli")],
         platforms(Os::Unknown, Os::Supported, Os::Supported),
         badge("cursor"),
@@ -873,7 +950,8 @@ static CATALOG: [Profile; 18] = [
     ),
     // https://goose-docs.ai/docs/getting-started/installation: install
     // scripts, `goose update`, Homebrew `block-goose-cli`; macOS, Linux and
-    // native Windows. Homebrew `goose` is pressly's migration tool.
+    // native Windows; WinGet `AgenticAIFoundation.gooseCLI` (installed with
+    // it, 2026-12-23). Homebrew `goose` is pressly's migration tool.
     detected(
         AgentProduct::Goose,
         "goose",
@@ -887,6 +965,7 @@ static CATALOG: [Profile; 18] = [
         &[
             vendor(Fact::Known(Channel::SelfUpdate)),
             formula("block-goose-cli"),
+            winget("AgenticAIFoundation.gooseCLI"),
         ],
         ALL_THREE,
         NO_KEYS,
@@ -914,6 +993,8 @@ static CATALOG: [Profile; 18] = [
     // install script that updates itself, npm `@ampcode/cli` (formerly
     // `@sourcegraph/amp`); "macOS, Linux, and Windows through WSL", yet a
     // native Windows installer is published, so Windows stays unknown.
+    // That installer (`https://ampcode.com/install.ps1`) puts `amp.exe` in
+    // Amp's own `~\.amp\bin` (seen installing it, 2026-12-23).
     // Homebrew `amp` is a text editor.
     detected(
         AgentProduct::Amp,
@@ -924,7 +1005,10 @@ static CATALOG: [Profile; 18] = [
             AliasKind::Primary,
             "amp.rs, a text editor (Homebrew formula amp)",
         )],
-        Fact::Known(&[native("node_modules/@ampcode/cli/bin/amp.exe")]),
+        Fact::Known(&[
+            native("node_modules/@ampcode/cli/bin/amp.exe"),
+            native(".amp/bin/amp.exe"),
+        ]),
         &[
             vendor(Fact::Known(Channel::SelfUpdate)),
             npm("@ampcode/cli"),

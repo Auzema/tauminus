@@ -9,6 +9,7 @@ use std::sync::Arc;
 use tauminus_domain::preflight::{CheckStatus, Discovery, HostInventory, ProbeResult, SignIn};
 use tauminus_domain::{HostRef, OsFamily};
 
+mod agents;
 mod outcome;
 mod scripts;
 
@@ -21,6 +22,11 @@ pub(crate) use scripts::wire_argv;
 #[cfg(test)]
 pub(crate) fn probe_groups() -> [&'static str; 7] {
     scripts::GROUPS
+}
+/// The argv of the agent CLI inventory, for the same tests.
+#[cfg(test)]
+pub(crate) fn agents_probe_argv(family: OsFamily) -> Vec<String> {
+    scripts::agents_argv(family)
 }
 #[cfg(test)]
 pub(crate) fn probe_argv(family: OsFamily, group: &str, cached: Option<&str>) -> Vec<String> {
@@ -214,6 +220,8 @@ impl Preflight {
             &scripts::GROUPS,
         )
         .await;
+        // After the groups: it reads the explicit agent checks this run stored.
+        agents::scan(host, family, checked_ms, exec, &mut inventory).await;
         // A failed shell check keeps the preference and last known data. A successful
         // check that proves it absent clears the preference for the next terminal.
         if let Some(chosen) = inventory.default_shell.as_deref()
@@ -368,8 +376,16 @@ impl Preflight {
         };
         for group in scripts::GROUPS {
             if let Some(probe) = inventory.probes.iter_mut().find(|p| p.group == group) {
-                probe.status = CheckStatus::Failed;
-                probe.reason = Some(reason.message().to_owned());
+                // A Windows login shell over SSH stays one when the host cannot be reached:
+                // its reason is what the next check would give, and the only record of the
+                // host's system, which the agent products read.
+                let windows_ssh = probe.group == "os"
+                    && probe.status == CheckStatus::Unsupported
+                    && probe.reason.as_deref() == Some(Reason::WindowsSsh.message());
+                if !windows_ssh {
+                    probe.status = CheckStatus::Failed;
+                    probe.reason = Some(reason.message().to_owned());
+                }
                 probe.checked_ms = checked_ms;
             } else {
                 inventory.probes.push(ProbeResult {
@@ -382,6 +398,7 @@ impl Preflight {
                 });
             }
         }
+        agents::failed(&mut inventory, reason, checked_ms);
         // An unresolvable host has no binding to file the result under.
         if resolved {
             self.store.put(host, &inventory, checked_ms).await?;
@@ -693,23 +710,7 @@ async fn probe_inventory(
         } else {
             tokio::time::timeout(EXEC_TIMEOUT, exec.run(host, request)).await
         };
-        let parsed = match checked {
-            Err(_) => Err(Reason::Timeout),
-            Ok(Err(e)) => Err(match e {
-                crate::ports::ExecError::TimedOut | crate::ports::ExecError::Unresolved(_) => {
-                    Reason::Timeout
-                }
-                crate::ports::ExecError::Unreachable(_) => Reason::Unreachable,
-                crate::ports::ExecError::Spawn(_)
-                | crate::ports::ExecError::ScopeChanged(_)
-                | crate::ports::ExecError::Cancelled => Reason::NotStarted,
-            }),
-            Ok(Ok(output)) if output.truncated || output.stdout.len() > EXEC_OUTPUT => {
-                Err(Reason::Overflow)
-            }
-            Ok(Ok(output)) if output.code != Some(0) => Err(Reason::ProbeExited),
-            Ok(Ok(output)) => parse_reason(group, &output.stdout),
-        };
+        let parsed = output_of(checked).and_then(|stdout| parse_reason(group, &stdout));
         let previous = inventory.probes.iter().position(|p| p.group == group);
         let result = merge_probe(
             group,
@@ -722,6 +723,32 @@ async fn probe_inventory(
         } else {
             inventory.probes.push(result);
         }
+    }
+}
+
+/// The output of a probe script that ran to a clean exit within its limits, or why it did not.
+fn output_of(
+    checked: Result<
+        Result<crate::ports::ExecOutput, crate::ports::ExecError>,
+        tokio::time::error::Elapsed,
+    >,
+) -> Result<Vec<u8>, Reason> {
+    match checked {
+        Err(_) => Err(Reason::Timeout),
+        Ok(Err(e)) => Err(match e {
+            crate::ports::ExecError::TimedOut | crate::ports::ExecError::Unresolved(_) => {
+                Reason::Timeout
+            }
+            crate::ports::ExecError::Unreachable(_) => Reason::Unreachable,
+            crate::ports::ExecError::Spawn(_)
+            | crate::ports::ExecError::ScopeChanged(_)
+            | crate::ports::ExecError::Cancelled => Reason::NotStarted,
+        }),
+        Ok(Ok(output)) if output.truncated || output.stdout.len() > EXEC_OUTPUT => {
+            Err(Reason::Overflow)
+        }
+        Ok(Ok(output)) if output.code != Some(0) => Err(Reason::ProbeExited),
+        Ok(Ok(output)) => Ok(output.stdout),
     }
 }
 

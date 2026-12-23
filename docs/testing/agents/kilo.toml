@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+id = "kilo"
+
+[[run]]
+os = "Windows 11 Pro 10.0.26300"
+date = "2026-12-23"
+version = "7.10.0"
+source = "npm @kilocode/cli"
+inventory = { outcome = "pass", detail = "confirmed by its npm entry point for both kilo and kilocode; version 7.10.0 and source npm" }
+presence = { outcome = "blocked", detail = "needs the passive observer (#1046) and its catalog wiring (#1050), not merged" }
+activity = { outcome = "blocked", detail = "no activity source has passed the shared checks yet (#1047, #1050); shown as Unknown" }

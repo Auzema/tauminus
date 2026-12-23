@@ -84,6 +84,10 @@ impl HostExec for Host {
                 format!(
                     "Last login: now\ntauminus-begin {token}\n{facts}tauminus-end {token}\nlogout\n"
                 )
+            } else if crate::preflight::agents_probe_argv(OsFamily::Posix).get(2)
+                == request.argv.get(2)
+            {
+                self.group_output("agents")
             } else {
                 let group = crate::preflight::probe_groups()
                     .into_iter()

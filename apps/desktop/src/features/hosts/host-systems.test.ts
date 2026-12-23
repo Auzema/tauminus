@@ -39,7 +39,7 @@ function inventory(system: string | undefined, distroId?: string, checkedMs = 1)
                   ],
           },
         ];
-  return { probes, defaultShell: null };
+  return { probes, defaultShell: null, agents: null, products: [] };
 }
 
 interface Pending {

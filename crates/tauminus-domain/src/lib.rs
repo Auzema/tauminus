@@ -8,6 +8,7 @@
 //! testable without I/O.
 
 pub mod agent_gate;
+pub mod agent_inventory;
 pub mod agent_journal;
 pub mod agent_launch;
 pub mod agent_orchestration;

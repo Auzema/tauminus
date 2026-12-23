@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+id = "goose"
+
+[[run]]
+os = "Windows 11 Pro 10.0.26300"
+date = "2026-12-23"
+version = "1.64.0"
+source = "WinGet AgenticAIFoundation.gooseCLI"
+inventory = { outcome = "pass", detail = "confirmed by its WinGet package folder, source WinGet; version unknown, as the folder names none. The release's download_cli.ps1 link returned 404" }
+presence = { outcome = "blocked", detail = "needs the passive observer (#1046) and its catalog wiring (#1050), not merged" }
+activity = { outcome = "blocked", detail = "no activity source has passed the shared checks yet (#1047, #1050); shown as Unknown" }

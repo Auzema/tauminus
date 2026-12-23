@@ -112,6 +112,8 @@ describe("Terminal group environment", () => {
     let inventory: InventoryView = {
       ...checked,
       defaultShell: null,
+      agents: null,
+      products: [],
       probes: [
         {
           ...shells,
@@ -185,6 +187,8 @@ describe("Terminal group environment", () => {
   it("labels a fact kept from an earlier check with its own time, and not a fresh one", async () => {
     const view: InventoryView = {
       defaultShell: null,
+      agents: null,
+      products: [],
       probes: [
         {
           group: "shells",

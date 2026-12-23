@@ -1002,6 +1002,8 @@ function StatefulTree({
 const systemInventory = (system?: string): InventoryView => {
   return {
     defaultShell: null,
+    agents: null,
+    products: [],
     probes: system
       ? [
           {

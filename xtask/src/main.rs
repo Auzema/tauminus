@@ -18,6 +18,7 @@ mod updater;
 const BINDINGS: &str = "apps/desktop/src/ipc/bindings.ts";
 /// The observer's sanitized fixtures, generated from the same wire types.
 const OBSERVED_FIXTURES: &str = "apps/desktop/src/ipc/observed-agent-fixtures.ts";
+const PRODUCT_FIXTURES: &str = "apps/desktop/src/ipc/agent-products-fixture.ts";
 
 const HELP: &str = "\
 Usage: cargo xtask <task>
@@ -148,6 +149,7 @@ fn bindings(root: &Path) -> Result<()> {
             "--",
             "export_typescript_bindings",
             "export_observed_agent_fixtures",
+            "export_agent_product_fixtures",
         ],
     )
 }
@@ -157,12 +159,19 @@ fn bindings(root: &Path) -> Result<()> {
 fn check_bindings(root: &Path) -> Result<()> {
     run_command(
         Command::new("git")
-            .args(["diff", "--exit-code", "--", BINDINGS, OBSERVED_FIXTURES])
+            .args([
+                "diff",
+                "--exit-code",
+                "--",
+                BINDINGS,
+                OBSERVED_FIXTURES,
+                PRODUCT_FIXTURES,
+            ])
             .current_dir(root),
     )
     .with_context(|| {
         format!(
-            "{BINDINGS} or {OBSERVED_FIXTURES} is out of date; run `cargo xtask bindings` and commit it"
+            "{BINDINGS}, {OBSERVED_FIXTURES} or {PRODUCT_FIXTURES} is out of date; run `cargo xtask bindings` and commit it"
         )
     })
 }

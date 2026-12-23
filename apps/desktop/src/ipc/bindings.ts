@@ -1216,6 +1216,37 @@ export type AgentInputGuardView = {
 	seen: number | null,
 };
 
+/**  One installation: a product only where evidence confirms it. */
+export type AgentInstallView = {
+	/**
+	 *  The catalog's stable id, when evidence beyond the command name ties the
+	 *  install to a product.
+	 */
+	product: string | null,
+	/**
+	 *  What confirmed it: `entryPoint`, `installPath`, `fileMetadata` or
+	 *  `versionCommand`.
+	 */
+	evidence: string | null,
+	/**  For an unconfirmed install: every product its command names could be. */
+	candidates: string[],
+	/**  Every `PATH` entry that leads to it; the first is the one a shell runs. */
+	paths: string[],
+	target: string | null,
+	/**  `itself`, `resolved`, `missing`, `denied` or `unknown`. */
+	state: string,
+	/**
+	 *  `npm`, `homebrewFormula`, `homebrewCask`, `pypi`, `winget` or `vendor`,
+	 *  with its package name where it has one; `null` when unknown.
+	 */
+	source: InstallSourceView | null,
+	version: string | null,
+	/**  `packageMetadata`, `installPath`, `versionCommand` or `fileMetadata`. */
+	versionFrom: string | null,
+	/**  Kept from an earlier read: the last one did not see it. */
+	stale: boolean,
+};
+
 /**
  *  A session key over IPC: the host, the runtime instance and the id the
  *  runtime gave the session. Opaque to the view, which compares keys whole.
@@ -1244,6 +1275,39 @@ export type AgentListEventView_Deserialize = ({ kind: "rows"; rows: AgentRowView
  *  fell behind; then one change per update.
  */
 export type AgentListEventView_Serialize = ({ kind: "rows"; rows: AgentRowView_Serialize[] }) & { attention?: never; key?: never; row?: never } | ({ kind: "row"; row: AgentRowView_Serialize; attention?: AgentAttentionView | null }) & { key?: never; rows?: never } | ({ kind: "removed"; key: AgentKeyView }) & { attention?: never; row?: never; rows?: never };
+
+/**
+ *  One catalog product and what Tauminus can tell and do about it on a host
+ *  (#1059). Keyed by the catalog's stable id; `launchId` is the launch
+ *  adapter's id, the key of every managed control, and only a product with an
+ *  adapter has one. Installed copies are the inventory's, never here.
+ */
+export type AgentProductView = {
+	/**  The catalog's stable id: `claude-code`, `codex`, `hermes`, `qwen-code`. */
+	id: string,
+	name: string,
+	/**  The command names it is known by, which other programs may share. */
+	commands: string[],
+	/**  Native support on the host's system, as the vendor states it. */
+	platform: SupportView,
+	/**
+	 *  The status sources read beyond the process on this host; `null` when
+	 *  not measured. A source the capability matrix does not read on the
+	 *  host's family is left out.
+	 */
+	statusSources: StatusSourceView[] | null,
+	/**  What limits those sources on this host, or why none is measured. */
+	statusNote: string | null,
+	launch: SupportView,
+	launchId: string | null,
+	/**
+	 *  The host check's probe group, which keys its explicit version check and
+	 *  the saved launch arguments: `claude`, `gemini`.
+	 */
+	probeGroup: string | null,
+	/**  Comparing an installed copy with its release channel. */
+	update: SupportView,
+};
 
 /**  One agent session of the Agents list. */
 export type AgentRowView = AgentRowView_Serialize | AgentRowView_Deserialize;
@@ -1365,6 +1429,19 @@ export type AgentTokenReviewView = {
 	otherUsers: OtherUsersView,
 	/**  The confirmation warns: other accounts or sessions, or none known. */
 	shared: boolean,
+};
+
+/**  The agent CLI installations of a host. */
+export type AgentsView = {
+	/**
+	 *  `found`, `notFound`, `failed` or `unsupported`. A failed or unsupported
+	 *  read keeps the installs of the last one that concluded, marked stale.
+	 */
+	status: string,
+	reason: string | null,
+	checkedMs: number | null,
+	observedMs: number | null,
+	installs: AgentInstallView[],
 };
 
 /**  The user's reply to a prompt. */
@@ -2841,16 +2918,43 @@ export type InstallRequestView = {
 	digest: string,
 };
 
+export type InstallSourceView = {
+	kind: string,
+	name: string | null,
+};
+
 export type InventoryView = InventoryView_Serialize | InventoryView_Deserialize;
 
 export type InventoryView_Deserialize = {
 	probes: ProbeView_Deserialize[],
 	defaultShell: string | null,
+	/**
+	 *  The agent CLI installations the last inventory read found (#1057), each
+	 *  keyed by the catalog's stable product id. `null` before any read.
+	 */
+	agents: AgentsView | null,
+	/**
+	 *  Every catalog product and what Tauminus can tell and do about it on this
+	 *  host's system (#1059), in catalog order. With no system known yet, a fact
+	 *  that depends on it is `limited`.
+	 */
+	products: AgentProductView[],
 };
 
 export type InventoryView_Serialize = {
 	probes: ProbeView_Serialize[],
 	defaultShell: string | null,
+	/**
+	 *  The agent CLI installations the last inventory read found (#1057), each
+	 *  keyed by the catalog's stable product id. `null` before any read.
+	 */
+	agents: AgentsView | null,
+	/**
+	 *  Every catalog product and what Tauminus can tell and do about it on this
+	 *  host's system (#1059), in catalog order. With no system known yet, a fact
+	 *  that depends on it is `limited`.
+	 */
+	products: AgentProductView[],
 };
 
 /**  A key Tauminus generates for an identity. */

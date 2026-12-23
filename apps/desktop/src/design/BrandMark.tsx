@@ -3,7 +3,7 @@
 
 import type { CSSProperties, ReactNode } from "react";
 
-import { type Mark, agentMark, shellMark } from "./brand.ts";
+import { type Mark, agentMark, productMark, shellMark } from "./brand.ts";
 import { TerminalMark } from "./icons.tsx";
 import { cx } from "./cx.ts";
 
@@ -70,6 +70,23 @@ export function AgentIcon({
   className?: string | undefined;
 }) {
   const mark = agentMark(agent);
+  if (!mark) return fallback;
+  return <BrandMark mark={mark} size={size} className={className} />;
+}
+
+/** A catalog product's icon by its stable id, else `fallback`. */
+export function ProductIcon({
+  product,
+  fallback,
+  size,
+  className,
+}: {
+  product: string | undefined;
+  fallback: ReactNode;
+  size?: number | undefined;
+  className?: string | undefined;
+}) {
+  const mark = productMark(product);
   if (!mark) return fallback;
   return <BrandMark mark={mark} size={size} className={className} />;
 }

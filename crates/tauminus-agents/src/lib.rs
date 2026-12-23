@@ -16,7 +16,10 @@ pub mod runtime;
 pub mod screen;
 pub mod tap;
 
-pub use capability::{Capabilities, Support, capabilities, matrix};
+pub use capability::{
+    Capabilities, HostSystem, ProductSupport, Support, capabilities, catalog_support, matrix,
+    product_support,
+};
 pub use launch::{LaunchError, LaunchPlan, LaunchRequest, Launcher, Recheck, is_conversation_uuid};
 pub use rules::{RuleBook, RuleSet, RuleSetError};
 pub use screen::{Screen, Tail};

@@ -6,6 +6,7 @@
     "src-tauri/**",
     "src/ipc/bindings.ts",
     "src/ipc/observed-agent-fixtures.ts",
+    "src/ipc/agent-products-fixture.ts",
     "src/features/complete/specs/**"
   ]
 }

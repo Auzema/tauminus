@@ -3,7 +3,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const calls = vi.hoisted(() => [] as [string, unknown[]][]);
 const outcome = vi.hoisted(() => ({
-  value: { status: "ok", data: { probes: [], defaultShell: null } } as unknown,
+  value: {
+    status: "ok",
+    data: { probes: [], defaultShell: null, agents: null, products: [] },
+  } as unknown,
 }));
 const record = vi.hoisted(() => (name: string) => (...args: unknown[]) => {
   calls.push([name, args]);
@@ -22,7 +25,10 @@ const { tauriPreflight } = await import("./preflight.ts");
 describe("preflight IPC", () => {
   beforeEach(() => {
     calls.length = 0;
-    outcome.value = { status: "ok", data: { probes: [], defaultShell: null } };
+    outcome.value = {
+      status: "ok",
+      data: { probes: [], defaultShell: null, agents: null, products: [] },
+    };
   });
   it("does no work before an explicit call, and cache reads never request a probe", async () => {
     const client = tauriPreflight();

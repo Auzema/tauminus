@@ -302,6 +302,13 @@ mod tests {
                 );
             }
         }
+        // The native installer's versioned binary is the catalog's native entry point.
+        let native = "/home/test/.local/share/claude/versions/2.1.354";
+        assert!(native_claude(Path::new(native)));
+        assert_eq!(
+            by_entry_point(native, EntryKind::Native).collect::<Vec<_>>(),
+            [ForegroundAgent::ClaudeCode.candidate()]
+        );
         // The catalog's generic `agent` alias stays unmatched here.
         assert_eq!(agent("agent"), None);
     }

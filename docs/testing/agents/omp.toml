@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+id = "omp"
+
+[[run]]
+os = "Windows 11 Pro 10.0.26300"
+date = "2026-12-23"
+version = "omp/19.8.9"
+source = "install.ps1 from omp.sh, %LOCALAPPDATA%\\omp\\omp.exe"
+inventory = { outcome = "pass", detail = "confirmed by its own folder; version and source unknown: its version resource names omp, not Oh My Pi" }
+presence = { outcome = "blocked", detail = "needs the passive observer (#1046) and its catalog wiring (#1050), not merged" }
+activity = { outcome = "blocked", detail = "no activity source has passed the shared checks yet (#1047, #1050); shown as Unknown" }

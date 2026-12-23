@@ -10,6 +10,7 @@ import {
   type Mark,
   agentMark,
   forgeMark,
+  productMark,
   linuxMark,
   osMark,
   shellMark,
@@ -72,6 +73,29 @@ describe("agentMark", () => {
       expect(agentMark(agent)).toBeUndefined();
     },
   );
+});
+
+describe("productMark", () => {
+  test("gives a catalog product the mark of its display name", () => {
+    for (const [id, name] of [
+      ["claude-code", "Claude Code"],
+      ["codex", "Codex"],
+      ["opencode", "OpenCode"],
+      ["hermes", "Hermes"],
+      ["omp", "oh-my-pi"],
+      ["pi", "Pi"],
+      ["cursor", "Cursor"],
+    ] as const) {
+      expect(productMark(id)).toBeDefined();
+      expect(productMark(id)).toBe(agentMark(name));
+    }
+  });
+
+  test("gives no mark to a product without one, an unknown id or an inherited key", () => {
+    for (const id of ["gemini-cli", "goose", "Claude Code", "toString", "", undefined]) {
+      expect(productMark(id)).toBeUndefined();
+    }
+  });
 });
 
 describe("forgeMark", () => {

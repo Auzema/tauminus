@@ -2962,17 +2962,26 @@ async fn assert_runs_like_the_script(group: &str, argv: &[String], sent: &str) {
 /// by the lease before anything is sent. The channel and refusal checks run on every platform.
 #[tokio::test]
 async fn every_probe_group_of_both_families_passes_every_layer_to_the_wire() {
-    use crate::preflight::{probe_argv, probe_groups};
+    use crate::preflight::{agents_probe_argv, probe_argv, probe_groups};
     let r = rig();
     // Any reply: the fake only has to see the command.
     r.conn.reply_with("printf", Reply::Out("", 0));
     let lease = r.hosts.preflight_lease(&r.web).await.unwrap();
-    for group in probe_groups() {
-        let argv = probe_argv(
-            OsFamily::Posix,
+    // The agent inventory travels the same way as the groups.
+    let posix = probe_groups().map(|group| {
+        (
             group,
-            (group == "shells").then_some("/opt/x/zsh"),
-        );
+            probe_argv(
+                OsFamily::Posix,
+                group,
+                (group == "shells").then_some("/opt/x/zsh"),
+            ),
+        )
+    });
+    for (group, argv) in posix
+        .into_iter()
+        .chain([("agents", agents_probe_argv(OsFamily::Posix))])
+    {
         lease
             .run(&r.web, ExecRequest::new(argv.clone()))
             .await
@@ -3000,8 +3009,12 @@ async fn every_probe_group_of_both_families_passes_every_layer_to_the_wire() {
     *w.conn.sftp.home.lock().unwrap() = "/C:/Users/ops".to_owned();
     let windows = w.hosts.preflight_lease(&w.web).await.unwrap();
     assert_eq!(windows.family, OsFamily::Windows);
-    for group in probe_groups() {
-        let argv = probe_argv(OsFamily::Windows, group, None);
+    let windows_groups =
+        probe_groups().map(|group| (group, probe_argv(OsFamily::Windows, group, None)));
+    for (group, argv) in windows_groups
+        .into_iter()
+        .chain([("agents", agents_probe_argv(OsFamily::Windows))])
+    {
         assert!(
             windows.run(&w.web, ExecRequest::new(argv)).await.is_err(),
             "{group}"

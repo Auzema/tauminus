@@ -8,8 +8,9 @@
 //!
 //! - What is installed: an [`Installation`], one copy of a product with the
 //!   install source host inventory found for it, the channel it follows, and
-//!   its version. Inventory (#1057) fills it in; a fact it could not verify is
-//!   [`Fact::Unknown`].
+//!   its version. Host inventory fills it in once the follow-up on #1042
+//!   wires it (<https://github.com/KKloudTarus/tauminus/issues/1042#issuecomment-7953123668>);
+//!   a fact it could not verify is [`Fact::Unknown`].
 //! - Which registry read can judge that copy: [`release_lookup`]. Only the
 //!   product's release package on its npm `latest` channel is ever read, and
 //!   [`checked_packages`] is the whole, fixed set an automatic check asks

@@ -726,15 +726,15 @@ pub trait Terminator: Send + Sync + 'static {
 // A run is never joined by label, title, working folder or process id alone.
 
 /// An agent CLI's identifier as the observer reports it, such as
-/// `claude-code` or `codex`. Opaque here: the product catalog (#1056) owns
-/// the list and its meaning. An adapter makes one only from the catalog id
-/// of the product it verified, never from a process name, an argument or
-/// anything else it read; until the catalog exists, the ids the PTY already
-/// recognizes (`ForegroundAgent`). The shape check is a second line, not
-/// the rule: 1 to [`CliId::MAX_LEN`] bytes of lowercase ASCII letters,
-/// digits and single inner hyphens, starting with a letter, which keeps out
-/// paths, command lines, `KEY=value` pairs and text, but not every short
-/// lowercase word.
+/// `claude-code` or `codex`. Opaque here: the product catalog
+/// (`tauminus_domain::agent_product`) owns the list and its meaning. An
+/// adapter makes one only from `AgentProduct::id` of the product it
+/// verified, never from a process name, an argument or anything else it
+/// read; a test holds every catalog id to this shape. The shape check is a
+/// second line, not the rule: 1 to [`CliId::MAX_LEN`] bytes of lowercase
+/// ASCII letters, digits and single inner hyphens, starting with a letter,
+/// which keeps out paths, command lines, `KEY=value` pairs and text, but
+/// not every short lowercase word.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CliId(Box<str>);
 

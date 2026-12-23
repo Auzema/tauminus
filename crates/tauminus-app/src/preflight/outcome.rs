@@ -38,12 +38,14 @@ pub enum Reason {
     NotInstalled,
     Unsupported,
     WindowsSsh,
+    AgentScanLate,
+    TooManyAgentPaths,
 }
 
 impl Reason {
     /// Every code, for the tests that check the closed set.
     #[cfg(test)]
-    pub(super) const ALL: [Self; 24] = [
+    pub(super) const ALL: [Self; 26] = [
         Self::Timeout,
         Self::Overflow,
         Self::ToolOverflow,
@@ -68,6 +70,8 @@ impl Reason {
         Self::NotInstalled,
         Self::Unsupported,
         Self::WindowsSsh,
+        Self::AgentScanLate,
+        Self::TooManyAgentPaths,
     ];
 
     pub const fn message(self) -> &'static str {
@@ -100,6 +104,10 @@ impl Reason {
             Self::NotInstalled => "not installed",
             Self::Unsupported => "not supported on this host",
             Self::WindowsSsh => "SSH execution on a Windows login shell is not supported",
+            Self::AgentScanLate => "the agent CLI scan did not finish within the 10 s deadline",
+            Self::TooManyAgentPaths => {
+                "more PATH directories or agent CLI paths than the inventory reads"
+            }
         }
     }
 }
@@ -392,6 +400,12 @@ const KSH93: [&str; 3] = [
 ];
 const MKSH: [&str; 2] = ["@(#)MIRBSD KSH {rv} {date}", "@(#)LEGACY KSH {rv} {date}"];
 
+/// Whether every banner `tool`'s version check accepts names it: not a bare version, which
+/// any program could print.
+pub(super) fn banner_names_tool(tool: &str) -> bool {
+    !prints_bare_version(tool) && !banner_patterns(tool).is_empty()
+}
+
 /// Tools that print the bare version and nothing else.
 fn prints_bare_version(tool: &str) -> bool {
     matches!(
@@ -436,6 +450,12 @@ pub(super) fn version(tool: &str, output: &str) -> Option<String> {
         [only] => Some((*only).to_owned()),
         _ => None,
     }
+}
+
+/// A version read from metadata (a `package.json`, a version resource): the whole value must
+/// be a dotted version as tools print it, `1.2` to `1.2.3.4` with up to three short build parts.
+pub(super) fn plain_version(text: &str) -> Option<String> {
+    strict_version(text).then(|| text.to_owned())
 }
 
 /// A kernel release printed by a fixed script: the whole value must have the token shape.

@@ -89,6 +89,20 @@ fn cli_ids_have_a_fixed_shape() {
     }
 }
 
+/// An adapter builds a `CliId` from the catalog id of the product it verified, so every
+/// catalog id must have the stricter `CliId` shape.
+#[test]
+fn every_catalog_id_is_a_cli_id() {
+    use tauminus_domain::agent_product::AgentProduct;
+    for product in AgentProduct::ALL {
+        assert_eq!(
+            CliId::new(product.id()).map(|id| id.as_str().to_owned()),
+            Some(product.id().to_owned()),
+            "{product:?}"
+        );
+    }
+}
+
 #[test]
 fn a_process_identity_never_shows_its_numbers() {
     let process = ProcessIdentity::new(48_213, 133_000_000_123);
