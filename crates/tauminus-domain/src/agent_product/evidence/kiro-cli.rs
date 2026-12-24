@@ -88,9 +88,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             ),
             case(
                 Check::GenericInterpreter,
-                &[
-                    other(0, r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe", r"-File C:\Users\me\kiro.ps1"),
-                ],
+                &[other(
+                    0,
+                    r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+                    r"-File C:\Users\me\kiro.ps1",
+                )],
                 Expect::Other,
             ),
             case(
@@ -103,11 +105,7 @@ pub(super) static EVIDENCE: Evidence = Evidence {
                 &[other(0, KIRO, "--version")],
                 Expect::Other,
             ),
-            case(
-                Check::LongOneShot,
-                &[other(0, KIRO, "crew")],
-                Expect::Other,
-            ),
+            case(Check::LongOneShot, &[other(0, KIRO, "crew")], Expect::Other),
             case(
                 Check::LongOneShot,
                 &[other(0, KIRO, "mcp list")],

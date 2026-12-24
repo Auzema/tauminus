@@ -15,7 +15,7 @@ import type { Tab } from "./workspace.ts";
 const NO_ATTENTION = "No agent in another pane needs input now";
 
 /** The words of the button for `count` runs in other panes that need input. */
-export function attentionLabel(count: number, only: string | undefined): string {
+function attentionLabel(count: number, only: string | undefined): string {
   return count === 1 && only ? `Go to ${only}` : `${count} agents in other panes need input`;
 }
 

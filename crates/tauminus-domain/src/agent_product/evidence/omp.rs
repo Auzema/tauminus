@@ -127,9 +127,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             // The npm package runs in Node itself.
             case(
                 Check::WrapperChild,
-                &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@oh-my-pi/pi-coding-agent/dist/cli.js"),
-                ],
+                &[other(
+                    0,
+                    NODE,
+                    r"C:\Users\me\AppData\Roaming\npm/node_modules/@oh-my-pi/pi-coding-agent/dist/cli.js",
+                )],
                 Expect::Run(1),
             ),
             case(
@@ -152,11 +154,7 @@ pub(super) static EVIDENCE: Evidence = Evidence {
                 &[other(0, OMP, "--help")],
                 Expect::Other,
             ),
-            case(
-                Check::HelpVersion,
-                &[other(0, OMP, "-h")],
-                Expect::Other,
-            ),
+            case(Check::HelpVersion, &[other(0, OMP, "-h")], Expect::Other),
             case(
                 Check::LongOneShot,
                 &[other(0, OMP, r#"-p "summarize""#)],
@@ -190,7 +188,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
                 Check::Helper,
                 &[
                     other(0, OMP, ""),
-                    other(1, OMP, r"__omp_supervised C:\Users\me\AppData\Local\omp\omp.exe"),
+                    other(
+                        1,
+                        OMP,
+                        r"__omp_supervised C:\Users\me\AppData\Local\omp\omp.exe",
+                    ),
                     other(2, OMP, "__omp_worker_daemon"),
                 ],
                 Expect::Run(1),

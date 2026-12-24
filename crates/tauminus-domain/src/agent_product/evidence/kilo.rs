@@ -79,7 +79,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::InteractiveEntry,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@kilocode/cli/bin/kilo"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/@kilocode/cli/bin/kilo",
+                    ),
                     other(1, KILO, ""),
                 ],
                 Expect::Run(2),
@@ -87,7 +91,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::InteractiveEntry,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@kilocode/cli/bin/kilo"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/@kilocode/cli/bin/kilo",
+                    ),
                     other(1, KILO, r#"--prompt "fix the build""#),
                 ],
                 Expect::Run(2),
@@ -97,7 +105,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
                 Check::WrapperChild,
                 &[
                     other(0, CMD, r#"/d /s /c "kilo.cmd""#),
-                    other(1, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@kilocode/cli/bin/kilo"),
+                    other(
+                        1,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/@kilocode/cli/bin/kilo",
+                    ),
                     other(2, KILO, ""),
                 ],
                 Expect::Run(3),
@@ -105,9 +117,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             // Before its script starts the binary, nothing is a run.
             case(
                 Check::WrapperChild,
-                &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@kilocode/cli/bin/kilo"),
-                ],
+                &[other(
+                    0,
+                    NODE,
+                    r"C:\Users\me\AppData\Roaming\npm/node_modules/@kilocode/cli/bin/kilo",
+                )],
                 Expect::Other,
             ),
             case(
@@ -128,7 +142,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::HelpVersion,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@kilocode/cli/bin/kilo"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/@kilocode/cli/bin/kilo",
+                    ),
                     other(1, KILO, "--help"),
                 ],
                 Expect::Other,
@@ -136,7 +154,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::HelpVersion,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@kilocode/cli/bin/kilo"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/@kilocode/cli/bin/kilo",
+                    ),
                     other(1, KILO, "--version"),
                 ],
                 Expect::Other,
@@ -144,7 +166,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::LongOneShot,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@kilocode/cli/bin/kilo"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/@kilocode/cli/bin/kilo",
+                    ),
                     other(1, KILO, r#"run "fix the build""#),
                 ],
                 Expect::Other,
@@ -152,7 +178,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::LongOneShot,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@kilocode/cli/bin/kilo"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/@kilocode/cli/bin/kilo",
+                    ),
                     other(1, KILO, "serve"),
                 ],
                 Expect::Other,
@@ -160,7 +190,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::LongOneShot,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@kilocode/cli/bin/kilo"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/@kilocode/cli/bin/kilo",
+                    ),
                     other(1, KILO, "auth login"),
                 ],
                 Expect::Other,
@@ -168,7 +202,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::BackgroundJob,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@kilocode/cli/bin/kilo"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/@kilocode/cli/bin/kilo",
+                    ),
                     other(1, KILO, ""),
                     other(0, PING, "-t 127.0.0.1"),
                 ],
@@ -177,7 +215,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::Helper,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@kilocode/cli/bin/kilo"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/@kilocode/cli/bin/kilo",
+                    ),
                     other(1, KILO, ""),
                     other(2, PWSH, "-NoProfile -Command Get-ChildItem"),
                 ],
@@ -191,7 +233,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::VerifiedExit,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@kilocode/cli/bin/kilo"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/@kilocode/cli/bin/kilo",
+                    ),
                     other(1, KILO, ""),
                 ],
                 Expect::RunThenIdle(2),

@@ -123,9 +123,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             ),
             case(
                 Check::GenericInterpreter,
-                &[
-                    other(0, r"C:\Users\me\.bun\bin\bun.exe", r"C:\Users\me\app\server.ts"),
-                ],
+                &[other(
+                    0,
+                    r"C:\Users\me\.bun\bin\bun.exe",
+                    r"C:\Users\me\app\server.ts",
+                )],
                 Expect::Other,
             ),
             case(
@@ -133,11 +135,7 @@ pub(super) static EVIDENCE: Evidence = Evidence {
                 &[other(0, AMP, "--help")],
                 Expect::Other,
             ),
-            case(
-                Check::HelpVersion,
-                &[other(0, AMP, "-V")],
-                Expect::Other,
-            ),
+            case(Check::HelpVersion, &[other(0, AMP, "-V")], Expect::Other),
             case(
                 Check::LongOneShot,
                 &[other(0, AMP, r#"-x "fix the build""#)],

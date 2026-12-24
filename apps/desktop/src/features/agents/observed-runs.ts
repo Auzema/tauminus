@@ -16,7 +16,7 @@ import {
   resolveObserved,
 } from "./live-runs.ts";
 
-export interface ObservedRunsSnapshot {
+interface ObservedRunsSnapshot {
   readonly runs: readonly ObservedRun[];
   readonly byPane: ReadonlyMap<PaneId, ObservedRun>;
 }
@@ -47,7 +47,7 @@ const RECONNECTING = new Set(["cached", "starting"]);
  * reads them. `last` remembers each terminal's last running session, so a
  * pane that reconnects keeps its stale run in view.
  */
-export function paneBindings(
+function paneBindings(
   workspace: RunWorkspace,
   last: WeakMap<RunTerminal, number> = new WeakMap(),
 ): PaneBinding[] {

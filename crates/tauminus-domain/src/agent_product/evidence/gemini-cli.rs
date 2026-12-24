@@ -69,16 +69,20 @@ pub(super) static EVIDENCE: Evidence = Evidence {
         cases: &[
             case(
                 Check::InteractiveEntry,
-                &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@google/gemini-cli/bundle/gemini.js"),
-                ],
+                &[other(
+                    0,
+                    NODE,
+                    r"C:\Users\me\AppData\Roaming\npm/node_modules/@google/gemini-cli/bundle/gemini.js",
+                )],
                 Expect::Run(1),
             ),
             case(
                 Check::InteractiveEntry,
-                &[
-                    other(0, NODE, r#"C:\Users\me\AppData\Roaming\npm/node_modules/@google/gemini-cli/bundle/gemini.js -m gemini-2.5-pro "explain this repo""#),
-                ],
+                &[other(
+                    0,
+                    NODE,
+                    r#"C:\Users\me\AppData\Roaming\npm/node_modules/@google/gemini-cli/bundle/gemini.js -m gemini-2.5-pro "explain this repo""#,
+                )],
                 Expect::Run(1),
             ),
             // Typed through a shim that cmd.exe runs.
@@ -86,14 +90,22 @@ pub(super) static EVIDENCE: Evidence = Evidence {
                 Check::WrapperChild,
                 &[
                     other(0, CMD, r#"/d /s /c "gemini.cmd""#),
-                    other(1, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@google/gemini-cli/bundle/gemini.js"),
+                    other(
+                        1,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/@google/gemini-cli/bundle/gemini.js",
+                    ),
                 ],
                 Expect::Run(2),
             ),
             // Its script outside an npm install.
             case(
                 Check::MissingVersion,
-                &[other(0, NODE, r"C:\Users\me\src\gemini-cli\bundle\gemini.js")],
+                &[other(
+                    0,
+                    NODE,
+                    r"C:\Users\me\src\gemini-cli\bundle\gemini.js",
+                )],
                 Expect::Other,
             ),
             case(
@@ -108,43 +120,57 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             ),
             case(
                 Check::HelpVersion,
-                &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@google/gemini-cli/bundle/gemini.js --help"),
-                ],
+                &[other(
+                    0,
+                    NODE,
+                    r"C:\Users\me\AppData\Roaming\npm/node_modules/@google/gemini-cli/bundle/gemini.js --help",
+                )],
                 Expect::Other,
             ),
             case(
                 Check::HelpVersion,
-                &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@google/gemini-cli/bundle/gemini.js --version"),
-                ],
+                &[other(
+                    0,
+                    NODE,
+                    r"C:\Users\me\AppData\Roaming\npm/node_modules/@google/gemini-cli/bundle/gemini.js --version",
+                )],
                 Expect::Other,
             ),
             case(
                 Check::LongOneShot,
-                &[
-                    other(0, NODE, r#"C:\Users\me\AppData\Roaming\npm/node_modules/@google/gemini-cli/bundle/gemini.js -p "summarize""#),
-                ],
+                &[other(
+                    0,
+                    NODE,
+                    r#"C:\Users\me\AppData\Roaming\npm/node_modules/@google/gemini-cli/bundle/gemini.js -p "summarize""#,
+                )],
                 Expect::Other,
             ),
             case(
                 Check::LongOneShot,
-                &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@google/gemini-cli/bundle/gemini.js mcp list"),
-                ],
+                &[other(
+                    0,
+                    NODE,
+                    r"C:\Users\me\AppData\Roaming\npm/node_modules/@google/gemini-cli/bundle/gemini.js mcp list",
+                )],
                 Expect::Other,
             ),
             case(
                 Check::LongOneShot,
-                &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@google/gemini-cli/bundle/gemini.js --acp"),
-                ],
+                &[other(
+                    0,
+                    NODE,
+                    r"C:\Users\me\AppData\Roaming\npm/node_modules/@google/gemini-cli/bundle/gemini.js --acp",
+                )],
                 Expect::Other,
             ),
             case(
                 Check::BackgroundJob,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@google/gemini-cli/bundle/gemini.js"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/@google/gemini-cli/bundle/gemini.js",
+                    ),
                     other(0, PING, "-t 127.0.0.1"),
                 ],
                 Expect::Other,
@@ -152,7 +178,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::Helper,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@google/gemini-cli/bundle/gemini.js"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/@google/gemini-cli/bundle/gemini.js",
+                    ),
                     other(1, PWSH, "-NoProfile -Command Get-ChildItem"),
                 ],
                 Expect::Run(1),
@@ -161,8 +191,16 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::Helper,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@google/gemini-cli/bundle/gemini.js"),
-                    other(1, NODE, r"--max-old-space-size=16290 C:\Users\me\AppData\Roaming\npm\node_modules\@google\gemini-cli\bundle\gemini.js"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/@google/gemini-cli/bundle/gemini.js",
+                    ),
+                    other(
+                        1,
+                        NODE,
+                        r"--max-old-space-size=16290 C:\Users\me\AppData\Roaming\npm\node_modules\@google\gemini-cli\bundle\gemini.js",
+                    ),
                 ],
                 Expect::Run(1),
             ),
@@ -173,9 +211,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             ),
             case(
                 Check::VerifiedExit,
-                &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@google/gemini-cli/bundle/gemini.js"),
-                ],
+                &[other(
+                    0,
+                    NODE,
+                    r"C:\Users\me\AppData\Roaming\npm/node_modules/@google/gemini-cli/bundle/gemini.js",
+                )],
                 Expect::RunThenIdle(1),
             ),
         ],

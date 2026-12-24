@@ -11,7 +11,8 @@ const PING: &str = r"C:\Windows\System32\PING.EXE";
 const FINDSTR: &str = r"C:\Windows\System32\findstr.exe";
 const SHIM: &str = r"C:\Users\me\.local\bin\aider.exe";
 const VENV: &str = r"C:\Users\me\AppData\Roaming\uv\tools\aider-chat\Scripts\python.exe";
-const BASE: &str = r"C:\Users\me\AppData\Roaming\uv\python\cpython-3.12.12-windows-x86_64-none\python.exe";
+const BASE: &str =
+    r"C:\Users\me\AppData\Roaming\uv\python\cpython-3.12.12-windows-x86_64-none\python.exe";
 
 const fn other(parent: usize, image: &'static str, arguments: &'static str) -> Proc {
     Proc {
@@ -81,8 +82,16 @@ pub(super) static EVIDENCE: Evidence = Evidence {
                 Check::InteractiveEntry,
                 &[
                     other(0, SHIM, ""),
-                    other(1, VENV, r#""C:\Users\me\.local\bin\aider.exe" --model sonnet src\main.py"#),
-                    other(2, BASE, r#""C:\Users\me\.local\bin\aider.exe" --model sonnet src\main.py"#),
+                    other(
+                        1,
+                        VENV,
+                        r#""C:\Users\me\.local\bin\aider.exe" --model sonnet src\main.py"#,
+                    ),
+                    other(
+                        2,
+                        BASE,
+                        r#""C:\Users\me\.local\bin\aider.exe" --model sonnet src\main.py"#,
+                    ),
                 ],
                 Expect::Run(2),
             ),
@@ -98,17 +107,15 @@ pub(super) static EVIDENCE: Evidence = Evidence {
                 Expect::Run(3),
             ),
             // The launcher alone, before its Python starts, is no run.
-            case(
-                Check::WrapperChild,
-                &[other(0, SHIM, "")],
-                Expect::Other,
-            ),
+            case(Check::WrapperChild, &[other(0, SHIM, "")], Expect::Other),
             // Another environment's Python running the same launcher.
             case(
                 Check::MissingVersion,
-                &[
-                    other(0, r"C:\Users\me\venv\Scripts\python.exe", r#""C:\Users\me\.local\bin\aider.exe""#),
-                ],
+                &[other(
+                    0,
+                    r"C:\Users\me\venv\Scripts\python.exe",
+                    r#""C:\Users\me\.local\bin\aider.exe""#,
+                )],
                 Expect::Other,
             ),
             case(
@@ -143,8 +150,16 @@ pub(super) static EVIDENCE: Evidence = Evidence {
                 Check::LongOneShot,
                 &[
                     other(0, SHIM, ""),
-                    other(1, VENV, r#""C:\Users\me\.local\bin\aider.exe" --message "fix the build""#),
-                    other(2, BASE, r#""C:\Users\me\.local\bin\aider.exe" --message "fix the build""#),
+                    other(
+                        1,
+                        VENV,
+                        r#""C:\Users\me\.local\bin\aider.exe" --message "fix the build""#,
+                    ),
+                    other(
+                        2,
+                        BASE,
+                        r#""C:\Users\me\.local\bin\aider.exe" --message "fix the build""#,
+                    ),
                 ],
                 Expect::Other,
             ),

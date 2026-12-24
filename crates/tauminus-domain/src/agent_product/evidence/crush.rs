@@ -63,7 +63,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::InteractiveEntry,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@charmland/crush/run-crush.js"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/@charmland/crush/run-crush.js",
+                    ),
                     other(1, CRUSH, ""),
                 ],
                 Expect::Run(2),
@@ -71,7 +75,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::InteractiveEntry,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@charmland/crush/run-crush.js"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/@charmland/crush/run-crush.js",
+                    ),
                     other(1, CRUSH, "--continue"),
                 ],
                 Expect::Run(2),
@@ -81,7 +89,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
                 Check::WrapperChild,
                 &[
                     other(0, CMD, r#"/d /s /c "crush.cmd""#),
-                    other(1, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@charmland/crush/run-crush.js"),
+                    other(
+                        1,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/@charmland/crush/run-crush.js",
+                    ),
                     other(2, CRUSH, ""),
                 ],
                 Expect::Run(3),
@@ -89,9 +101,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             // Before its script starts the binary, nothing is a run.
             case(
                 Check::WrapperChild,
-                &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@charmland/crush/run-crush.js"),
-                ],
+                &[other(
+                    0,
+                    NODE,
+                    r"C:\Users\me\AppData\Roaming\npm/node_modules/@charmland/crush/run-crush.js",
+                )],
                 Expect::Other,
             ),
             case(
@@ -112,7 +126,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::HelpVersion,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@charmland/crush/run-crush.js"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/@charmland/crush/run-crush.js",
+                    ),
                     other(1, CRUSH, "--help"),
                 ],
                 Expect::Other,
@@ -120,7 +138,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::HelpVersion,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@charmland/crush/run-crush.js"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/@charmland/crush/run-crush.js",
+                    ),
                     other(1, CRUSH, "--version"),
                 ],
                 Expect::Other,
@@ -128,7 +150,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::LongOneShot,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@charmland/crush/run-crush.js"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/@charmland/crush/run-crush.js",
+                    ),
                     other(1, CRUSH, r#"run "fix the build""#),
                 ],
                 Expect::Other,
@@ -136,7 +162,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::LongOneShot,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@charmland/crush/run-crush.js"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/@charmland/crush/run-crush.js",
+                    ),
                     other(1, CRUSH, "server"),
                 ],
                 Expect::Other,
@@ -144,7 +174,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::LongOneShot,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@charmland/crush/run-crush.js"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/@charmland/crush/run-crush.js",
+                    ),
                     other(1, CRUSH, "logs"),
                 ],
                 Expect::Other,
@@ -152,7 +186,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::BackgroundJob,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@charmland/crush/run-crush.js"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/@charmland/crush/run-crush.js",
+                    ),
                     other(1, CRUSH, ""),
                     other(0, PING, "-t 127.0.0.1"),
                 ],
@@ -161,7 +199,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::Helper,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@charmland/crush/run-crush.js"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/@charmland/crush/run-crush.js",
+                    ),
                     other(1, CRUSH, ""),
                     other(2, PWSH, "-NoProfile -Command Get-ChildItem"),
                 ],
@@ -175,7 +217,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::VerifiedExit,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@charmland/crush/run-crush.js"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/@charmland/crush/run-crush.js",
+                    ),
                     other(1, CRUSH, ""),
                 ],
                 Expect::RunThenIdle(2),

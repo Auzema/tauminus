@@ -73,16 +73,20 @@ pub(super) static EVIDENCE: Evidence = Evidence {
         cases: &[
             case(
                 Check::InteractiveEntry,
-                &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@qwen-code/qwen-code/cli-entry.js"),
-                ],
+                &[other(
+                    0,
+                    NODE,
+                    r"C:\Users\me\AppData\Roaming\npm/node_modules/@qwen-code/qwen-code/cli-entry.js",
+                )],
                 Expect::Run(1),
             ),
             case(
                 Check::InteractiveEntry,
-                &[
-                    other(0, NODE, r#"C:\Users\me\AppData\Roaming\npm/node_modules/@qwen-code/qwen-code/cli-entry.js -i "explain this repo""#),
-                ],
+                &[other(
+                    0,
+                    NODE,
+                    r#"C:\Users\me\AppData\Roaming\npm/node_modules/@qwen-code/qwen-code/cli-entry.js -i "explain this repo""#,
+                )],
                 Expect::Run(1),
             ),
             // Typed through a shim that cmd.exe runs.
@@ -90,7 +94,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
                 Check::WrapperChild,
                 &[
                     other(0, CMD, r#"/d /s /c "qwen.cmd""#),
-                    other(1, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@qwen-code/qwen-code/cli-entry.js"),
+                    other(
+                        1,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/@qwen-code/qwen-code/cli-entry.js",
+                    ),
                 ],
                 Expect::Run(2),
             ),
@@ -112,43 +120,57 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             ),
             case(
                 Check::HelpVersion,
-                &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@qwen-code/qwen-code/cli-entry.js --help"),
-                ],
+                &[other(
+                    0,
+                    NODE,
+                    r"C:\Users\me\AppData\Roaming\npm/node_modules/@qwen-code/qwen-code/cli-entry.js --help",
+                )],
                 Expect::Other,
             ),
             case(
                 Check::HelpVersion,
-                &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@qwen-code/qwen-code/cli-entry.js --version"),
-                ],
+                &[other(
+                    0,
+                    NODE,
+                    r"C:\Users\me\AppData\Roaming\npm/node_modules/@qwen-code/qwen-code/cli-entry.js --version",
+                )],
                 Expect::Other,
             ),
             case(
                 Check::LongOneShot,
-                &[
-                    other(0, NODE, r#"C:\Users\me\AppData\Roaming\npm/node_modules/@qwen-code/qwen-code/cli-entry.js "summarize the diff""#),
-                ],
+                &[other(
+                    0,
+                    NODE,
+                    r#"C:\Users\me\AppData\Roaming\npm/node_modules/@qwen-code/qwen-code/cli-entry.js "summarize the diff""#,
+                )],
                 Expect::Other,
             ),
             case(
                 Check::LongOneShot,
-                &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@qwen-code/qwen-code/cli-entry.js serve"),
-                ],
+                &[other(
+                    0,
+                    NODE,
+                    r"C:\Users\me\AppData\Roaming\npm/node_modules/@qwen-code/qwen-code/cli-entry.js serve",
+                )],
                 Expect::Other,
             ),
             case(
                 Check::LongOneShot,
-                &[
-                    other(0, NODE, r#"C:\Users\me\AppData\Roaming\npm/node_modules/@qwen-code/qwen-code/cli-entry.js -p "summarize""#),
-                ],
+                &[other(
+                    0,
+                    NODE,
+                    r#"C:\Users\me\AppData\Roaming\npm/node_modules/@qwen-code/qwen-code/cli-entry.js -p "summarize""#,
+                )],
                 Expect::Other,
             ),
             case(
                 Check::BackgroundJob,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@qwen-code/qwen-code/cli-entry.js"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/@qwen-code/qwen-code/cli-entry.js",
+                    ),
                     other(0, PING, "-t 127.0.0.1"),
                 ],
                 Expect::Other,
@@ -156,7 +178,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::Helper,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@qwen-code/qwen-code/cli-entry.js"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/@qwen-code/qwen-code/cli-entry.js",
+                    ),
                     other(1, PWSH, "-NoProfile -Command Get-ChildItem"),
                 ],
                 Expect::Run(1),
@@ -165,9 +191,21 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::Helper,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@qwen-code/qwen-code/cli-entry.js"),
-                    other(1, NODE, r"--expose-gc C:\Users\me\AppData\Roaming\npm\node_modules\@qwen-code\qwen-code\cli.js"),
-                    other(2, NODE, r"--expose-gc C:\Users\me\AppData\Roaming\npm\node_modules\@qwen-code\qwen-code\cli.js"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/@qwen-code/qwen-code/cli-entry.js",
+                    ),
+                    other(
+                        1,
+                        NODE,
+                        r"--expose-gc C:\Users\me\AppData\Roaming\npm\node_modules\@qwen-code\qwen-code\cli.js",
+                    ),
+                    other(
+                        2,
+                        NODE,
+                        r"--expose-gc C:\Users\me\AppData\Roaming\npm\node_modules\@qwen-code\qwen-code\cli.js",
+                    ),
                 ],
                 Expect::Run(1),
             ),
@@ -178,9 +216,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             ),
             case(
                 Check::VerifiedExit,
-                &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@qwen-code/qwen-code/cli-entry.js"),
-                ],
+                &[other(
+                    0,
+                    NODE,
+                    r"C:\Users\me\AppData\Roaming\npm/node_modules/@qwen-code/qwen-code/cli-entry.js",
+                )],
                 Expect::RunThenIdle(1),
             ),
         ],

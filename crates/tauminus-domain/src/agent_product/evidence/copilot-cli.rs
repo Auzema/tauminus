@@ -65,7 +65,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::InteractiveEntry,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@github/copilot/npm-loader.js"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/@github/copilot/npm-loader.js",
+                    ),
                     other(1, COPILOT, ""),
                 ],
                 Expect::Run(2),
@@ -73,7 +77,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::InteractiveEntry,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@github/copilot/npm-loader.js"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/@github/copilot/npm-loader.js",
+                    ),
                     other(1, COPILOT, "--model gpt-5"),
                 ],
                 Expect::Run(2),
@@ -83,7 +91,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
                 Check::WrapperChild,
                 &[
                     other(0, CMD, r#"/d /s /c "copilot.cmd""#),
-                    other(1, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@github/copilot/npm-loader.js"),
+                    other(
+                        1,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/@github/copilot/npm-loader.js",
+                    ),
                     other(2, COPILOT, ""),
                 ],
                 Expect::Run(3),
@@ -91,9 +103,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             // Before the loader starts the binary, nothing is a run.
             case(
                 Check::WrapperChild,
-                &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@github/copilot/npm-loader.js"),
-                ],
+                &[other(
+                    0,
+                    NODE,
+                    r"C:\Users\me\AppData\Roaming\npm/node_modules/@github/copilot/npm-loader.js",
+                )],
                 Expect::Other,
             ),
             case(
@@ -114,7 +128,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::HelpVersion,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@github/copilot/npm-loader.js"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/@github/copilot/npm-loader.js",
+                    ),
                     other(1, COPILOT, "--help"),
                 ],
                 Expect::Other,
@@ -122,7 +140,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::HelpVersion,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@github/copilot/npm-loader.js"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/@github/copilot/npm-loader.js",
+                    ),
                     other(1, COPILOT, "--version"),
                 ],
                 Expect::Other,
@@ -130,7 +152,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::LongOneShot,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@github/copilot/npm-loader.js"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/@github/copilot/npm-loader.js",
+                    ),
                     other(1, COPILOT, r#"-p "summarize""#),
                 ],
                 Expect::Other,
@@ -138,7 +164,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::LongOneShot,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@github/copilot/npm-loader.js"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/@github/copilot/npm-loader.js",
+                    ),
                     other(1, COPILOT, "login"),
                 ],
                 Expect::Other,
@@ -146,7 +176,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::LongOneShot,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@github/copilot/npm-loader.js"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/@github/copilot/npm-loader.js",
+                    ),
                     other(1, COPILOT, "--acp"),
                 ],
                 Expect::Other,
@@ -154,7 +188,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::BackgroundJob,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@github/copilot/npm-loader.js"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/@github/copilot/npm-loader.js",
+                    ),
                     other(1, COPILOT, ""),
                     other(0, PING, "-t 127.0.0.1"),
                 ],
@@ -163,7 +201,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::Helper,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@github/copilot/npm-loader.js"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/@github/copilot/npm-loader.js",
+                    ),
                     other(1, COPILOT, ""),
                     other(2, PWSH, "-NoProfile -Command Get-ChildItem"),
                 ],
@@ -177,7 +219,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::VerifiedExit,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@github/copilot/npm-loader.js"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/@github/copilot/npm-loader.js",
+                    ),
                     other(1, COPILOT, ""),
                 ],
                 Expect::RunThenIdle(2),

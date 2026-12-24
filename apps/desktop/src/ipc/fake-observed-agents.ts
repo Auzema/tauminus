@@ -9,7 +9,7 @@ import type { ObservedAgentChangeView, ObservedAgentView } from "./bindings.ts";
 import { OBSERVED_AGENT_FIXTURES } from "./observed-agent-fixtures.ts";
 import type { ObservedAgentSource } from "./observed-agents.ts";
 
-export type ObservedFixtureName = "replacement" | "stale" | "managed-takeover" | "reconnect";
+type ObservedFixtureName = "replacement" | "stale" | "managed-takeover" | "reconnect";
 
 export class FakeObservedAgents implements ObservedAgentSource {
   #rows: readonly ObservedAgentView[] = [];
@@ -86,7 +86,7 @@ export class FakeObservedAgents implements ObservedAgentSource {
 export const fakeObservedAgents = new FakeObservedAgents();
 
 /** What the `e2e` build puts on `window` for Playwright to drive observed runs. */
-export interface ObservedTestHook {
+interface ObservedTestHook {
   readonly source: FakeObservedAgents;
   /** Each tab's panes' session ids, in tab order then pane order; `null` before a session. */
   readonly paneSessions: () => (number | null)[][];

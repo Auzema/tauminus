@@ -38,23 +38,18 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             // the prompt: after flags, some of which take values, a prompt
             // cannot be told from a value, and reads as interactive.
             source: "`cline --help` on 3.0.77",
-            flags: &["-h", "--help", "-V", "--version", "--update", "--kanban", "--acp"],
+            flags: &[
+                "-h",
+                "--help",
+                "-V",
+                "--version",
+                "--update",
+                "--kanban",
+                "--acp",
+            ],
             commands: &[
-                "auth",
-                "config",
-                "plugin",
-                "skill",
-                "connect",
-                "mcp",
-                "doctor",
-                "history",
-                "h",
-                "hook",
-                "schedule",
-                "hub",
-                "update",
-                "version",
-                "kanban",
+                "auth", "config", "plugin", "skill", "connect", "mcp", "doctor", "history", "h",
+                "hook", "schedule", "hub", "update", "version", "kanban",
             ],
             values: &[],
             prompt: Prompt::OneShotUnless(&["-i", "--tui"]),
@@ -67,7 +62,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::InteractiveEntry,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/cline/bin/cline"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/cline/bin/cline",
+                    ),
                     other(1, CLINE, ""),
                 ],
                 Expect::Run(2),
@@ -75,7 +74,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::InteractiveEntry,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/cline/bin/cline"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/cline/bin/cline",
+                    ),
                     other(1, CLINE, "--tui"),
                 ],
                 Expect::Run(2),
@@ -85,7 +88,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
                 Check::WrapperChild,
                 &[
                     other(0, CMD, r#"/d /s /c "cline.cmd""#),
-                    other(1, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/cline/bin/cline"),
+                    other(
+                        1,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/cline/bin/cline",
+                    ),
                     other(2, CLINE, ""),
                 ],
                 Expect::Run(3),
@@ -93,9 +100,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             // Before its script starts the binary, nothing is a run.
             case(
                 Check::WrapperChild,
-                &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/cline/bin/cline"),
-                ],
+                &[other(
+                    0,
+                    NODE,
+                    r"C:\Users\me\AppData\Roaming\npm/node_modules/cline/bin/cline",
+                )],
                 Expect::Other,
             ),
             case(
@@ -116,7 +125,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::HelpVersion,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/cline/bin/cline"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/cline/bin/cline",
+                    ),
                     other(1, CLINE, "--help"),
                 ],
                 Expect::Other,
@@ -124,7 +137,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::HelpVersion,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/cline/bin/cline"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/cline/bin/cline",
+                    ),
                     other(1, CLINE, "--version"),
                 ],
                 Expect::Other,
@@ -132,7 +149,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::LongOneShot,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/cline/bin/cline"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/cline/bin/cline",
+                    ),
                     other(1, CLINE, "auth"),
                 ],
                 Expect::Other,
@@ -142,7 +163,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::LongOneShot,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/cline/bin/cline"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/cline/bin/cline",
+                    ),
                     other(1, CLINE, r#""summarize the diff""#),
                 ],
                 Expect::Other,
@@ -150,7 +175,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::InteractiveEntry,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/cline/bin/cline"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/cline/bin/cline",
+                    ),
                     other(1, CLINE, r#"-i "summarize the diff""#),
                 ],
                 Expect::Run(2),
@@ -158,7 +187,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::InteractiveEntry,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/cline/bin/cline"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/cline/bin/cline",
+                    ),
                     other(1, CLINE, r#""summarize the diff" --tui"#),
                 ],
                 Expect::Run(2),
@@ -166,7 +199,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::LongOneShot,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/cline/bin/cline"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/cline/bin/cline",
+                    ),
                     other(1, CLINE, "mcp list"),
                 ],
                 Expect::Other,
@@ -174,7 +211,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::LongOneShot,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/cline/bin/cline"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/cline/bin/cline",
+                    ),
                     other(1, CLINE, "--acp"),
                 ],
                 Expect::Other,
@@ -182,7 +223,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::BackgroundJob,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/cline/bin/cline"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/cline/bin/cline",
+                    ),
                     other(1, CLINE, ""),
                     other(0, PING, "-t 127.0.0.1"),
                 ],
@@ -191,7 +236,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::Helper,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/cline/bin/cline"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/cline/bin/cline",
+                    ),
                     other(1, CLINE, ""),
                     other(2, PWSH, "-NoProfile -Command Get-ChildItem"),
                 ],
@@ -205,7 +254,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::VerifiedExit,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/cline/bin/cline"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/cline/bin/cline",
+                    ),
                     other(1, CLINE, ""),
                 ],
                 Expect::RunThenIdle(2),

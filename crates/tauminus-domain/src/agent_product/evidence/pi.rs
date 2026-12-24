@@ -63,16 +63,20 @@ pub(super) static EVIDENCE: Evidence = Evidence {
         cases: &[
             case(
                 Check::InteractiveEntry,
-                &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"),
-                ],
+                &[other(
+                    0,
+                    NODE,
+                    r"C:\Users\me\AppData\Roaming\npm/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
+                )],
                 Expect::Run(1),
             ),
             case(
                 Check::InteractiveEntry,
-                &[
-                    other(0, NODE, r#"C:\Users\me\AppData\Roaming\npm/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js --model sonnet:high "List all .ts files""#),
-                ],
+                &[other(
+                    0,
+                    NODE,
+                    r#"C:\Users\me\AppData\Roaming\npm/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js --model sonnet:high "List all .ts files""#,
+                )],
                 Expect::Run(1),
             ),
             // Typed through a shim that cmd.exe runs.
@@ -80,7 +84,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
                 Check::WrapperChild,
                 &[
                     other(0, CMD, r#"/d /s /c "pi.cmd""#),
-                    other(1, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"),
+                    other(
+                        1,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
+                    ),
                 ],
                 Expect::Run(2),
             ),
@@ -102,43 +110,57 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             ),
             case(
                 Check::HelpVersion,
-                &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js --help"),
-                ],
+                &[other(
+                    0,
+                    NODE,
+                    r"C:\Users\me\AppData\Roaming\npm/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js --help",
+                )],
                 Expect::Other,
             ),
             case(
                 Check::HelpVersion,
-                &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js --version"),
-                ],
+                &[other(
+                    0,
+                    NODE,
+                    r"C:\Users\me\AppData\Roaming\npm/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js --version",
+                )],
                 Expect::Other,
             ),
             case(
                 Check::LongOneShot,
-                &[
-                    other(0, NODE, r#"C:\Users\me\AppData\Roaming\npm/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js -p "summarize""#),
-                ],
+                &[other(
+                    0,
+                    NODE,
+                    r#"C:\Users\me\AppData\Roaming\npm/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js -p "summarize""#,
+                )],
                 Expect::Other,
             ),
             case(
                 Check::LongOneShot,
-                &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js --mode rpc"),
-                ],
+                &[other(
+                    0,
+                    NODE,
+                    r"C:\Users\me\AppData\Roaming\npm/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js --mode rpc",
+                )],
                 Expect::Other,
             ),
             case(
                 Check::LongOneShot,
-                &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js install npm:pi-tools"),
-                ],
+                &[other(
+                    0,
+                    NODE,
+                    r"C:\Users\me\AppData\Roaming\npm/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js install npm:pi-tools",
+                )],
                 Expect::Other,
             ),
             case(
                 Check::BackgroundJob,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
+                    ),
                     other(0, PING, "-t 127.0.0.1"),
                 ],
                 Expect::Other,
@@ -146,7 +168,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::Helper,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
+                    ),
                     other(1, PWSH, "-NoProfile -Command Get-ChildItem"),
                 ],
                 Expect::Run(1),
@@ -158,9 +184,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             ),
             case(
                 Check::VerifiedExit,
-                &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"),
-                ],
+                &[other(
+                    0,
+                    NODE,
+                    r"C:\Users\me\AppData\Roaming\npm/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
+                )],
                 Expect::RunThenIdle(1),
             ),
         ],

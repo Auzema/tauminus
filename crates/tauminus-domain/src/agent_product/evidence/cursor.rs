@@ -10,7 +10,8 @@ const PWSH: &str = r"C:\Program Files\PowerShell\7\pwsh.exe";
 const PING: &str = r"C:\Windows\System32\PING.EXE";
 const FINDSTR: &str = r"C:\Windows\System32\findstr.exe";
 const NODE: &str = r"C:\Program Files\nodejs\node.exe";
-const CURSOR_NODE: &str = r"C:\Users\me\AppData\Local\cursor-agent\versions\2026.12.15-99da7c2\node.exe";
+const CURSOR_NODE: &str =
+    r"C:\Users\me\AppData\Local\cursor-agent\versions\2026.12.15-99da7c2\node.exe";
 
 const fn other(parent: usize, image: &'static str, arguments: &'static str) -> Proc {
     Proc {
@@ -34,7 +35,15 @@ pub(super) static EVIDENCE: Evidence = Evidence {
         one_shot: OneShot {
             // `agent`, `ls` and `resume` reopen a chat.
             source: "`cursor-agent --help` on 2026.12.15-99da7c2",
-            flags: &["-h", "--help", "-v", "--version", "-p", "--print", "--list-models"],
+            flags: &[
+                "-h",
+                "--help",
+                "-v",
+                "--version",
+                "-p",
+                "--print",
+                "--list-models",
+            ],
             commands: &[
                 "login",
                 "logout",
@@ -64,16 +73,20 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             // Its launcher runs the release with the node.exe shipped beside it.
             case(
                 Check::InteractiveEntry,
-                &[
-                    other(0, CURSOR_NODE, r"C:\Users\me\AppData\Local\cursor-agent\versions\2026.12.15-99da7c2\index.js"),
-                ],
+                &[other(
+                    0,
+                    CURSOR_NODE,
+                    r"C:\Users\me\AppData\Local\cursor-agent\versions\2026.12.15-99da7c2\index.js",
+                )],
                 Expect::Run(1),
             ),
             case(
                 Check::InteractiveEntry,
-                &[
-                    other(0, CURSOR_NODE, r#"C:\Users\me\AppData\Local\cursor-agent\versions\2026.12.15-99da7c2\index.js --model sonnet-4 "fix the build""#),
-                ],
+                &[other(
+                    0,
+                    CURSOR_NODE,
+                    r#"C:\Users\me\AppData\Local\cursor-agent\versions\2026.12.15-99da7c2\index.js --model sonnet-4 "fix the build""#,
+                )],
                 Expect::Run(1),
             ),
             // Typed through a shim that cmd.exe runs.
@@ -81,7 +94,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
                 Check::WrapperChild,
                 &[
                     other(0, CMD, r#"/d /s /c "cursor-agent.cmd""#),
-                    other(1, CURSOR_NODE, r"C:\Users\me\AppData\Local\cursor-agent\versions\2026.12.15-99da7c2\index.js"),
+                    other(
+                        1,
+                        CURSOR_NODE,
+                        r"C:\Users\me\AppData\Local\cursor-agent\versions\2026.12.15-99da7c2\index.js",
+                    ),
                 ],
                 Expect::Run(2),
             ),
@@ -103,43 +120,57 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             ),
             case(
                 Check::HelpVersion,
-                &[
-                    other(0, CURSOR_NODE, r"C:\Users\me\AppData\Local\cursor-agent\versions\2026.12.15-99da7c2\index.js --help"),
-                ],
+                &[other(
+                    0,
+                    CURSOR_NODE,
+                    r"C:\Users\me\AppData\Local\cursor-agent\versions\2026.12.15-99da7c2\index.js --help",
+                )],
                 Expect::Other,
             ),
             case(
                 Check::HelpVersion,
-                &[
-                    other(0, CURSOR_NODE, r"C:\Users\me\AppData\Local\cursor-agent\versions\2026.12.15-99da7c2\index.js --version"),
-                ],
+                &[other(
+                    0,
+                    CURSOR_NODE,
+                    r"C:\Users\me\AppData\Local\cursor-agent\versions\2026.12.15-99da7c2\index.js --version",
+                )],
                 Expect::Other,
             ),
             case(
                 Check::LongOneShot,
-                &[
-                    other(0, CURSOR_NODE, r#"C:\Users\me\AppData\Local\cursor-agent\versions\2026.12.15-99da7c2\index.js -p "summarize""#),
-                ],
+                &[other(
+                    0,
+                    CURSOR_NODE,
+                    r#"C:\Users\me\AppData\Local\cursor-agent\versions\2026.12.15-99da7c2\index.js -p "summarize""#,
+                )],
                 Expect::Other,
             ),
             case(
                 Check::LongOneShot,
-                &[
-                    other(0, CURSOR_NODE, r"C:\Users\me\AppData\Local\cursor-agent\versions\2026.12.15-99da7c2\index.js login"),
-                ],
+                &[other(
+                    0,
+                    CURSOR_NODE,
+                    r"C:\Users\me\AppData\Local\cursor-agent\versions\2026.12.15-99da7c2\index.js login",
+                )],
                 Expect::Other,
             ),
             case(
                 Check::LongOneShot,
-                &[
-                    other(0, CURSOR_NODE, r"C:\Users\me\AppData\Local\cursor-agent\versions\2026.12.15-99da7c2\index.js mcp list"),
-                ],
+                &[other(
+                    0,
+                    CURSOR_NODE,
+                    r"C:\Users\me\AppData\Local\cursor-agent\versions\2026.12.15-99da7c2\index.js mcp list",
+                )],
                 Expect::Other,
             ),
             case(
                 Check::BackgroundJob,
                 &[
-                    other(0, CURSOR_NODE, r"C:\Users\me\AppData\Local\cursor-agent\versions\2026.12.15-99da7c2\index.js"),
+                    other(
+                        0,
+                        CURSOR_NODE,
+                        r"C:\Users\me\AppData\Local\cursor-agent\versions\2026.12.15-99da7c2\index.js",
+                    ),
                     other(0, PING, "-t 127.0.0.1"),
                 ],
                 Expect::Other,
@@ -147,21 +178,31 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::Helper,
                 &[
-                    other(0, CURSOR_NODE, r"C:\Users\me\AppData\Local\cursor-agent\versions\2026.12.15-99da7c2\index.js"),
+                    other(
+                        0,
+                        CURSOR_NODE,
+                        r"C:\Users\me\AppData\Local\cursor-agent\versions\2026.12.15-99da7c2\index.js",
+                    ),
                     other(1, PWSH, "-NoProfile -Command Get-ChildItem"),
                 ],
                 Expect::Run(1),
             ),
             case(
                 Check::CopiedOutput,
-                &[other(0, FINDSTR, r"cursor-agent C:\Users\me\notes\cursor.log")],
+                &[other(
+                    0,
+                    FINDSTR,
+                    r"cursor-agent C:\Users\me\notes\cursor.log",
+                )],
                 Expect::Other,
             ),
             case(
                 Check::VerifiedExit,
-                &[
-                    other(0, CURSOR_NODE, r"C:\Users\me\AppData\Local\cursor-agent\versions\2026.12.15-99da7c2\index.js"),
-                ],
+                &[other(
+                    0,
+                    CURSOR_NODE,
+                    r"C:\Users\me\AppData\Local\cursor-agent\versions\2026.12.15-99da7c2\index.js",
+                )],
                 Expect::RunThenIdle(1),
             ),
         ],

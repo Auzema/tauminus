@@ -23,7 +23,7 @@ import { activateRun } from "./run-activation.ts";
  * a name the user gave the tab, and the pane's own name or number when the
  * tab has more than one pane, so two panes of one tab read apart.
  */
-export function observedRunName(shell: Workbench, run: ObservedRun): string {
+function observedRunName(shell: Workbench, run: ObservedRun): string {
   const tabName = shell.tabNames.nameOf(run.tabId) || "Terminal";
   const tab = shell.workspace.tab(run.tabId);
   const panes = tab ? paneIds(tab.root) : [];

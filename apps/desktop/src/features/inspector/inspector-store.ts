@@ -965,7 +965,7 @@ export class ProjectTree {
  * panes, so a switch to another project and back, a new connection context
  * or a remount keeps it.
  */
-export class RootChoices {
+class RootChoices {
   #choices: ReadonlyMap<string, string> = new Map();
   readonly #listeners = new Set<() => void>();
   subscribe = (fn: () => void) => {

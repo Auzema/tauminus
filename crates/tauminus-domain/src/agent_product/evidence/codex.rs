@@ -168,29 +168,32 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             ),
         ],
     }),
-    results: &[Outcome {
-        os: Platform::Windows,
-        os_version: "11 Pro 10.0.26300",
-        version: "0.179.0",
-        inventory: Verdict::Native("found by the app's host scan (#1099)"),
-        presence: Verdict::Native(
-            "found in real PowerShell panes on ConPTY through codex.cmd; never for --help, --version or app-server; exit seen on Ctrl+C (#1114)",
-        ),
-        activity: Verdict::Blocked(
-            "no status report from start to Ctrl+C with no prompt sent (0.179.0, and 0.154.0 on \
+    results: &[
+        Outcome {
+            os: Platform::Windows,
+            os_version: "11 Pro 10.0.26300",
+            version: "0.179.0",
+            inventory: Verdict::Native("found by the app's host scan (#1099)"),
+            presence: Verdict::Native(
+                "found in real PowerShell panes on ConPTY through codex.cmd; never for --help, --version or app-server; exit seen on Ctrl+C (#1114)",
+            ),
+            activity: Verdict::Blocked(
+                "no status report from start to Ctrl+C with no prompt sent (0.179.0, and 0.154.0 on \
              Linux); measured through prompts on 0.180.0, below (#1049)",
-        ),
-    }, Outcome {
-        os: Platform::Windows,
-        os_version: "11 Pro 10.0.26300",
-        version: "0.180.0",
-        inventory: Verdict::Blocked("not run again on 0.180.0; 0.179.0 passed"),
-        presence: Verdict::Blocked("not run again on 0.180.0; 0.179.0 passed"),
-        activity: Verdict::Blocked(
-            "OSC 7501 of the root record reports idle, working, done and the release natively, \
+            ),
+        },
+        Outcome {
+            os: Platform::Windows,
+            os_version: "11 Pro 10.0.26300",
+            version: "0.180.0",
+            inventory: Verdict::Blocked("not run again on 0.180.0; 0.179.0 passed"),
+            presence: Verdict::Blocked("not run again on 0.180.0; 0.179.0 passed"),
+            activity: Verdict::Blocked(
+                "OSC 7501 of the root record reports idle, working, done and the release natively, \
              and an interrupted turn as working then idle; a permission request needs the \
              Windows sandbox set up and no error was produced, so not every state has passed; \
              an update offer's child record (startup/update, on 0.179.0) sets nothing (#1049)",
-        ),
-    }],
+            ),
+        },
+    ],
 };

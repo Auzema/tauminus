@@ -10,7 +10,8 @@ const PWSH: &str = r"C:\Program Files\PowerShell\7\pwsh.exe";
 const PING: &str = r"C:\Windows\System32\PING.EXE";
 const FINDSTR: &str = r"C:\Windows\System32\findstr.exe";
 const NODE: &str = r"C:\Program Files\nodejs\node.exe";
-const OPENCODE: &str = r"C:\Users\me\AppData\Roaming\npm\node_modules\@opencode\cli\bin\opencode.exe";
+const OPENCODE: &str =
+    r"C:\Users\me\AppData\Roaming\npm\node_modules\@opencode\cli\bin\opencode.exe";
 
 const fn other(parent: usize, image: &'static str, arguments: &'static str) -> Proc {
     Proc {
@@ -77,24 +78,37 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             // Typed through a shim that cmd.exe runs.
             case(
                 Check::WrapperChild,
-                &[other(0, CMD, r#"/d /s /c "opencode.cmd""#), other(1, OPENCODE, "")],
+                &[
+                    other(0, CMD, r#"/d /s /c "opencode.cmd""#),
+                    other(1, OPENCODE, ""),
+                ],
                 Expect::Run(2),
             ),
             // The `opencode-ai` package's script starts its binary.
             case(
                 Check::WrapperChild,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/opencode-ai/bin/opencode"),
-                    other(1, r"C:\Users\me\AppData\Roaming\npm\node_modules\opencode-ai\bin\opencode.exe", ""),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/opencode-ai/bin/opencode",
+                    ),
+                    other(
+                        1,
+                        r"C:\Users\me\AppData\Roaming\npm\node_modules\opencode-ai\bin\opencode.exe",
+                        "",
+                    ),
                 ],
                 Expect::Run(2),
             ),
             // Before the script starts it, nothing is a run.
             case(
                 Check::WrapperChild,
-                &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/opencode-ai/bin/opencode"),
-                ],
+                &[other(
+                    0,
+                    NODE,
+                    r"C:\Users\me\AppData\Roaming\npm/node_modules/opencode-ai/bin/opencode",
+                )],
                 Expect::Other,
             ),
             case(
@@ -153,12 +167,19 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             // The server it starts for itself is part of the run.
             case(
                 Check::Helper,
-                &[other(0, OPENCODE, ""), other(1, OPENCODE, "serve --service")],
+                &[
+                    other(0, OPENCODE, ""),
+                    other(1, OPENCODE, "serve --service"),
+                ],
                 Expect::Run(1),
             ),
             case(
                 Check::CopiedOutput,
-                &[other(0, FINDSTR, r"opencode C:\Users\me\notes\opencode.log")],
+                &[other(
+                    0,
+                    FINDSTR,
+                    r"opencode C:\Users\me\notes\opencode.log",
+                )],
                 Expect::Other,
             ),
             case(

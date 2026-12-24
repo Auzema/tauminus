@@ -10,7 +10,8 @@ const PWSH: &str = r"C:\Program Files\PowerShell\7\pwsh.exe";
 const PING: &str = r"C:\Windows\System32\PING.EXE";
 const FINDSTR: &str = r"C:\Windows\System32\findstr.exe";
 const HERMES: &str = r"C:\Users\me\AppData\Local\hermes\bin\hermes.exe";
-const PYTHON: &str = r"C:\Users\me\AppData\Local\hermes\tools\python-3.14.9+20261021-win32-x64\python.exe";
+const PYTHON: &str =
+    r"C:\Users\me\AppData\Local\hermes\tools\python-3.14.9+20261021-win32-x64\python.exe";
 
 const fn other(parent: usize, image: &'static str, arguments: &'static str) -> Proc {
     Proc {
@@ -167,11 +168,7 @@ pub(super) static EVIDENCE: Evidence = Evidence {
                 &[other(0, HERMES, "--help")],
                 Expect::Other,
             ),
-            case(
-                Check::HelpVersion,
-                &[other(0, HERMES, "-V")],
-                Expect::Other,
-            ),
+            case(Check::HelpVersion, &[other(0, HERMES, "-V")], Expect::Other),
             case(
                 Check::LongOneShot,
                 &[other(0, HERMES, "gateway")],
@@ -205,7 +202,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
                 Check::Helper,
                 &[
                     other(0, HERMES, ""),
-                    other(1, PYTHON, r#"-I "C:\Users\me\AppData\Local\hermes\bin\hermes.exe""#),
+                    other(
+                        1,
+                        PYTHON,
+                        r#"-I "C:\Users\me\AppData\Local\hermes\bin\hermes.exe""#,
+                    ),
                 ],
                 Expect::Run(1),
             ),

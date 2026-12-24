@@ -64,11 +64,7 @@ export function tabAgentName(status: AgentStatus | undefined): string | undefine
  * legacy foreground watch saw in its focused pane (a pane the observer does
  * not own yet), else `undefined`.
  */
-export function tabAgentIconName(
-  shell: Workbench,
-  tab: Tab,
-  maximized: boolean,
-): string | undefined {
+function tabAgentIconName(shell: Workbench, tab: Tab, maximized: boolean): string | undefined {
   return (
     tabAgentName(tabAgentStatus(shell, tab, maximized)) ??
     shell.workspace.terminal(tab.focused)?.foregroundAgent

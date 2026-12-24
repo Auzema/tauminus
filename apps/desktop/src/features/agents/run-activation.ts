@@ -8,7 +8,7 @@ import type { RunTarget } from "./live-runs.ts";
 /** What a focus says when its run is gone by the time the user picks it. */
 export const RUN_GONE = "This agent is no longer running in that terminal.";
 /** What a focus says when its run's terminal is reconnecting. */
-export const RUN_RECONNECTING = "This agent's terminal is reconnecting.";
+const RUN_RECONNECTING = "This agent's terminal is reconnecting.";
 
 /**
  * Where `target` runs now, revalidated at the moment of the call: a managed
@@ -17,7 +17,7 @@ export const RUN_RECONNECTING = "This agent's terminal is reconnecting.";
  * session now, `live` only while that pane runs it. `undefined` when it
  * ended, was replaced or lost its pane.
  */
-export function runPlace(
+function runPlace(
   shell: Workbench,
   target: RunTarget,
 ): { tabId: string; pane: PaneId; live: boolean } | undefined {

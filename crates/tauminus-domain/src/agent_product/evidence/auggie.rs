@@ -73,16 +73,20 @@ pub(super) static EVIDENCE: Evidence = Evidence {
         cases: &[
             case(
                 Check::InteractiveEntry,
-                &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@augmentcode/auggie/auggie-v2.mjs"),
-                ],
+                &[other(
+                    0,
+                    NODE,
+                    r"C:\Users\me\AppData\Roaming\npm/node_modules/@augmentcode/auggie/auggie-v2.mjs",
+                )],
                 Expect::Run(1),
             ),
             case(
                 Check::InteractiveEntry,
-                &[
-                    other(0, NODE, r#"C:\Users\me\AppData\Roaming\npm/node_modules/@augmentcode/auggie/auggie-v2.mjs "explain this repo""#),
-                ],
+                &[other(
+                    0,
+                    NODE,
+                    r#"C:\Users\me\AppData\Roaming\npm/node_modules/@augmentcode/auggie/auggie-v2.mjs "explain this repo""#,
+                )],
                 Expect::Run(1),
             ),
             // Typed through a shim that cmd.exe runs.
@@ -90,7 +94,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
                 Check::WrapperChild,
                 &[
                     other(0, CMD, r#"/d /s /c "auggie.cmd""#),
-                    other(1, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@augmentcode/auggie/auggie-v2.mjs"),
+                    other(
+                        1,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/@augmentcode/auggie/auggie-v2.mjs",
+                    ),
                 ],
                 Expect::Run(2),
             ),
@@ -112,43 +120,57 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             ),
             case(
                 Check::HelpVersion,
-                &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@augmentcode/auggie/auggie-v2.mjs --help"),
-                ],
+                &[other(
+                    0,
+                    NODE,
+                    r"C:\Users\me\AppData\Roaming\npm/node_modules/@augmentcode/auggie/auggie-v2.mjs --help",
+                )],
                 Expect::Other,
             ),
             case(
                 Check::HelpVersion,
-                &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@augmentcode/auggie/auggie-v2.mjs --version"),
-                ],
+                &[other(
+                    0,
+                    NODE,
+                    r"C:\Users\me\AppData\Roaming\npm/node_modules/@augmentcode/auggie/auggie-v2.mjs --version",
+                )],
                 Expect::Other,
             ),
             case(
                 Check::LongOneShot,
-                &[
-                    other(0, NODE, r#"C:\Users\me\AppData\Roaming\npm/node_modules/@augmentcode/auggie/auggie-v2.mjs -p "summarize""#),
-                ],
+                &[other(
+                    0,
+                    NODE,
+                    r#"C:\Users\me\AppData\Roaming\npm/node_modules/@augmentcode/auggie/auggie-v2.mjs -p "summarize""#,
+                )],
                 Expect::Other,
             ),
             case(
                 Check::LongOneShot,
-                &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@augmentcode/auggie/auggie-v2.mjs --mode json"),
-                ],
+                &[other(
+                    0,
+                    NODE,
+                    r"C:\Users\me\AppData\Roaming\npm/node_modules/@augmentcode/auggie/auggie-v2.mjs --mode json",
+                )],
                 Expect::Other,
             ),
             case(
                 Check::LongOneShot,
-                &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@augmentcode/auggie/auggie-v2.mjs session list"),
-                ],
+                &[other(
+                    0,
+                    NODE,
+                    r"C:\Users\me\AppData\Roaming\npm/node_modules/@augmentcode/auggie/auggie-v2.mjs session list",
+                )],
                 Expect::Other,
             ),
             case(
                 Check::BackgroundJob,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@augmentcode/auggie/auggie-v2.mjs"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/@augmentcode/auggie/auggie-v2.mjs",
+                    ),
                     other(0, PING, "-t 127.0.0.1"),
                 ],
                 Expect::Other,
@@ -156,7 +178,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             case(
                 Check::Helper,
                 &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@augmentcode/auggie/auggie-v2.mjs"),
+                    other(
+                        0,
+                        NODE,
+                        r"C:\Users\me\AppData\Roaming\npm/node_modules/@augmentcode/auggie/auggie-v2.mjs",
+                    ),
                     other(1, PWSH, "-NoProfile -Command Get-ChildItem"),
                 ],
                 Expect::Run(1),
@@ -168,9 +194,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             ),
             case(
                 Check::VerifiedExit,
-                &[
-                    other(0, NODE, r"C:\Users\me\AppData\Roaming\npm/node_modules/@augmentcode/auggie/auggie-v2.mjs"),
-                ],
+                &[other(
+                    0,
+                    NODE,
+                    r"C:\Users\me\AppData\Roaming\npm/node_modules/@augmentcode/auggie/auggie-v2.mjs",
+                )],
                 Expect::RunThenIdle(1),
             ),
         ],

@@ -95,9 +95,11 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             ),
             case(
                 Check::GenericInterpreter,
-                &[
-                    other(0, r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe", r"-File C:\Users\me\goose.ps1"),
-                ],
+                &[other(
+                    0,
+                    r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+                    r"-File C:\Users\me\goose.ps1",
+                )],
                 Expect::Other,
             ),
             case(
