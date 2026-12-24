@@ -19,6 +19,7 @@ fn product_of(read: &ForegroundRead) -> Option<AgentProduct> {
 }
 
 const BASH: &str = "/usr/bin/bash";
+const PWSH: &str = "/opt/microsoft/powershell/7/pwsh";
 const CLAUDE: &str = "/home/me/.local/share/claude/versions/2.1.355";
 const CODEX: &str =
     "/home/me/.codex/packages/standalone/releases/0.154.0-x86_64-unknown-linux-musl/bin/codex";
@@ -457,6 +458,63 @@ fn ctrl_z_and_bg_suspend_and_only_a_clean_prompt_is_no_foreground() {
         read(&probe, &lease),
         ForegroundRead::Unavailable(Unavailable::Suspended)
     );
+}
+
+/// PowerShell has no job control: what it runs stays in its own group, so
+/// the terminal's foreground group never leaves the shell (#1152).
+#[test]
+fn under_pwsh_the_shells_own_group_holds_what_runs_in_front() {
+    let fake = Fake::new();
+    let shell = fake.stat(SHELL).unwrap();
+    fake.put(shell, PWSH, "pwsh");
+    let (probe, lease) = probe(&fake);
+    assert_eq!(read(&probe, &lease), ForegroundRead::NoForeground);
+    // An agent with a tool below it, then the prompt again.
+    fake.job(300, SHELL, SHELL, CLAUDE, "claude");
+    fake.job(301, 300, SHELL, RG, "rg x");
+    assert_eq!(read(&probe, &lease), candidate("claude-code", 300));
+    // The agent exits; a tool it leaves behind is not in front.
+    fake.remove(300);
+    fake.edit(301, |stat| stat.parent = 1);
+    assert_eq!(read(&probe, &lease), ForegroundRead::NoForeground);
+    fake.remove(301);
+    // npm's Codex, below Node.
+    fake.job(300, SHELL, SHELL, NODE, &format!("node {CODEX_JS}"));
+    fake.job(301, 300, SHELL, NPM_CODEX, "codex");
+    assert_eq!(read(&probe, &lease), candidate("codex", 301));
+    fake.remove(300);
+    fake.remove(301);
+    // A script in a second PowerShell.
+    fake.job(300, SHELL, SHELL, PWSH, "pwsh ./start.ps1");
+    fake.job(301, 300, SHELL, CLAUDE, "claude");
+    assert_eq!(read(&probe, &lease), candidate("claude-code", 301));
+    fake.remove(301);
+    // Alone, as a background job's host, it is another process, and so is
+    // an agent beside it.
+    assert_eq!(read(&probe, &lease), ForegroundRead::OtherProcess);
+    fake.job(302, SHELL, SHELL, CLAUDE, "claude");
+    assert_eq!(read(&probe, &lease), ForegroundRead::OtherProcess);
+    fake.remove(300);
+    // A one-shot command.
+    fake.remove(302);
+    fake.job(302, SHELL, SHELL, CLAUDE, "claude --version");
+    assert_eq!(read(&probe, &lease), one_shot("claude-code", 302));
+    fake.remove(302);
+    // A nested bash has job control and hands the terminal to its jobs.
+    fake.job(400, SHELL, 400, BASH, "bash");
+    fake.job(401, 400, 401, CLAUDE, "claude");
+    fake.front(401);
+    assert_eq!(read(&probe, &lease), candidate("claude-code", 401));
+}
+
+/// Another shell's own group in front is its prompt, whatever a prompt hook
+/// left there.
+#[test]
+fn only_pwsh_is_read_through_its_own_group() {
+    let fake = Fake::new();
+    let (probe, lease) = probe(&fake);
+    fake.job(300, SHELL, SHELL, CLAUDE, "claude");
+    assert_eq!(read(&probe, &lease), ForegroundRead::NoForeground);
 }
 
 #[test]

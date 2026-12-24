@@ -19,6 +19,12 @@
 //! Only they are inspected. The group's leader may be gone while a member
 //! lives on, so no member is skipped for not being the leader.
 //!
+//! PowerShell has no job control: what it runs stays in its own group. When
+//! the shell is `pwsh` and its own group is in front, the members are the
+//! processes in that group below the shell; none is the prompt. A
+//! background job it started is one of them, so an agent beside it cannot
+//! be told apart, as in the Windows walk.
+//!
 //! A member is an agent only by evidence beyond its name: its executable
 //! is where the catalog says a vendor's installer or package puts the
 //! product's native binary, or Node runs a catalog script that is the session. A one-shot
@@ -179,13 +185,16 @@ impl<P: ProcFs> GroupProbe<P> {
             // No controlling terminal: nothing can be in front of it.
             return ForegroundRead::Failed(ReadFailure::Identity);
         }
-        if me.foreground == me.group {
-            return self.at_prompt(table, me);
-        }
+        let own = me.foreground == me.group;
         let members: Vec<&Stat> = table
             .on_terminal(me)
             .filter(|p| p.group == me.foreground)
+            // An ended command's orphans stay in the shell's own group.
+            .filter(|p| !own || table.ancestors(p.pid).contains(&me.pid))
             .collect();
+        if own && (members.is_empty() || !self.is_pwsh(shell.pid)) {
+            return self.at_prompt(table, me);
+        }
         if members.is_empty() || members.len() > MAX_INSPECTED {
             // The group is being torn down, or too large to tell.
             return ForegroundRead::OtherProcess;
@@ -266,6 +275,13 @@ impl<P: ProcFs> GroupProbe<P> {
         } else {
             ForegroundRead::NoForeground
         }
+    }
+
+    /// Whether `pid` is PowerShell, which runs programs in its own group.
+    fn is_pwsh(&self, pid: u32) -> bool {
+        self.fs
+            .executable(pid)
+            .is_ok_and(|path| path.rsplit('/').next() == Some("pwsh"))
     }
 
     fn kind(&self, pid: u32) -> Result<Kind, Refused> {
@@ -375,7 +391,7 @@ fn identify(
     }
     Ok(match name {
         // A script the user ran, which an agent may run below.
-        "sh" | "bash" | "dash" | "zsh" | "fish" | "ksh" => Kind::Wrapper,
+        "sh" | "bash" | "dash" | "zsh" | "fish" | "ksh" | "pwsh" => Kind::Wrapper,
         "node" | "nodejs" => {
             let mut arguments = arguments()?;
             let after = arguments.get_mut(1..).unwrap_or_default();
