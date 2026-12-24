@@ -274,6 +274,9 @@ export class ProjectTree {
     const start = this.#start;
     const started = start ? await this.list(start, remote, activation) : ok;
     if (!pass.current() || (!ok && !started)) return;
+    // The shell moved on, but a Refresh and a tab switch dropped that listing.
+    if (this.#next) await this.list(this.#next, false, activation);
+    if (!pass.current()) return;
     if ((await this.#restore(pass, ok ? "" : start, start)) && ok && started) this.#finish(pass);
   }
   #pass(retire = false, scope = ""): ListingPass {
@@ -478,10 +481,16 @@ export class ProjectTree {
               offline: false,
             });
         // A listing that answers proves the host is up: a connection failure
-        // elsewhere is past, so that folder offers Retry, not Reconnect.
+        // elsewhere is past. Cached rows stay, still marked offline, until
+        // their folder is listed again; a folder without any offers Retry.
         for (const [child, folder] of folders)
           if (child !== path && folder.state === "failed" && folder.offline)
-            folders.set(child, { ...folder, offline: false });
+            folders.set(
+              child,
+              folder.entries.length > 0
+                ? { ...folder, state: "stale" }
+                : { ...folder, offline: false },
+            );
         folders.set(path, {
           entries,
           state: "ready",

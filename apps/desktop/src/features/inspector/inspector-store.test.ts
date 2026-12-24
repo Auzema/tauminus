@@ -2296,3 +2296,128 @@ it("turns an old connection failure into Retry once another listing answers", as
   expect(await tree.list("src", true)).toBe(true);
   expect(tree.getSnapshot().folders.get("lib")).toMatchObject({ state: "failed", offline: false });
 });
+
+const dropOnce = (client: InspectorClient) =>
+  vi
+    .mocked(client.list)
+    .mockRejectedValueOnce(
+      new SessionCommandError({ code: "connect_failed", message: "Disconnected" }),
+    );
+const treeRows = (tree: ProjectTree) => {
+  const s = tree.getSnapshot();
+  return flatten(s.folders, s.open, false, "", s.index, tree.start).map((r) => r.path);
+};
+const treeCards = (tree: ProjectTree) =>
+  folderCards(tree.getSnapshot().folders, tree.start, treeRows(tree)).map(([path, folder]) => [
+    path,
+    folder.offline ? "Reconnect" : "Retry",
+  ]);
+function remoteTree() {
+  const f = fixture();
+  f.rows.set("", [entry("b", "dir"), entry("lib", "dir"), entry("src", "dir"), entry("README")]);
+  f.rows.set("lib", [entry("l.txt")]);
+  f.rows.set("src", [entry("a", "dir"), entry("c", "dir"), entry("s.txt")]);
+  f.rows.set("src/c", [entry("c.txt")]);
+  return { ...f, tree: new ProjectTree({ ...project, host: "saved" }, f.client) };
+}
+
+/** The project root failed offline with its rows on screen, then `lib` lists. */
+async function rootDropped() {
+  const f = remoteTree();
+  await f.tree.load();
+  dropOnce(f.client);
+  await f.tree.refresh();
+  expect(f.tree.getSnapshot().folders.get("")).toMatchObject({ state: "failed", offline: true });
+  await f.tree.toggle("lib");
+  return f;
+}
+
+describe("a listing that answers after an outage", () => {
+  const withLib = ["b", "lib", "lib/l.txt", "src", "README"];
+
+  it("keeps the root's rows and one Reconnect, which lists the root and removes the card", async () => {
+    const { tree, rows } = await rootDropped();
+    expect(treeRows(tree)).toEqual(withLib);
+    expect(treeCards(tree)).toEqual([["", "Reconnect"]]);
+    const [card] = folderCards(tree.getSnapshot().folders, "", treeRows(tree));
+    expect(card?.[1].error).toBe("Disconnected");
+    rows.get("")!.push(entry("new.txt"));
+    expect(await tree.relist("")).toBe(true);
+    expect(treeRows(tree)).toEqual([...withLib.slice(0, -1), "new.txt", "README"]);
+    expect(treeCards(tree)).toEqual([]);
+  });
+
+  it("offers Retry, not Reconnect, for a followed folder that is then denied", async () => {
+    const { tree, client } = await rootDropped();
+    vi.mocked(client.list).mockRejectedValueOnce(new Error("Permission denied"));
+    await tree.follow("b");
+    tree.setStart("b");
+    expect(treeCards(tree)).toEqual([["b", "Retry"]]);
+  });
+
+  it("offers Reconnect for a stale start folder, then expands and reads Git again", async () => {
+    const { tree, client } = remoteTree();
+    tree.setStart("src");
+    await tree.load();
+    dropOnce(client);
+    await tree.refresh();
+    expect(tree.getSnapshot().folders.get("src")).toMatchObject({ state: "stale", offline: true });
+    await tree.toggle("src/c");
+    expect(treeRows(tree)).toEqual(["src/a", "src/c", "src/c/c.txt", "src/s.txt"]);
+    expect(treeCards(tree)).toEqual([["src", "Reconnect"]]);
+    expect(await tree.relist("src")).toBe(true);
+    expect(treeCards(tree)).toEqual([]);
+    await tree.expandAll(false);
+    expect(tree.getSnapshot().open.has("src/a")).toBe(true);
+    await tree.git();
+    expect(tree.getSnapshot().git).toBe("ready");
+  });
+
+  it("gives the start folder Reconnect and a never-listed folder below it Retry", async () => {
+    const { tree, client } = remoteTree();
+    tree.setStart("src");
+    await tree.load();
+    dropOnce(client);
+    await tree.toggle("src/a");
+    await tree.toggle("src/c");
+    expect(treeCards(tree)).toEqual([
+      ["src", "Reconnect"],
+      ["src/a", "Retry"],
+    ]);
+  });
+
+  it("keeps the rows of a failed folder below a stale root", async () => {
+    const { tree, client, rows } = remoteTree();
+    rows.set("src/new", [entry("n.txt")]);
+    await tree.load();
+    await tree.toggle("src");
+    dropOnce(client);
+    await tree.list("src", true);
+    expect(tree.getSnapshot().folders.get("")).toMatchObject({ state: "stale", offline: true });
+    expect(tree.getSnapshot().folders.get("src")).toMatchObject({ state: "failed", offline: true });
+    const before = treeRows(tree);
+    expect(before).toContain("src/s.txt");
+    expect(await tree.list("src/new")).toBe(true);
+    expect(treeRows(tree)).toEqual(before);
+    expect(treeCards(tree)).toEqual([["", "Reconnect"]]);
+  });
+});
+
+it("lists the shell's next folder when Files shows again after a Refresh and a tab switch", async () => {
+  const { client } = fixture();
+  const tree = new ProjectTree({ ...project, host: "saved" }, client);
+  await tree.load();
+  const slow = deferred<FsListingView>();
+  vi.mocked(client.list).mockReturnValueOnce(slow.promise);
+  const first = tree.follow("src");
+  await tree.refresh();
+  const again = tree.follow("src");
+  tree.suspend();
+  slow.resolve({ path: "src", entries: [] });
+  expect(await first).toBe(false);
+  expect(await again).toBe(false);
+  expect(src(tree)?.state).toBe("stale");
+  await tree.load();
+  expect(src(tree)?.state).toBe("ready");
+  expect(src(tree)?.entries.map((e) => e.rawName)).toEqual(["a", "b", "c"]);
+});

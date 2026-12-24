@@ -1332,6 +1332,39 @@ async function expectDocsCause() {
   expect(notes).not.toContain("Offline; showing the last listing.");
 }
 
+it.each([
+  { shown: "the project root", followFolder: undefined, opened: "docs", kept: "src" },
+  { shown: "a followed folder", followFolder: "/work/src", opened: "src/deep", kept: "src/a.txt" },
+])(
+  "keeps the rows of $shown and Reconnect when a folder lists after an outage",
+  async ({ followFolder, opened, kept }) => {
+    const f = await fixture();
+    await f.files.create("p", opened, "dir");
+    await f.files.create("p", `${opened}/d.txt`, "file");
+    vi.spyOn(f.shell.projects, "connect").mockResolvedValue(undefined);
+    const view = await render(remoteView(f, followFolder));
+    await expect.poll(() => row(opened)).toBeTruthy();
+    vi.mocked(f.client.list).mockRejectedValueOnce(dropped());
+    await view.getByRole("button", { name: "Refresh", exact: true }).click();
+    const reconnect = view.getByRole("button", { name: "Reconnect", exact: true });
+    await expect.element(reconnect).toBeVisible();
+    // The host is back, and only the folder opened now is listed.
+    await userEvent.click(row(opened));
+    await expect.poll(() => row(`${opened}/d.txt`)).toBeTruthy();
+    expect(row(kept)).toBeTruthy();
+    expect(await settledCards()).toEqual({ reconnect: 1, retry: 0 });
+    const reads = f.gitStatus.mock.calls.length;
+    await reconnect.click();
+    await expect.element(reconnect).not.toBeInTheDocument();
+    expect(await settledCards()).toEqual({ reconnect: 0, retry: 0 });
+    expect(row(`${opened}/d.txt`)).toBeTruthy();
+    expect(row(kept)).toBeTruthy();
+    await expect.poll(() => f.gitStatus.mock.calls.length).toBeGreaterThan(reads);
+    await view.getByRole("button", { name: "Project folder actions", exact: true }).click();
+    await expect.element(view.getByRole("menuitem", { name: "Expand all" })).toBeEnabled();
+  },
+);
+
 it("offers Reconnect with the cause when only a saved folder outside the followed one drops on Refresh", async () => {
   const { f, failDocs } = await docsSaved();
   const view = await render(remoteView(f, "/work/src"));

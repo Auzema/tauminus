@@ -19,11 +19,13 @@ export const traversable = (folder: Folder | undefined): boolean =>
  * folder the tree starts at (`base`) first, then the `shown` rows.
  *
  * Any folder that failed offline means the host is down, whichever one it
- * was and whether or not it is on screen. Unless `base` shows a current
- * listing (or is listing), or a card on screen already offers Reconnect,
- * `base` gets the card: offline, so it offers Reconnect, with the project
- * root's cause if that failed offline, else another offline folder's. It
- * replaces a Retry card for `base`.
+ * was and whether or not it is on screen. A `base` that still shows its last
+ * listing from before an outage needs Reconnect too, even once another folder
+ * has been listed. Unless `base` shows a current listing (or is listing), or
+ * a card on screen already offers Reconnect, `base` gets the card: offline,
+ * so it offers Reconnect, with the project root's cause if that failed
+ * offline, else another offline folder's, else its own. It replaces a Retry
+ * card for `base`.
  *
  * The host being down is one cause, so it shows once: only the first card
  * that offers Reconnect stays. Other cards stay as they are.
@@ -34,7 +36,8 @@ export function folderCards(
   shown: readonly string[],
 ): (readonly [string, Folder])[] {
   const failed = [...folders].filter(([, folder]) => folder.state === "failed");
-  if (failed.length === 0) return [];
+  const start = folders.get(base);
+  if (failed.length === 0 && !start?.offline) return [];
   const cards = oneOffline(
     [base, ...shown].flatMap((path) => {
       const folder = folders.get(path);
@@ -42,9 +45,8 @@ export function folderCards(
     }),
   );
   const down = failed.filter(([, folder]) => folder.offline);
-  const start = folders.get(base);
   if (
-    down.length === 0 ||
+    (down.length === 0 && !start?.offline) ||
     start?.state === "ready" ||
     start?.state === "loading" ||
     cards.some(([, folder]) => folder.offline)
@@ -54,7 +56,7 @@ export function folderCards(
   const cause =
     projectRoot?.state === "failed" && projectRoot.offline
       ? projectRoot.error
-      : down.find(([, folder]) => folder.error !== undefined)?.[1].error;
+      : (down.find(([, folder]) => folder.error !== undefined)?.[1].error ?? start?.error);
   const card: Folder = {
     entries: start?.entries ?? [],
     more: start?.more ?? 0,
