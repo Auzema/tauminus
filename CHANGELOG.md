@@ -24,6 +24,10 @@ and this project adheres to
 
 ### Fixed
 
+- Tauminus now shows an agent CLI started from `pwsh` in a local terminal on
+  Linux. An agent inside a background job of that shell is not shown
+  ([#1152](https://github.com/KKloudTarus/tauminus/issues/1152)).
+
 - Command-block copy waits for the clipboard write and reports a copy that
   failed, instead of announcing a copy that left older text on the clipboard
   ([#892](https://github.com/KKloudTarus/tauminus/pull/892)).

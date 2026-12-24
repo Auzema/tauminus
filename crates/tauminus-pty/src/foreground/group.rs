@@ -23,7 +23,8 @@
 //! the shell is `pwsh` and its own group is in front, the members are the
 //! processes in that group below the shell; none is the prompt. A
 //! background job it started is one of them, so an agent beside it cannot
-//! be told apart, as in the Windows walk.
+//! be told apart, as in the Windows walk, and one below the job's host
+//! (`pwsh -s`) is not in front.
 //!
 //! A member is an agent only by evidence beyond its name: its executable
 //! is where the catalog says a vendor's installer or package puts the
@@ -34,8 +35,9 @@
 //! other member beside it (a pipe, a second agent) makes the read
 //! [`ForegroundRead::OtherProcess`], since which of them the user works in
 //! cannot be told. Once chosen, the agent and the shell are read again: the
-//! agent must still be the same process in the same group, and the shell's
-//! foreground group must not have moved.
+//! agent must still be the same process in the same group (under `pwsh`,
+//! still below the shell), and the shell's foreground group must not have
+//! moved.
 //!
 //! At the prompt, a stopped process in the shell's session, or a verified
 //! agent in one of its background jobs, makes the read
@@ -192,8 +194,16 @@ impl<P: ProcFs> GroupProbe<P> {
             // An ended command's orphans stay in the shell's own group.
             .filter(|p| !own || table.ancestors(p.pid).contains(&me.pid))
             .collect();
-        if own && (members.is_empty() || !self.is_pwsh(shell.pid)) {
-            return self.at_prompt(table, me);
+        if own {
+            if members.is_empty() {
+                return self.at_prompt(table, me);
+            }
+            // A shell that cannot be read is no proof of a prompt.
+            match self.is_pwsh(shell.pid) {
+                Err(reason) => return refusal(reason),
+                Ok(false) => return self.at_prompt(table, me),
+                Ok(true) => {}
+            }
         }
         if members.is_empty() || members.len() > MAX_INSPECTED {
             // The group is being torn down, or too large to tell.
@@ -250,7 +260,9 @@ impl<P: ProcFs> GroupProbe<P> {
             .fs
             .stat(shell.pid)
             .is_ok_and(|now| now.start == shell.created && now.foreground == me.foreground);
-        if !(still && unmoved) {
+        // The members come from one pass: a wrapper that exited since leaves
+        // an orphan in the shell's own group.
+        if !(still && unmoved && (!own || self.is_below(front.pid, shell.pid))) {
             return ForegroundRead::OtherProcess;
         }
         verified_read(product, run, front.identity())
@@ -278,10 +290,30 @@ impl<P: ProcFs> GroupProbe<P> {
     }
 
     /// Whether `pid` is PowerShell, which runs programs in its own group.
-    fn is_pwsh(&self, pid: u32) -> bool {
-        self.fs
-            .executable(pid)
-            .is_ok_and(|path| path.rsplit('/').next() == Some("pwsh"))
+    fn is_pwsh(&self, pid: u32) -> Result<bool, Refused> {
+        let path = self.fs.executable(pid)?;
+        Ok(path.rsplit('/').next() == Some("pwsh"))
+    }
+
+    /// Whether `pid`'s parents, read now, reach `ancestor`. An unreadable
+    /// parent, a reused id or a chain past the bound is not below it.
+    fn is_below(&self, pid: u32, ancestor: u32) -> bool {
+        let Ok(mut child) = self.fs.stat(pid) else {
+            return false;
+        };
+        for _ in 0..MAX_INSPECTED {
+            let Ok(parent) = self.fs.stat(child.parent) else {
+                return false;
+            };
+            if parent.start > child.start {
+                return false;
+            }
+            if parent.pid == ancestor {
+                return true;
+            }
+            child = parent;
+        }
+        false
     }
 
     fn kind(&self, pid: u32) -> Result<Kind, Refused> {
@@ -391,7 +423,15 @@ fn identify(
     }
     Ok(match name {
         // A script the user ran, which an agent may run below.
-        "sh" | "bash" | "dash" | "zsh" | "fish" | "ksh" | "pwsh" => Kind::Wrapper,
+        "sh" | "bash" | "dash" | "zsh" | "fish" | "ksh" => Kind::Wrapper,
+        // The host of a background job (`pwsh -s`) outlives the prompt.
+        "pwsh" => {
+            if serves(&arguments()?) {
+                Kind::Other
+            } else {
+                Kind::Wrapper
+            }
+        }
         "node" | "nodejs" => {
             let mut arguments = arguments()?;
             let after = arguments.get_mut(1..).unwrap_or_default();
@@ -412,6 +452,21 @@ fn identify(
         _ if launcher(name) => Kind::Wrapper,
         _ => Kind::Other,
     })
+}
+
+/// Whether `pwsh`'s options, which end at its script or command, start it in
+/// server mode.
+fn serves(arguments: &[String]) -> bool {
+    for argument in arguments.iter().skip(1) {
+        let is = |option: &str| argument.eq_ignore_ascii_case(option);
+        if is("-s") || is("-servermode") {
+            return true;
+        }
+        if !argument.starts_with('-') || is("-c") || is("-command") || is("-f") || is("-file") {
+            return false;
+        }
+    }
+    false
 }
 
 /// Whether `product`'s slot says Node running it retitles itself.
