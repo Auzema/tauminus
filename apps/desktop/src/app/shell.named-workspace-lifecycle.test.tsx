@@ -140,13 +140,7 @@ it("counts retained shells in Quit and update Restart, then removes an exited sh
         kind: "terminal",
         tree: {
           kind: "pane",
-          launch: {
-            kind: "session",
-            hostId,
-            instance: "tmux:4242:1700000000",
-            runtimeId: "$0",
-            witness: 1_700_000_100,
-          },
+          launch: { kind: "unavailable", label: "Old session", reason: "notRestorable" },
         },
       },
     ],

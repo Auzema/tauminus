@@ -995,7 +995,7 @@ async fn seed_device_local_state(directory: &Path) -> Arc<tauminus_store::state:
     let session = SessionRecord {
         id: "fixture-228-local-session".into(),
         host_id: "h1".into(),
-        kind: "tmux".into(),
+        kind: "ssh".into(),
         status: Some("fixture-228-device-status".into()),
         created_ms: 1,
         updated_ms: 2,

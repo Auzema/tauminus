@@ -2,13 +2,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
+use crate::agent_launch::LaunchToken;
 use crate::hosts::HostId;
 use crate::runtime::{RuntimeId, RuntimeInstance};
 
 fn session_on(host: HostRef, id: &str) -> SessionKey {
     SessionKey::new(
         host,
-        RuntimeInstance::parse("tmux:100:1700000000").unwrap(),
+        RuntimeInstance::plain_agent(&LaunchToken::from_bytes([1; 16])),
         RuntimeId::parse(id).unwrap(),
     )
 }

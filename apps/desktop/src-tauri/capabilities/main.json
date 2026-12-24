@@ -18,8 +18,6 @@
     "allow-session-write",
     "allow-session-fill-offer",
     "allow-session-fill-password",
-    "allow-migration-notice-get",
-    "allow-migration-notice-dismiss",
     "allow-zmodem-listen",
     "allow-zmodem-receive",
     "allow-zmodem-choose",

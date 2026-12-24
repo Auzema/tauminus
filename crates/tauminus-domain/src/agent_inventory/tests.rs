@@ -1321,7 +1321,7 @@ fn a_package_inside_another_packages_node_modules_is_nested() {
 /// both name none: a store's copy and a package nested in another are npm's in
 /// neither.
 #[test]
-fn the_update_advice_and_the_inventory_agree_on_a_copys_npm_package() {
+fn the_update_advice_and_the_inventory_agree_on_the_npm_package_of_a_copy() {
     let codex = "node_modules/@openai/codex/bin/codex.js";
     let npm_of = |source: Fact<InstallSource>| match source {
         Fact::Known(InstallSource::Npm(name)) => Some(name),

@@ -40,5 +40,4 @@ does is in
    of M5 (`M5-03`) lists what each tool supports.
 8. **OSC 7501 status kinds.** Which agent CLIs send `permission`, `question`
    and `auth` is checked per agent. When no source reports a kind, Needs input
-   shows the status alone. The risk of Herdr status reporting ended with
-   [ADR 0052](adr/0052-remove-tmux-and-herdr.md).
+   shows the status alone.

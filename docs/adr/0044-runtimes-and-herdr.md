@@ -7,7 +7,7 @@
 
 [Spec 1](../spec.md#1-object-model) names three runtimes (plain, tmux, Herdr Core)
 and gives a persistent session an identity: host, runtime instance, and the id
-the runtime gives the session (1-R13, 1-R14). [Spec 6](../spec.md#6-session-discovery-tmux-and-herdr)
+the runtime gives the session (1-R13, 1-R14). [Spec 6](../spec.md#6-session-discovery)
 lists and attaches sessions, [spec 7.1](../spec.md#71-tabs-and-panes) makes closing a
 tab ask **Detach** or **End process** (7.1-R4), and [spec 10](../spec.md#10-session-and-app-lifecycle)
 requires a reconnect to verify the stored instance and session id before it

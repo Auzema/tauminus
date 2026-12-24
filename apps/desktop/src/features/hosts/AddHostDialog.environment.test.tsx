@@ -206,12 +206,6 @@ describe("Add host steps 3 to 5", () => {
       .toHaveAccessibleDescription(
         /Login shell on lab: \/bin\/bash\. New terminals start the shell chosen here; open ones keep theirs\./u,
       );
-    expect(
-      page
-        .getByRole("dialog")
-        .getByText(/tmux|herdr/iu)
-        .elements(),
-    ).toHaveLength(0);
     expect(page.getByRole("radio").elements()).toHaveLength(0);
     await button("Review").click();
 

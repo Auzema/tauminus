@@ -4,10 +4,11 @@
 use std::collections::HashSet;
 
 use super::*;
+use crate::agent_launch::LaunchToken;
 use crate::hosts::HostId;
 
-fn stored(text: &str) -> RuntimeInstance {
-    RuntimeInstance::parse(text).unwrap()
+fn instance(byte: u8) -> RuntimeInstance {
+    RuntimeInstance::plain_agent(&LaunchToken::from_bytes([byte; 16]))
 }
 
 fn key(host: HostRef, instance: RuntimeInstance, id: &str) -> SessionKey {
@@ -16,20 +17,16 @@ fn key(host: HostRef, instance: RuntimeInstance, id: &str) -> SessionKey {
 
 #[test]
 fn same_name_on_two_instances_gives_two_keys() {
-    // A restarted tmux server counts from $0 again: `$3` on the old server is
-    // another session than `$3` on the new one.
-    let before = key(HostRef::Local, stored("tmux:100:1000"), "$3");
-    let after = key(HostRef::Local, stored("tmux:100:2000"), "$3");
-    let other_pid = key(HostRef::Local, stored("tmux:101:1000"), "$3");
-    assert_ne!(before, after);
-    assert_ne!(before, other_pid);
-    let set: HashSet<_> = [before.clone(), after, other_pid, before].into();
-    assert_eq!(set.len(), 3);
+    let first = key(HostRef::Local, instance(1), "pty");
+    let second = key(HostRef::Local, instance(2), "pty");
+    assert_ne!(first, second);
+    let set: HashSet<_> = [first.clone(), second, first].into();
+    assert_eq!(set.len(), 2);
 }
 
 #[test]
 fn key_differs_by_host_and_by_runtime_id() {
-    let i = stored("tmux:1:1");
+    let i = instance(1);
     let host = HostRef::Saved(HostId::parse("h1").unwrap());
     assert_ne!(
         key(HostRef::Local, i.clone(), "$1"),
@@ -48,59 +45,12 @@ fn key_ignores_agent_ref() {
     let a = AgentRef::parse("conv-1").unwrap();
     let b = AgentRef::parse("conv-2").unwrap();
     assert_ne!(a, b);
-    let k1 = key(HostRef::Local, stored("herdr:core-1"), "t7");
-    let k2 = key(HostRef::Local, stored("herdr:core-1"), "t7");
+    let k1 = key(HostRef::Local, instance(1), "t7");
+    let k2 = key(HostRef::Local, instance(1), "t7");
     assert_eq!(k1, k2);
     let mut paired = vec![(k1.clone(), Some(a)), (k2, Some(b)), (k1, None)];
     paired.dedup_by(|x, y| x.0 == y.0);
     assert_eq!(paired.len(), 1);
-}
-
-#[test]
-fn a_stored_instance_keeps_its_text() {
-    for text in [
-        "tmux:4242:1764000000",
-        "tmux:0:0",
-        "tmux:4294967295:18446744073709551615",
-        "herdr:a1B2-c_3.d",
-    ] {
-        assert_eq!(stored(text).as_str(), text);
-        assert_eq!(stored(text).to_string(), text);
-    }
-}
-
-#[test]
-fn instance_refuses_other_spellings() {
-    for bad in [
-        "",
-        "tmux",
-        "tmux:",
-        "tmux:1",
-        "tmux:1:",
-        "tmux::1",
-        "tmux:+1:2",
-        "tmux:01:2",
-        "tmux:1:02",
-        "tmux:-1:2",
-        "tmux:1:2:3",
-        "tmux:4294967296:1",
-        "tmux:1:18446744073709551616",
-        "herdr:",
-        "herdr:a b",
-        "herdr:a/b",
-        // A plain agent ends with its terminal: its instance is never read back.
-        "plain:0123456789abcdef0123456789abcdef",
-        "herdr:a:b",
-        "Herdr:abc",
-        "screen:1:2",
-    ] {
-        assert!(
-            matches!(RuntimeInstance::parse(bad), Err(RuntimeError::Instance(_))),
-            "{bad:?}"
-        );
-    }
-    assert!(RuntimeInstance::parse(&format!("herdr:{}", "a".repeat(65))).is_err());
-    assert!(RuntimeInstance::parse(&format!("herdr:{}", "a".repeat(64))).is_ok());
 }
 
 #[test]

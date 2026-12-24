@@ -129,15 +129,12 @@ describe("importLegacyWorkspaces", () => {
   });
 });
 
-describe("an old tmux or Herdr session in a saved tab", () => {
+describe("a saved pane that could not open", () => {
   const launch: PaneLaunchSpec = {
-    kind: "session",
+    kind: "host",
     hostId: "web",
-    instance: "tmux:4242:1700000000",
-    runtimeId: "$3",
-    witness: 1700000005,
-    detached: true,
-    conversation: { cli: "codex", id: "original-thread", hostId: "web" },
+    transport: "ssh",
+    folder: "/srv/app",
   };
 
   it("is saved back as it was read, with its splits, focus and pane name", () => {

@@ -1112,13 +1112,17 @@ describe("TabStrip", () => {
     const dialog = page.getByRole("dialog", { name: "Close mix?" });
     await expect.element(dialog.getByRole("button", { name: "Cancel" })).toHaveFocus();
     await expect
-      .element(dialog.getByText("This is a plain SSH session. Closing ends the remote process."))
+      .element(
+        dialog.getByText(
+          "This is a plain SSH session. Closing ends the connection; the remote process is unverified.",
+        ),
+      )
       .toBeVisible();
     await expect
       .element(dialog.getByText("This is a local shell. Closing the tab ends its process."))
       .toBeVisible();
     // Nothing can be kept on the host.
-    expect(dialog.element().textContent).not.toMatch(/tmux|herdr|detach|keep|reattach/iu);
+    expect(dialog.element().textContent).not.toMatch(/detach|keep|reattach/iu);
     await dialog.getByRole("button", { name: "End process" }).click();
     await expect.element(dialog).not.toBeInTheDocument();
     expect(tabIds(app)).toEqual([]);

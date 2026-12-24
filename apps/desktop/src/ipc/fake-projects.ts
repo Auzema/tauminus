@@ -263,9 +263,7 @@ function validStoredProject(row: unknown): row is Stored {
     typeof origin === "object" &&
     origin !== null &&
     "kind" in origin &&
-    (origin.kind === "manual" ||
-      origin.kind === "assignSession" ||
-      (origin.kind === "herdr" && "space" in origin && typeof origin.space === "string"))
+    (origin.kind === "manual" || origin.kind === "assignSession")
   );
 }
 

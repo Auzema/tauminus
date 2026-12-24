@@ -4,9 +4,9 @@
 //! The built-in rule sets against real screens.
 //!
 //! Each agent directory under `tests/fixtures` holds `stream.bin`, the bytes
-//! the agent wrote to a 200 x 50 tmux pane in one session, and one
+//! the agent wrote to a 200 x 50 pane in one session, and one
 //! `<state>.screen` file per moment captured: the byte offset reached, the
-//! pane title, and the rows tmux showed. Captured from Claude Code 2.1.334
+//! pane title, and the rows the terminal showed. Captured from Claude Code 2.1.334
 //! and codex-cli 0.173.0; paths were rewritten to equal-length stand-ins.
 
 use std::path::PathBuf;
@@ -52,7 +52,7 @@ const CODEX: [(&str, &str, ScreenReport); 6] = [
 struct Fixture {
     name: String,
     screen: Screen,
-    /// The rows tmux showed.
+    /// The rows the terminal showed.
     rows: Vec<String>,
     title: String,
 }
@@ -97,10 +97,10 @@ fn fixtures() -> Vec<(Fixture, &'static str, &'static str, ScreenReport)> {
 }
 
 #[test]
-fn the_grid_shows_what_tmux_showed() {
+fn the_grid_shows_what_the_terminal_showed() {
     for (fixture, ..) in fixtures() {
         for row in 0..50 {
-            // tmux prints a no-break space as a space in some rows only.
+            // The capture prints a no-break space as a space in some rows only.
             let ours = fixture.screen.row_text(row).replace('\u{a0}', " ");
             let ours = ours.trim_end();
             let theirs = fixture

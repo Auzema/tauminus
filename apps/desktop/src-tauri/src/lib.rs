@@ -37,7 +37,6 @@ mod lifecycle;
 mod links;
 #[cfg(target_os = "macos")]
 mod mac_window;
-mod migration_notice;
 mod mosh;
 mod notices;
 mod observed_agents;
@@ -100,8 +99,6 @@ macro_rules! registered_commands {
             commands::session_write,
             fill::session_fill_offer,
             fill::session_fill_password,
-            migration_notice::migration_notice_get,
-            migration_notice::migration_notice_dismiss,
             zmodem::zmodem_listen,
             zmodem::zmodem_receive,
             zmodem::zmodem_choose::<tauri::Wry>,
@@ -496,11 +493,7 @@ pub(crate) struct Paths {
 /// reported.
 fn manage_hosts<R: tauri::Runtime>(app: &tauri::App<R>, config_dir: &std::path::Path) {
     let store = Arc::new(JsonHostStore::new(config_dir.join("hosts.json")));
-    let book = tauri::async_runtime::block_on(HostBook::open(Arc::clone(&store) as Arc<_>));
-    // What a file of version 16 or older held in the dropped tmux settings.
-    let pending = migration_notice::Pending::new(Arc::clone(&store));
-    pending.set(store.take_tmux_report());
-    app.manage(pending);
+    let book = tauri::async_runtime::block_on(HostBook::open(store));
     app.manage(match book {
         Ok(book) => hosts::Hosts::Ready(Arc::new(book)),
         Err(e) => {

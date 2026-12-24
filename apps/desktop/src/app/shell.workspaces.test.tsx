@@ -1519,54 +1519,6 @@ describe("Workbench workspaces", () => {
     });
   });
 
-  it("keeps a session pane whose key does not read as a placeholder", async () => {
-    const hosts = fakeHosts();
-    await hosts.saveHost({ label: "work", address: "reconnect.test" });
-    const store = fakeWorkspace();
-    const first = shell(hosts);
-    await first.savedWorkspaces.restoreWorkspace(store);
-    const { id } = first.hosts.getSnapshot().view.hosts[0]!;
-    first.dispose();
-    const hostile = [
-      { instance: "", runtimeId: "$0", witness: 1 },
-      { instance: "tmux:1:2", runtimeId: "", witness: 1 },
-      { instance: "tmux:1:2", runtimeId: "$0", witness: -1 },
-      { instance: "tmux:1:2", runtimeId: "$0", witness: 1.5 },
-      { instance: "tmux:1:2", runtimeId: "$0", witness: null },
-    ];
-    for (const key of hostile) {
-      const damaged: WorkspacesClient = {
-        ...store,
-        load: async () => {
-          const view = await store.load();
-          const tab = {
-            id: "t1",
-            title: "",
-            hostId: id,
-            projectId: "home",
-            kind: "terminal" as const,
-            folder: null,
-            tree: {
-              kind: "pane" as const,
-              launch: { kind: "session" as const, hostId: id, ...key },
-            },
-          };
-          return {
-            ...view,
-            workspace: { ...view.workspace, tabs: [tab], activeTab: "t1" },
-          };
-        },
-      };
-      const fresh = shell(hosts);
-      // oxlint-disable-next-line no-await-in-loop -- each shell restores on its own
-      await fresh.savedWorkspaces.restoreWorkspace(damaged);
-      expect(fresh.workspace.templates().at(-1)).toMatchObject({
-        kind: "pane",
-        spec: { kind: "unavailable" },
-      });
-    }
-  });
-
   it("keeps a renamed tab's name and the tab order across a restart", async () => {
     const store = fakeWorkspace();
     const app = shell();

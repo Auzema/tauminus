@@ -390,7 +390,7 @@ async fn forwarding_rules_save_list_and_survive_an_edit_that_omits_them() {
 async fn startup_snippets_save_and_survive_an_edit_that_omits_them() {
     let book = book().await;
     let mut db = input("DB", "db.internal");
-    db.startup = Some(vec!["tmux".into(), "env".into()]);
+    db.startup = Some(vec!["screen".into(), "env".into()]);
     let host = parse_host(&book, db).unwrap();
     let id = host.id.to_string();
     let keep = |startup| Keep {
@@ -403,7 +403,7 @@ async fn startup_snippets_save_and_survive_an_edit_that_omits_them() {
         &book.edit(|i| put_host(i, host, keep(false))).await.unwrap(),
         0,
     );
-    assert_eq!(listed.hosts[0].startup, ["tmux", "env"]);
+    assert_eq!(listed.hosts[0].startup, ["screen", "env"]);
 
     let mut renamed = input("DB primary", "db.internal");
     renamed.id = Some(id.clone());
@@ -413,7 +413,7 @@ async fn startup_snippets_save_and_survive_an_edit_that_omits_them() {
         &book.edit(|i| put_host(i, host, keep(true))).await.unwrap(),
         0,
     );
-    assert_eq!(listed.hosts[0].startup, ["tmux", "env"]);
+    assert_eq!(listed.hosts[0].startup, ["screen", "env"]);
 
     let mut twice = input("DB", "db.internal");
     twice.id = Some(id.clone());

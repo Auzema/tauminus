@@ -45,16 +45,11 @@ fn a_view_shows_the_host_by_id_and_flags_a_missing_one() {
     let saved = view(&entry(
         HostRef::Saved(HostId::parse("web").unwrap()),
         false,
-        ProjectOrigin::herdr("team").unwrap(),
+        ProjectOrigin::AssignSession,
     ));
     assert_eq!(saved.host.as_deref(), Some("web"));
     assert!(!saved.host_known);
-    assert_eq!(
-        saved.origin,
-        ProjectOriginView::Herdr {
-            space: "team".into()
-        }
-    );
+    assert_eq!(saved.origin, ProjectOriginView::AssignSession);
     assert_eq!(saved.order, 3);
 }
 

@@ -141,7 +141,7 @@ fn decode(payload: &str) -> Result<HostInventory, StateError> {
     }
     let mut probes = Vec::new();
     for p in document.probes {
-        // An older build checked tmux and Herdr. No check replaces that group now.
+        // A group only an older build checked.
         if p.group == "runtimes" {
             continue;
         }
@@ -479,12 +479,8 @@ mod tests {
     #[test]
     fn a_row_with_the_runtimes_of_an_older_build_loads_without_them() {
         let old = r#"{"version":1,"default_shell":"/bin/bash","host_binding":"b1",
-            "tmux_package":{"server_version":"3.4","last_version":null,"source":"apt-get",
-            "permission":"root","candidate":"3.4-2","installed":"3.4-1","newer":true,
-            "reason":null,"instructions":null,"failed":false,"checked_ms":1},"probes":[
-            {"group":"runtimes","status":"found","reason":"the running tmux server requires version 3.2 or later",
-            "checked_ms":1,"data":[{"name":"tmux","path":"/usr/bin/tmux","version":"3.4",
-            "signed_in":"unknown","login":false,"args":[]}]},
+            "gone_package":{"version":"3.4"},"probes":[
+            {"group":"runtimes","status":"found","reason":null,"checked_ms":1,"data":[]},
             {"group":"claude","status":"notFound","reason":null,"checked_ms":1,"data":[]}]}"#;
         let inventory = decode(old).unwrap();
         let groups: Vec<_> = inventory.probes.iter().map(|p| p.group.as_str()).collect();

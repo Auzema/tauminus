@@ -58,8 +58,6 @@ pub const LEGACY_MARKER: &str = "_import.workspaces";
 /// What a pane opened over a typed-in SSH connection is called once it is a
 /// placeholder. The endpoint itself is never stored.
 pub const CONNECTION_NOT_SAVED: &str = "SSH connection typed in by hand";
-/// The label of a pane an earlier version kept as a tmux session by name.
-pub const TMUX_FROM_EARLIER: &str = "tmux session from an earlier version";
 
 /// What a tab whose tree could not be read is called.
 const UNREADABLE_TAB: &str = "This tab could not be read";
@@ -115,8 +113,6 @@ pub enum LegacyPane {
         endpoint: String,
     },
     Serial(SerialSettings),
-    /// A pane that joined a tmux session by name. Its name is not read.
-    Tmux,
 }
 
 /// A tab of an old saved workspace.
@@ -854,11 +850,6 @@ fn tree_of(
         LegacyTree::Pane(LegacyPane::Serial(port)) => {
             PaneTree::pane(PaneLaunch::Serial(port.clone()))
         }
-        LegacyTree::Pane(LegacyPane::Tmux) => PaneTree::pane(PaneLaunch::Unavailable {
-            label: TMUX_FROM_EARLIER.to_owned(),
-            reason: UnavailableReason::NotRestorable,
-            conversation: None,
-        }),
         LegacyTree::Pane(LegacyPane::Ssh { endpoint }) => {
             endpoints.push(endpoint.clone());
             PaneTree::pane(PaneLaunch::Unavailable {

@@ -32,8 +32,14 @@ export interface CloseImpact {
   /** Some pane's process ends when the tab or pane closes. */
   readonly ends: boolean;
   /**
+   * Some pane's connection to a host closes, which leaves the remote process
+   * unverified, and no local process ends: the confirm button is End session,
+   * a danger.
+   */
+  readonly endsSession: boolean;
+  /**
    * Some pane holds a serial port the close lets go of, and no process
-   * ends: the confirm button is Close port, a danger.
+   * or session ends: the confirm button is Close port, a danger.
    */
   readonly closesPort: boolean;
   /** One sentence per kind of live pane, in pane order, each once. */
@@ -43,8 +49,11 @@ export interface CloseImpact {
 interface PaneEffect {
   readonly line: string;
   readonly ends: boolean;
+  readonly endsSession?: true;
   readonly closesPort?: true;
 }
+
+const UNVERIFIED = "Closing ends the connection; the remote process is unverified.";
 
 /** What closing does to one live pane, and whether its process ends. O(1). */
 function effectOf(pane: ClosingPane, what: Closing): PaneEffect | undefined {
@@ -57,21 +66,25 @@ function effectOf(pane: ClosingPane, what: Closing): PaneEffect | undefined {
     case "local":
       return { line: `This is a local shell. Closing the ${what} ends its process.`, ends: true };
     case "host":
-      return { line: "This is a plain SSH session. Closing ends the remote process.", ends: true };
-    // A plain PTY keeps nothing on the host: the agent ends with its tab.
+      return { line: `This is a plain SSH session. ${UNVERIFIED}`, ends: false, endsSession: true };
     case "plain-agent":
       return pane.spec.hostId === null
         ? {
             line: `This is an agent in a local terminal. Closing the ${what} ends its process.`,
             ends: true,
           }
-        : { line: "This is an agent over plain SSH. Closing ends the remote process.", ends: true };
+        : {
+            line: `This is an agent over plain SSH. ${UNVERIFIED}`,
+            ends: false,
+            endsSession: true,
+          };
     case "mosh":
-      return { line: "This is a Mosh session. Closing ends the remote process.", ends: true };
+      return { line: `This is a Mosh session. ${UNVERIFIED}`, ends: false, endsSession: true };
     case "telnet":
       return {
-        line: "This is a Telnet session. Closing ends what runs on the device.",
-        ends: true,
+        line: "This is a Telnet session. Closing ends the connection; what runs on the device is unverified.",
+        ends: false,
+        endsSession: true,
       };
     case "serial":
       return {
@@ -93,13 +106,21 @@ function effectOf(pane: ClosingPane, what: Closing): PaneEffect | undefined {
 export function closeImpact(panes: readonly ClosingPane[], what: Closing = "tab"): CloseImpact {
   const lines = new Set<string>();
   let ends = false;
+  let session = false;
   let port = false;
   for (const pane of panes) {
     const effect = effectOf(pane, what);
     if (!effect) continue;
     ends ||= effect.ends;
+    session ||= effect.endsSession === true;
     port ||= effect.closesPort === true;
     lines.add(effect.line);
   }
-  return { ask: lines.size > 0, ends, closesPort: port && !ends, lines: [...lines] };
+  return {
+    ask: lines.size > 0,
+    ends,
+    endsSession: session && !ends,
+    closesPort: port && !ends && !session,
+    lines: [...lines],
+  };
 }

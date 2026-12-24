@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Tauminus contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Screen rules recorded on Claude Code 2.1.334 in tmux at 200 x 50 and
+# Screen rules recorded on Claude Code 2.1.334 at 200 x 50 and
 # the 2.1.345 and 2.1.346 Windows ConPTY trust dialogs at 14 to 100 columns. See
 # tests/fixtures/claude-code for the captures. Patterns run in multi-line mode.
 

@@ -1,6 +1,6 @@
 # ADR 0052: Remove the tmux and Herdr runtimes
 
-- Status: accepted by the product owner on 2026-12-22. The removal itself is decided in [#1078](https://github.com/KKloudTarus/tauminus/issues/1078).
+- Status: accepted by the product owner on 2026-12-22, amended on 2026-12-24. The removal itself is decided in [#1078](https://github.com/KKloudTarus/tauminus/issues/1078).
 - Date: 2026-12-22
 
 ## Context
@@ -31,20 +31,18 @@ placeholder, setting or feature flag stands in for a future runtime.
 program or file there. The host helper of
 [ADR 0045](0045-guard-helper.md) does not change.
 
-**Old data stays readable.** Profiles written by earlier versions load, and
-what Tauminus no longer uses is ignored or written back unchanged:
+**Old data loads, and the app names neither program.** (Amended on 2026-12-24,
+[#1159](https://github.com/KKloudTarus/tauminus/issues/1159): the first version
+kept old session panes as legacy records with a message that named the runtime.)
+Profiles written by earlier versions load, and the next save drops what Tauminus
+no longer uses:
 
-- A pane saved with a tmux or Herdr session stays in its tab as a legacy record
-  and is saved back unchanged. It says: "This pane showed a {runtime} session
-  on {host}. Tauminus no longer attaches to it, but it may still be running
-  there. Open a terminal on the host to attach to it." `{runtime}` is tmux or
-  Herdr, as the saved record says, and `{host}` is the saved host's name. The pane offers **New terminal** on that host. With an agent
-  conversation it shows the same message and no **Resume conversation**, so an
-  agent that may still run on the host is not started a second time.
-- Projects with the origin *Discovered via Herdr* or *Created from Assign
-  session* load, keep their record and look like projects added manually.
-- The tmux fields of `hosts.json`, the stored default runtime and the runtime
-  install notifications are accepted and ignored.
+- A pane saved with a session on a host stays in its tab and opens a new
+  terminal on that host. The saved session key and agent conversation are
+  dropped. A session that still runs on the host is not touched.
+- A project found through Herdr loads as one added manually.
+- Settings that this build does not have are ignored in `hosts.json`, without a
+  notice.
 
 **Still in force from ADR 0044.** **Send path**, **Paste path** and **Send
 notes** write nothing unless the receiving agent pane has bracketed paste on.

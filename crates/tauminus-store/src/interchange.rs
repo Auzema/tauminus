@@ -53,7 +53,7 @@ pub fn hosts_from_json(bytes: &[u8]) -> Result<(Inventory, Vec<Repair>), String>
         hosts,
         order,
         ..
-    } = crate::format::parts(bytes)?;
+    } = crate::format::parts(bytes, false)?;
     Inventory::repaired_with_order(groups, hosts, order).map_err(|e| e.to_string())
 }
 

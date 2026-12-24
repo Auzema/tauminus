@@ -23,7 +23,7 @@ and the [ADRs](adr/), and the schedule in [roadmap.md](roadmap.md).
   #808 automations, #809 GitHub and Linear workflows, #810 relay, phone and
   several devices, #811 chat view, Design Mode and the emulator view, #814 the
   prod guard.
-- Tauminus manages no tmux or Herdr session ([ADR 0052](adr/0052-remove-tmux-and-herdr.md)).
+- Tauminus keeps no session on a host ([ADR 0052](adr/0052-remove-tmux-and-herdr.md)).
   A passage marked "withdrawn" no longer holds. One marked "deferred until a
   runtime exists" needs a replacement runtime, which does not exist yet.
 
@@ -35,7 +35,7 @@ Contents:
 - [3 Launch](#3-launch-and-the-start-screen)
 - [4 Hosts](#4-hosts)
 - [5 Projects](#5-projects)
-- [6 Session discovery](#6-session-discovery-tmux-and-herdr)
+- [6 Session discovery](#6-session-discovery)
 - [7 Workspace](#7-workspace-tabs-panes-navigation)
 - [8 Terminal](#8-terminal)
 - [9 Coding agents](#9-coding-agents-and-the-agents-list)
@@ -119,9 +119,8 @@ The structure is fixed: **Host → Project → Tab → Pane**.
 Relationship rules:
 
 - The same repository on two hosts is two separate projects.
-- A project's origin never decides which tabs it can hold. A profile can still
-  hold projects saved as *Discovered via Herdr* or *Created from Assign
-  session*. They keep that record and look and behave like a project added
+- A project's origin never decides which tabs it can hold. A project that an
+  earlier version found or assigned on a host looks and behaves like one added
   manually.
 - A session's identity is host + the id Tauminus gives the session when it
   opens it. Renaming a session creates no copy; opening a tab, a row or a
@@ -257,17 +256,8 @@ third, the runtime on the host, is withdrawn ([ADR 0052](adr/0052-remove-tmux-an
   **New local terminal**.
 - **A restore that cannot fully happen** never blocks the screen. A tab whose
   folder is gone keeps its place with an error (10).
-- **A pane saved with a tmux or Herdr session** keeps its place and says: "This
-  pane showed a {runtime} session on {host}. Tauminus no longer attaches to it,
-  but it may still be running there. Open a terminal on the host to attach to
-  it."
-  - `{runtime}` is tmux or Herdr, as the saved record says, and `{host}` is the
-    saved host's name. The pane offers **New terminal** on that host.
-  - A pane whose saved agent has a conversation shows the same message and no
-    **Resume conversation**, so an agent that may still run there is not
-    started twice.
-  - The saved record is kept and written back unchanged, and none is created.
-    The other panes of the tab restore as usual.
+- **A session pane that v0.1.0 saved** keeps its place and opens a new terminal
+  on its host. The other panes of the tab restore as usual.
 - **Start** is a screen the user opens from the app menu or the command palette
   ("Open start screen"). It has four ways in: **Open local terminal**,
   **Connect host**, **Open project**, **Restore session**.
@@ -377,8 +367,8 @@ permission, unsupported platform. Each class has its own message and action.
 - **Agent CLIs:** finds which are installed, their executables and versions,
   and whether they run for the connected account. *Installed* is told apart
   from *signed in and ready* where the CLI allows the check.
-- Finding, choosing and installing tmux or Herdr is withdrawn
-  ([ADR 0052](adr/0052-remove-tmux-and-herdr.md)). Preflight looks for neither.
+- Finding, choosing and installing a session runtime is withdrawn
+  ([ADR 0052](adr/0052-remove-tmux-and-herdr.md)).
 - Preflight and every background check never install or upgrade anything,
   change a host's configuration or end an existing session by themselves
   (25.7). The one change preflight makes is an agent hook entry in the agent's
@@ -429,9 +419,9 @@ permission, unsupported platform. Each class has its own message and action.
 - Finds the Git root and branch. A folder without Git still works, and the
   Inspector opens on **Files**.
 - Origin: **Added manually**. Nothing found on a host creates a project by
-  itself. Loading Herdr projects, **Assign session** and the tmux and Herdr
-  markers are withdrawn ([ADR 0052](adr/0052-remove-tmux-and-herdr.md)); a
-  project saved with one of those origins is shown like one added manually.
+  itself. Loading projects from a host and **Assign session** are withdrawn
+  ([ADR 0052](adr/0052-remove-tmux-and-herdr.md)); a project saved that way is
+  shown like one added manually.
 - A project with no tab shows an empty state with its host and path, and
   **Open terminal** and **New tab**.
 - A project keeps its path, tabs, panes and services. It runs several terminals
@@ -441,16 +431,12 @@ permission, unsupported platform. Each class has its own message and action.
   the cause, and the user can choose the path again.
 - A shell can open in any folder on the host, not only a repository.
 
-## 6 Session discovery (tmux and Herdr)
+## 6 Session discovery
 
 Withdrawn by [ADR 0052](adr/0052-remove-tmux-and-herdr.md): the inventory of
 sessions and **Rescan** (6.1), matching a session to a project (6.2), and
 **Unassigned** and **Assign session** (6.3). Tauminus looks for no session on a
 host and shows none that it did not open.
-
-tmux started by the user inside a terminal is an ordinary program there.
-Tauminus does not attach to its sessions, and it never ends, restarts or
-changes them.
 
 ### 6.4 Session actions
 
@@ -496,8 +482,9 @@ changes them.
   shows the PowerShell mark.
 - Maximise then restore keeps the split ratio, the selected tab, the content
   and the focus.
-- Closing a tab or pane ends what runs in it. The question before it says so for
-  each kind of session and offers no way to keep one running.
+- Closing a tab or pane ends a local process, or the connection to a host, whose
+  remote process is then unverified. The question before it says so for each kind
+  of session and offers no way to keep one running.
 - Duplicate tab names are told apart the way terminals do ("pwsh", "pwsh (2)").
 - A terminal pane shows what the shell or CLI prints. There is no pane title
   bar. The actions a pane header would hold (maximise, close pane, share,
@@ -821,9 +808,9 @@ rebound.
 - After a lost link a terminal pane keeps its screen, says that the connection
   was lost, and connects to a new shell when the host is back. An agent is
   never started again by itself.
-- A session can continue from another device, as rights and the runtime's
-  multi-client support allow. Restoring a layout is separate from checking,
-  attaching or starting processes. Deferred to #810.
+- Once a runtime that keeps sessions exists, a session can continue from another
+  device, as rights and its multi-client support allow. Restoring a layout is
+  separate from checking, attaching or starting processes. Deferred to #810.
 - **One user, several devices on one session** (deferred to #810):
   - One device **controls** (sends input, sets the size); the others **watch**
     until control moves.
@@ -1370,9 +1357,8 @@ actions**; there is no "Update all".
   everything is safe.
 - **Host dependencies** (choose the host first): the agent CLIs with version,
   time of the check, install source, compatibility when it is a problem, and
-  status as in 2.5. tmux and Herdr are not listed, installed or updated. A fact
-  is said once: the time of the host's last check sits beside its button, and a
-  row repeats neither its state nor that time.
+  status as in 2.5. A fact is said once: the time of the host's last check sits
+  beside its button, and a row repeats neither its state nor that time.
   - A failed check keeps the last known data and differs from "not installed".
   - An agent CLI is installed or updated only on request, on the chosen host,
     through the method that fits the OS and the existing install source; a

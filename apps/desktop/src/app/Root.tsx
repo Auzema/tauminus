@@ -61,7 +61,6 @@ import { isProd, messageOf } from "@/features/hosts/hosts-store.ts";
 import { type Action, displayChord } from "@/features/keymap/keymap.ts";
 import { SettingsMount } from "@/features/settings-dialog/controller.tsx";
 import { FirstLaunchHint } from "@/features/start/FirstLaunchHint.tsx";
-import { MigrationBanner } from "./MigrationBanner.tsx";
 import { StartScreen as Start } from "@/features/start/StartScreen.tsx";
 import { Rail } from "@/features/sidebar/Rail.tsx";
 import { type PaneId, paneIds } from "@/features/workspace/layout.ts";
@@ -662,7 +661,6 @@ function WorkbenchView({ shell, inspector, editor }: RootProps) {
             onClose={() => shell.windowLifecycle.requestCloseWindow()}
           />
         }
-        banner={<>{shell.migration && <MigrationBanner store={shell.migration} />}</>}
         cover={startOpen ? <Start shell={shell} /> : undefined}
         sidebar={
           <HostSidebar

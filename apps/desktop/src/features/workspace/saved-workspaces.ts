@@ -522,15 +522,6 @@ export class SavedWorkspaces {
               launch,
             );
           }
-          if (launch.kind === "session") {
-            // A legacy record: it is only shown, and saved back as it was.
-            const runtime = launch.instance.startsWith("herdr:") ? "Herdr" : "tmux";
-            return unavailablePane(
-              host.label,
-              `This pane showed a ${runtime} session on ${host.label}. Tauminus no longer attaches to it, but it may still be running there. Open a terminal on the host to attach to it.`,
-              launch,
-            );
-          }
           const folder =
             launch.folder ?? (placement.host === launch.hostId ? tabFolder : undefined);
           const spec =

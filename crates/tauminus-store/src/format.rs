@@ -17,9 +17,9 @@ use tauminus_domain::{
 /// Bump when a change would make an older build misread the file. An older
 /// build refuses a newer file instead of dropping fields it does not know.
 /// Version 2 adds forwarding rules, version 3 startup snippets, version 4
-/// encodings, version 5 Telnet hosts, version 6 tmux sessions, version 7
+/// encodings, version 5 Telnet hosts, version 7
 /// Mosh hosts, version 8 highlight sets, version 9 the AI assistant's leave
-/// to read output, version 10 tmux windows as tabs, version 11 the agent
+/// to read output, version 11 the agent
 /// a host signs with, and version 12 the cloud instance a host came from.
 /// Version 13 drops the AI assistant's leave: a file of version 9 to 12
 /// is read without it. Version 14 gives a forwarding rule an optional
@@ -30,10 +30,9 @@ use tauminus_domain::{
 /// also holds the highest revision the device has handed out,
 /// `policyHighWater`, so a host removed and added again starts above it.
 /// Version 16 adds the optional top-level `hostOrder` list for the saved
-/// sidebar host order. Version 17 drops the per-host `tmux` and tmux-tabs
-/// settings (ADR 0044): a file of any older version reads them, reports what
-/// they held once ([`TmuxLeftover`]) and never writes them. Every save writes
-/// version 18, which adds optional host notes and favourite flags.
+/// sidebar host order. Version 18 adds optional host notes and favourite
+/// flags. Versions 6, 10 and 17 only changed settings that are gone: a file
+/// of an older version reads without them.
 /// Version 19 supports interface zones on IPv6 tunnel destinations.
 /// Version 20 drops the prod guard settings and the policy revisions
 /// (#815): a file of any older version reads them and drops them.
@@ -137,7 +136,7 @@ enum ForwardKindRecord {
 }
 
 #[derive(Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 struct SettingsRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     user: Option<String>,
@@ -157,10 +156,6 @@ struct SettingsRecord {
     /// As `IdentityAgent` writes it: `none`, `SSH_AUTH_SOCK` or a path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     identity_agent: Option<String>,
-    /// Written by versions 1 to 19 for the prod guard: read and dropped,
-    /// never written.
-    #[serde(default, rename = "guard", skip_serializing)]
-    _guard: Option<serde::de::IgnoredAny>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     forward_agent: Option<bool>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -169,24 +164,15 @@ struct SettingsRecord {
     identity: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     history: Option<bool>,
-    /// Written by versions 9 to 12 for a feature that no longer exists:
-    /// read and dropped, never written.
-    #[serde(default, rename = "aiOutput", skip_serializing)]
-    _retired: Option<serde::de::IgnoredAny>,
-    /// Written by versions 10 to 16, read for the migration notice, never
-    /// written.
-    #[serde(default, rename = "tmuxTabs", skip_serializing)]
-    retired_tabs: Option<bool>,
     /// A WHATWG label from the list the app offers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     encoding: Option<String>,
-    /// Written by versions 6 to 16 (a session name, or "" for none), read for
-    /// the migration notice, never written.
-    #[serde(default, rename = "tmux", skip_serializing)]
-    retired_tmux: Option<String>,
     /// Highlight and trigger set ids, nearest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     triggers: Vec<String>,
+    /// Settings this build does not have, never written back. See [`parts`].
+    #[serde(flatten, skip_serializing)]
+    unknown: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -292,17 +278,14 @@ pub(crate) fn to_json_at(
     Ok(bytes)
 }
 
-/// As [`from_json`], with the tmux settings the file held and the inventory
-/// drops.
-pub(crate) fn from_json_reporting(bytes: &[u8]) -> Result<(Inventory, Vec<TmuxLeftover>), String> {
+/// O(n).
+pub(crate) fn from_json(bytes: &[u8]) -> Result<Inventory, String> {
     let Parts {
         groups,
         hosts,
         order,
-        dropped,
-    } = parts(bytes)?;
-    let inventory = Inventory::new_with_order(groups, hosts, order).map_err(|e| e.to_string())?;
-    Ok((inventory, dropped))
+    } = parts(bytes, true)?;
+    Inventory::new_with_order(groups, hosts, order).map_err(|e| e.to_string())
 }
 
 /// What a file holds: groups, hosts and explicit host order.
@@ -310,58 +293,16 @@ pub(crate) struct Parts {
     pub(crate) groups: Vec<Group>,
     pub(crate) hosts: Vec<Host>,
     pub(crate) order: Vec<HostId>,
-    /// The tmux settings the file held and this build drops.
-    pub(crate) dropped: Vec<TmuxLeftover>,
-}
-
-/// Whose setting a [`TmuxLeftover`] was.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LeftoverOwner {
-    Group,
-    Host,
-}
-
-/// The `tmux` and tmux-tabs values of one host or group in a file written
-/// before version 17. The session name keeps only characters a session name
-/// may hold (anything else reads `invalid`), so a hand-edited file cannot
-/// carry text into a notice.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TmuxLeftover {
-    pub owner: LeftoverOwner,
-    pub id: String,
-    /// The session name; empty when the setting said `off`.
-    pub session: Option<String>,
-    pub tabs: Option<bool>,
-}
-
-fn leftover(owner: LeftoverOwner, id: &str, record: &SettingsRecord) -> Option<TmuxLeftover> {
-    if record.retired_tmux.is_none() && record.retired_tabs.is_none() {
-        return None;
-    }
-    let clean = |name: &String| {
-        let valid = name.len() <= 64
-            && name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'));
-        if valid {
-            name.clone()
-        } else {
-            "invalid".to_owned()
-        }
-    };
-    Some(TmuxLeftover {
-        owner,
-        id: id.to_owned(),
-        session: record.retired_tmux.as_ref().map(clean),
-        tabs: record.retired_tabs,
-    })
 }
 
 /// The groups, hosts, and order a file holds, each checked on its own, before
 /// the checks across them. Host names read as saved names
 /// ([`HostName::parse_stored`]), so an address an earlier build accepted
-/// still loads and can be corrected. O(n).
-pub(crate) fn parts(bytes: &[u8]) -> Result<Parts, String> {
+/// still loads and can be corrected. A setting this build does not have is
+/// dropped, but `strict` refuses it in a file of this version, where it is a
+/// mistake. Sync is not strict: a merge keeps the settings of an older peer.
+/// O(n).
+pub(crate) fn parts(bytes: &[u8], strict: bool) -> Result<Parts, String> {
     let file: File = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
     if !(VERSION_OLDEST..=VERSION).contains(&file.version) {
         return Err(format!(
@@ -369,6 +310,7 @@ pub(crate) fn parts(bytes: &[u8]) -> Result<Parts, String> {
             file.version
         ));
     }
+    let strict = strict && file.version == VERSION;
     let err = |what: &str, e: &dyn std::fmt::Display| format!("{what}: {e}");
     if file.host_order.len() > MAX_HOSTS {
         return Err(format!("host order holds at most {MAX_HOSTS} ids"));
@@ -379,12 +321,10 @@ pub(crate) fn parts(bytes: &[u8]) -> Result<Parts, String> {
         .map(|id| HostId::parse(id))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| err("host order id", &e))?;
-    let mut dropped = Vec::new();
     let groups = file
         .groups
         .into_iter()
         .map(|g| {
-            dropped.extend(leftover(LeftoverOwner::Group, &g.id, &g.settings));
             Ok(Group {
                 id: GroupId::parse(&g.id).map_err(|e| err("group id", &e))?,
                 name: Label::parse(&g.name).map_err(|e| err("group name", &e))?,
@@ -393,7 +333,7 @@ pub(crate) fn parts(bytes: &[u8]) -> Result<Parts, String> {
                     .map(|p| GroupId::parse(&p))
                     .transpose()
                     .map_err(|e| err("group parent", &e))?,
-                settings: settings(g.settings)?,
+                settings: settings(g.settings, strict)?,
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -401,7 +341,6 @@ pub(crate) fn parts(bytes: &[u8]) -> Result<Parts, String> {
         .hosts
         .into_iter()
         .map(|h| {
-            dropped.extend(leftover(LeftoverOwner::Host, &h.id, &h.settings));
             let mut host = Host::new(
                 HostId::parse(&h.id).map_err(|e| err("host id", &e))?,
                 Label::parse(&h.label).map_err(|e| err("host label", &e))?,
@@ -426,7 +365,7 @@ pub(crate) fn parts(bytes: &[u8]) -> Result<Parts, String> {
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|e| err("tag", &e))?;
             host.set_tags(tags).map_err(|e| err("tags", &e))?;
-            host.settings = settings(h.settings)?;
+            host.settings = settings(h.settings, strict)?;
             host.forwards = h.forwards.iter().map(forward).collect::<Result<_, _>>()?;
             host.protocol = match h.protocol {
                 None => Protocol::Ssh,
@@ -446,7 +385,6 @@ pub(crate) fn parts(bytes: &[u8]) -> Result<Parts, String> {
         groups,
         hosts,
         order,
-        dropped,
     })
 }
 
@@ -486,14 +424,10 @@ fn settings_record(s: &Settings) -> SettingsRecord {
         identity_files: s.identity_files.clone(),
         identities_only: s.identities_only,
         identity_agent: s.identity_agent.as_ref().map(IdentityAgent::to_config),
-        _guard: None,
         forward_agent: s.forward_agent,
         identity: s.identity.as_ref().map(ToString::to_string),
         history: s.history,
-        _retired: None,
-        retired_tabs: None,
         encoding: s.encoding.map(|e| e.label().to_owned()),
-        retired_tmux: None,
         triggers: s.triggers.iter().map(ToString::to_string).collect(),
         env: s
             .env
@@ -503,6 +437,7 @@ fn settings_record(s: &Settings) -> SettingsRecord {
                 value: v.value().to_owned(),
             })
             .collect(),
+        unknown: serde_json::Map::new(),
     }
 }
 
@@ -520,7 +455,10 @@ fn env(records: &[EnvRecord]) -> Result<Vec<EnvVar>, String> {
     Ok(sorted)
 }
 
-fn settings(r: SettingsRecord) -> Result<Settings, String> {
+fn settings(r: SettingsRecord, strict: bool) -> Result<Settings, String> {
+    if strict && let Some(name) = r.unknown.keys().next() {
+        return Err(format!("unknown setting `{name}`"));
+    }
     let err = |what: &str, e: &dyn std::fmt::Display| format!("{what}: {e}");
     let host = |h: &str| HostName::parse_stored(h).map_err(|e| err("proxy host", &e));
     Ok(Settings {

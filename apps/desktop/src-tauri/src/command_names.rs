@@ -19,8 +19,6 @@ const COMMANDS: &[&str] = &[
     "session_write",
     "session_fill_offer",
     "session_fill_password",
-    "migration_notice_get",
-    "migration_notice_dismiss",
     "zmodem_listen",
     "zmodem_receive",
     "zmodem_choose",

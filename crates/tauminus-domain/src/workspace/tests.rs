@@ -363,54 +363,13 @@ fn seventeen_panes_in_a_tab_and_sixty_five_in_a_workspace_are_refused() {
     );
 }
 
-fn session(instance: &str, id: &str, witness: u64) -> PaneTree {
-    PaneTree::pane(PaneLaunch::Session {
-        host: "web".into(),
-        instance: instance.into(),
-        runtime_id: id.into(),
-        witness,
-        detached: false,
-        conversation: None,
-    })
-}
-
 #[test]
-fn a_session_pane_keeps_a_key_the_runtime_would_accept() {
-    for (instance, id, witness) in [
-        ("tmux:4242:1700000000", "$0", 0),
-        ("tmux:1:1", "$12", MAX_WITNESS),
-        ("herdr:core-1", "t7", 1),
-    ] {
-        let tree = session(instance, id, witness);
-        assert_eq!(tree.clone().check().unwrap(), tree, "{instance} {id}");
-        assert_eq!(tree.launches()[0].host(), Some("web"));
-    }
-}
-
-#[test]
-fn a_stored_conversation_belongs_to_its_agent_and_host() {
+fn a_stored_conversation_belongs_to_a_lost_agent() {
     let conversation = Conversation {
         cli: "codex".into(),
         id: "conversation-17".into(),
         host_id: Some("web".into()),
     };
-    let PaneTree::Pane { mut launch, .. } = session("tmux:1:1", "$0", 5) else {
-        unreachable!()
-    };
-    for (host_id, valid) in [(Some("web"), true), (Some("other"), false), (None, false)] {
-        let PaneLaunch::Session {
-            conversation: saved,
-            ..
-        } = &mut launch
-        else {
-            unreachable!()
-        };
-        *saved = Some(Conversation {
-            host_id: host_id.map(str::to_owned),
-            ..conversation.clone()
-        });
-        assert_eq!(launch.check().is_ok(), valid);
-    }
     let placeholder = |reason, id: &str| PaneLaunch::Unavailable {
         label: "Codex".into(),
         reason,
@@ -437,38 +396,6 @@ fn a_stored_conversation_belongs_to_its_agent_and_host() {
             .check()
             .is_ok()
     );
-}
-
-#[test]
-fn a_session_pane_with_a_key_nothing_would_write_is_refused() {
-    for (instance, id, witness) in [
-        ("", "$0", 1),
-        ("tmux:4242", "$0", 1),
-        ("tmux:04242:1", "$0", 1),
-        ("tmux:+1:1", "$0", 1),
-        ("tmux:1:1:1", "$0", 1),
-        ("screen:1:1", "$0", 1),
-        ("tmux:4242:1700000000", "", 1),
-        ("tmux:4242:1700000000", "$ 0", 1),
-        ("tmux:4242:1700000000", "$0\n", 1),
-        ("tmux:4242:1700000000", "$0", MAX_WITNESS + 1),
-        ("tmux:4242:1700000000", "$0", u64::MAX),
-    ] {
-        assert!(
-            session(instance, id, witness).check().is_err(),
-            "{instance:?} {id:?} {witness}"
-        );
-    }
-    let long = "x".repeat(MAX_ID_BYTES + 1);
-    let pane = PaneTree::pane(PaneLaunch::Session {
-        host: long,
-        instance: "tmux:1:1".into(),
-        runtime_id: "$0".into(),
-        witness: 1,
-        detached: false,
-        conversation: None,
-    });
-    assert!(pane.check().is_err());
 }
 
 #[test]

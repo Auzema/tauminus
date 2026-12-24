@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::json;
 use tauminus_app::ports::{
-    Answer, ConnectError, ControlChannel, Credentials, ForwardHandle, Prompt, Prompter,
-    ScriptOutcome, SftpPort, SshConnection, SshConnector, TerminalStream, TunnelError,
+    AdmissionFence, Answer, ConnectError, ControlChannel, Credentials, ForwardHandle, Prompt,
+    Prompter, ScriptOutcome, SftpPort, SshConnection, SshConnector, TerminalStream, TunnelError,
 };
 use tauminus_domain::Label;
 use tauminus_domain::SshTarget;
@@ -319,6 +319,22 @@ impl SshConnection for Silent {
     ) -> BoxFuture<'a, Result<ForwardHandle, TunnelError>> {
         self.opened.fetch_add(1, Ordering::Relaxed);
         Box::pin(std::future::pending())
+    }
+
+    fn open_agent_pty<'a>(
+        &'a self,
+        _: tauminus_domain::TerminalSize,
+        _: &'a str,
+        _: &'a AdmissionFence,
+    ) -> BoxFuture<'a, Result<TerminalStream, ConnectError>> {
+        self.refuse()
+    }
+
+    fn open_stdout_control<'a>(
+        &'a self,
+        _: &'a str,
+    ) -> BoxFuture<'a, Result<TerminalStream, ConnectError>> {
+        self.refuse()
     }
 
     fn open_session(&self) -> BoxFuture<'_, Result<Box<dyn ControlChannel>, ConnectError>> {

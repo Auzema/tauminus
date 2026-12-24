@@ -438,14 +438,11 @@ fn new_repairs_order_and_checks_ids_and_limits() {
 }
 
 #[test]
-fn ids_and_spaces_are_checked() {
+fn ids_are_checked() {
     assert!(ProjectId::parse("a-b_C9").is_ok());
     for bad in ["", "a b", "a/b", &"x".repeat(65)] {
         assert!(matches!(ProjectId::parse(bad), Err(ProjectError::Id(_))));
     }
-    assert!(ProjectOrigin::herdr("work").is_ok());
-    assert_eq!(ProjectOrigin::herdr(""), Err(ProjectError::Space));
-    assert_eq!(ProjectOrigin::herdr("a\nb"), Err(ProjectError::Space));
 }
 
 #[test]

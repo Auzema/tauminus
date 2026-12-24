@@ -81,10 +81,7 @@ export function sessionHost(
 ): { readonly id: string; readonly label: string } | undefined {
   const id = savedHostId(spec);
   if (id !== undefined && spec && "label" in spec) return { id, label: spec.label };
-  if (
-    spec?.kind === "unavailable" &&
-    (spec.saved.kind === "host" || spec.saved.kind === "session")
-  ) {
+  if (spec?.kind === "unavailable" && spec.saved.kind === "host") {
     return { id: spec.saved.hostId, label: spec.label };
   }
   if (

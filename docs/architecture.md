@@ -533,7 +533,7 @@ against the regenerated file.
 Terminal output uses a `Channel<OutputChunk>` that delivers raw `ArrayBuffer`
 bytes ([ADR 0003](adr/0003-workspace-layout.md#typed-ipc-with-tauri-specta)).
 CI checks for retired commands from the AI assistant, external editor,
-ad hoc SSH connection, tmux and Herdr flows
+ad hoc SSH connection and host session flows
 ([ADR 0052](adr/0052-remove-tmux-and-herdr.md)).
 
 ## State storage
@@ -630,7 +630,7 @@ Bounds, with F = 64 KiB the flush size and C = 64 KiB the largest PTY read:
 
 ### Native session load
 
-This benchmark was removed with the tmux and Herdr runtimes
+This benchmark was removed with the host session runtimes
 ([ADR 0052](adr/0052-remove-tmux-and-herdr.md)): its detached records stood for
 sessions Tauminus no longer lists. The method and results stay as history.
 
@@ -1082,10 +1082,8 @@ restore. A connection entered by hand comes back as an unavailable pane.
 
 `SavedWorkspaces` restores tabs at launch or holds them for **Restore session**
 when the user chooses to start with a new terminal. A missing host or folder
-leaves an error in the saved tab. A pane saved with a tmux or Herdr session
-stays as a legacy record: it says that Tauminus no longer attaches to it, offers
-a new terminal on the host and is written back unchanged
-([ADR 0052](adr/0052-remove-tmux-and-herdr.md)).
+leaves an error in the saved tab. A session pane that v0.1.0 saved opens a new
+terminal on its host ([ADR 0052](adr/0052-remove-tmux-and-herdr.md)).
 
 App shortcuts avoid keys the shell needs, with one table per platform in
 [ADR 0040](adr/0040-shortcuts-leave-shell-keys.md): Ctrl+Shift on Linux and

@@ -186,7 +186,6 @@ function PhoneWorkspace({
           needsInput={needsInput}
           onNavigate={go}
           onTerminal={dismiss}
-          banner={frame.banner}
         />
         {inspectorOverlay}
       </FrameContext>
@@ -236,7 +235,6 @@ function PhoneWorkspace({
           )
         }
       >
-        {frame.banner}
         {body}
       </PhoneFrame>
       {inspectorOverlay}

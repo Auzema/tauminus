@@ -166,11 +166,12 @@ impl NotifyGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent_launch::LaunchToken;
     use crate::{HostRef, RuntimeId, RuntimeInstance};
     fn key(id: &str) -> SessionKey {
         SessionKey::new(
             HostRef::Local,
-            RuntimeInstance::parse("tmux:42:1000").unwrap(),
+            RuntimeInstance::plain_agent(&LaunchToken::from_bytes([1; 16])),
             RuntimeId::parse(id).unwrap(),
         )
     }

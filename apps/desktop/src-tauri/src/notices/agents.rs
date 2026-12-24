@@ -639,8 +639,8 @@ pub(crate) mod tests {
     fn only_an_agent_notification_tap_returns_the_session_from_the_plugin() {
         let view = AgentKeyView {
             host_id: Some("web".into()),
-            instance: "tmux:4242:1700000000".into(),
-            runtime_id: "$2".into(),
+            instance: "plain:0123456789abcdef0123456789abcdef".into(),
+            runtime_id: "pty".into(),
         };
         let read = |action, extra| {
             let event = serde_json::from_value(serde_json::json!({

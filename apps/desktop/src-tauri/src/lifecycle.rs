@@ -1857,7 +1857,7 @@ mod tests {
             .unwrap();
         let doc = serde_json::json!({
             "tabs":[{"id":"build","title":"build","hostId":"dev-box","projectId":"demo","kind":"terminal",
-                "tree":{"kind":"pane","launch":{"kind":"session","hostId":"dev-box","instance":"tmux:123:456","runtimeId":"$7","witness":789.0,"detached":false}}}],
+                "tree":{"kind":"pane","launch":{"kind":"host","hostId":"dev-box","transport":"ssh"}}}],
             "activeTab":"build","selections":[]
         });
         crate::ipc_tests::call(&app, "workspace_save", serde_json::json!({"workspace":doc}))
@@ -1878,9 +1878,9 @@ mod tests {
         let saved = tauri::async_runtime::block_on(open().load()).unwrap().doc;
         assert_eq!(saved.active_tab.as_deref(), Some("build"));
         assert!(matches!(saved.tabs.as_slice(), [tab] if matches!(&tab.tree,
-            tauminus_domain::workspace::PaneTree::Pane { launch: tauminus_domain::workspace::PaneLaunch::Session {
-                host, instance, runtime_id, witness:789, detached:false, conversation: None
-            }, .. } if host == "dev-box" && instance == "tmux:123:456" && runtime_id == "$7")));
+            tauminus_domain::workspace::PaneTree::Pane { launch: tauminus_domain::workspace::PaneLaunch::Host {
+                host, ..
+            }, .. } if host == "dev-box")));
     }
 
     fn capture_channel() -> (Channel<LifecycleEvent>, Arc<Mutex<Vec<LifecycleEvent>>>) {
@@ -2292,8 +2292,8 @@ plugin=org.kde.plasma.digitalclock
         state.set_channel(channel);
         let key = AgentKeyView {
             host_id: Some("web".into()),
-            instance: "tmux:42:1000".into(),
-            runtime_id: "$1".into(),
+            instance: "plain:0123456789abcdef0123456789abcdef".into(),
+            runtime_id: "pty".into(),
         };
         let opened = LifecycleEvent::AgentNoticeOpened { key: key.clone() };
         for available in [true, false] {

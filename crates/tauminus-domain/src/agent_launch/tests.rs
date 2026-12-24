@@ -51,7 +51,7 @@ fn a_token_from_bytes_parses_back() {
 #[test]
 fn a_plain_path_is_absolute_and_has_nothing_a_shell_or_env_reads() {
     for good in [
-        "/usr/bin/tmux",
+        "/usr/bin/tool",
         "/home/dev/.local/share/tauminus/guard/0.0.0/tauminus-guard",
         "/opt/a-b_c+d@e:f,g/x",
     ] {
@@ -59,10 +59,10 @@ fn a_plain_path_is_absolute_and_has_nothing_a_shell_or_env_reads() {
     }
     for bad in [
         "",
-        "tmux",
-        "./tmux",
-        "~/bin/tmux",
-        "/opt/a=b/tmux",
+        "tool",
+        "./tool",
+        "~/bin/tool",
+        "/opt/a=b/tool",
         "/a=b",
         "/opt/my tools/x",
         "/opt/it's/x",

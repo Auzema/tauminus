@@ -220,25 +220,25 @@ async function nested() {
 describe("Host tools edit form", () => {
   it("orders startup snippets, and keeps them when the library is not loaded", async () => {
     const client = fakeHosts();
-    await client.saveHost({ label: "db", address: "db.internal", startup: ["tmux"] });
+    await client.saveHost({ label: "db", address: "db.internal", startup: ["screen"] });
 
     // Without the library the field is not shown, and the save keeps them.
     const blind = await open(client, { host: "db" });
     await expect.element(blind.screen.getByText("Startup snippets")).not.toBeInTheDocument();
     await blind.screen.getByRole("button", { name: "Save" }).click();
     await expect.poll(blind.left).toBe(true);
-    expect(blind.hosts()[0]!.startup).toEqual(["tmux"]);
+    expect(blind.hosts()[0]!.startup).toEqual(["screen"]);
     await blind.rendered.unmount();
 
     const { screen, hosts, left } = await open(client, { host: "db" }, [
-      snippet("tmux"),
+      snippet("screen"),
       snippet("env"),
     ]);
     await choose(picker(screen, "Add a startup snippet"), "env");
     await screen.getByRole("button", { name: "Run env earlier" }).click();
     await screen.getByRole("button", { name: "Save" }).click();
     await expect.poll(left).toBe(true);
-    expect(hosts()[0]!.startup).toEqual(["env", "tmux"]);
+    expect(hosts()[0]!.startup).toEqual(["env", "screen"]);
   });
 
   it("keeps a Telnet host's character set and history, with their inherited values", async () => {
