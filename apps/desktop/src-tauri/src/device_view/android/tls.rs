@@ -78,6 +78,10 @@ pub(super) async fn connect(
     advertised: &Path,
 ) -> Result<TlsStream<TcpStream>, CommandError> {
     let certificate = certificate(pid, advertised).await?;
+    #[expect(
+        deprecated,
+        reason = "rustls deprecates ring for lacking post-quantum key exchange; we stay on ring until #1155"
+    )]
     let provider = Arc::new(crypto::ring::default_provider());
     let verifier = PinnedLeaf {
         certificate,

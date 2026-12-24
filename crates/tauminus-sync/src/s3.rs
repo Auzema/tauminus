@@ -484,6 +484,10 @@ fn failure(what: &str, status: StatusCode, body: &[u8]) -> io::Error {
 /// on `port` goes to 127.0.0.1 whatever name resolution says, as the
 /// plain `http` it may use is allowed for this machine only.
 fn client(localhost: Option<u16>) -> io::Result<Client> {
+    #[expect(
+        deprecated,
+        reason = "rustls deprecates ring for lacking post-quantum key exchange; we stay on ring until #1155"
+    )]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let tls = ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()

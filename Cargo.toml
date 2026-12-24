@@ -62,7 +62,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 rustls-platform-verifier = "0.7.1"
 # Finding a Zmodem offer in every output chunk: SIMD substring search,
 # already in the tree through regex. MIT OR Unlicense.
-memchr = { version = "=2.8.3", default-features = false, features = ["std"] }
+memchr = { version = "=2.8.4", default-features = false, features = ["std"] }
 # Zmodem, sans I/O, in the domain: the protocol of `sz`, for receiving
 # files a host sends. MIT OR Apache-2.0; no_std, heapless.
 zmodem2 = "=0.7.3"

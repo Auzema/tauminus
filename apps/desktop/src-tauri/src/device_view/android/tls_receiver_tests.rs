@@ -48,6 +48,10 @@ VIn1TcjEwdLMZAPo/kqBWbjHDyihRANCAAQ+99T2WVSUt054WIjdU+xVZpF4BtB2
 ";
 
 fn tls_server(cert: &str, key: &str) -> TlsAcceptor {
+    #[expect(
+        deprecated,
+        reason = "rustls deprecates ring for lacking post-quantum key exchange; we stay on ring until #1155"
+    )]
     let mut config = ServerConfig::builder_with_provider(Arc::new(
         tokio_rustls::rustls::crypto::ring::default_provider(),
     ))

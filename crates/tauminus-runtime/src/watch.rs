@@ -188,6 +188,10 @@ impl WatchHost {
         chain: Vec<CertificateDer<'static>>,
         key: PrivateKeyDer<'static>,
     ) -> io::Result<Self> {
+        #[expect(
+            deprecated,
+            reason = "rustls deprecates ring for lacking post-quantum key exchange; we stay on ring until #1155"
+        )]
         let crypto = Arc::new(ring::default_provider());
         // TLS authenticates a host across restarts. This fresh identifier binds
         // grants to this installation of the live session manager on that host.
@@ -449,6 +453,10 @@ async fn connect(
     target: WatchTarget,
     protocol: &[u8],
 ) -> io::Result<tokio_rustls::client::TlsStream<TcpStream>> {
+    #[expect(
+        deprecated,
+        reason = "rustls deprecates ring for lacking post-quantum key exchange; we stay on ring until #1155"
+    )]
     let mut tls = ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
         .with_protocol_versions(&[&TLS13])
         .map_err(io::Error::other)?
