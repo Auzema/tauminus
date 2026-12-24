@@ -13,6 +13,15 @@ presence = { outcome = "blocked", detail = "the probe names it, but its start sc
 activity = { outcome = "blocked", detail = "no activity source has passed the shared checks yet (#1047, #1050); shown as Unknown" }
 
 [[run]]
+os = "Windows 11 Pro 10.0.26300"
+date = "2026-12-24"
+version = "kiro-cli 3.14.0"
+source = "%LOCALAPPDATA%\\Kiro-Cli, signed in"
+inventory = { outcome = "blocked", detail = "not run again on 3.14.0; 3.13.0 passed" }
+presence = { outcome = "pass", detail = "signed in, in a local PowerShell pane the passive observer showed a row in 39 of 40 starts, with shell integration on and off, 20 typed and 20 behind a 2.5 s sleep; the missed start was still launching after 15 s and showed the badge; typed starts p50 859 to 888 ms, max 2107 ms; the row went within 162 ms of the prompt; --help, --version and echo gave none; two panes and a managed pane as expected; the observer lab (#1149), cross-built for windows-gnu, 2026-12-24; not checked in the app" }
+activity = { outcome = "blocked", detail = "no prompt sent; no activity source has passed the shared checks yet (#1047, #1050); shown as Unknown" }
+
+[[run]]
 os = "Ubuntu 24.04.4 LTS, Linux 6.18.62"
 date = "2026-12-23"
 version = "kiro-cli 3.14.0"
