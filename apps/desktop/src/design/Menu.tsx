@@ -314,7 +314,6 @@ export function Menu({
   items.forEach((it, i) => {
     if (it === "sep") {
       endGroup();
-      // oxlint-disable-next-line jsx-a11y/control-has-associated-label -- a separator has no label
       body.push(<div key={keys[i]} className="tm-menu-sep" role="separator" />);
     } else if ("heading" in it) {
       endGroup();
