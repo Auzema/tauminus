@@ -158,15 +158,18 @@ function pendingTransfers() {
 }
 
 /** An editor with src/app.ts open and still saved, mounted beside the app. */
-async function openFile(shell: Workbench) {
+/** Opens the file; a write waits for `written`, when given. */
+async function openFile(shell: Workbench, written?: Promise<void>) {
   const files = new FakeProjectFilesClient();
   await files.create("p", "src", "dir");
   await files.write("p", "src/app.ts", "const a = 1;\n");
   const client: EditorFiles = {
     read: (project, path) => files.read(project, path),
     readRange: (project, path, offset, length) => files.readRange(project, path, offset, length),
-    write: (project, _scope, path, text, options) =>
-      files.save(project, path, text, options.expected),
+    write: async (project, _scope, path, text, options) => {
+      await written;
+      return files.save(project, path, text, options.expected);
+    },
   };
   const editor = new EditorStore();
   editor.open({
@@ -195,6 +198,18 @@ async function makeDirty(editor: EditorStore) {
   const view = await viewOf("src/app.ts");
   view.dispatch({ changes: { from: view.state.doc.length, insert: "x" } });
   await expect.poll(() => editor.getSnapshot().docs.get("p")?.dirty).toBe(true);
+}
+
+/** Starts a save, then undoes the edit: the text is the saved one, the write still runs. */
+async function undoWhileSaving(editor: EditorStore) {
+  await makeDirty(editor);
+  void editor.save("p");
+  const view = await viewOf("src/app.ts");
+  const end = view.state.doc.length;
+  view.dispatch({ changes: { from: end - 1, to: end } });
+  await expect
+    .poll(() => editor.getSnapshot().docs.get("p"))
+    .toMatchObject({ dirty: false, saving: true });
 }
 
 function asHtml(el: Element): HTMLElement {
@@ -814,6 +829,42 @@ describe("window lifecycle, tray, Close and Quit (#145)", () => {
       expect(restart).not.toHaveBeenCalled();
       await impact.getByRole("button", { name: "Restart now" }).click();
       await expect.poll(() => restart.mock.calls.length).toBe(1);
+    });
+
+    it("both confirmations name a file undone to its saved text while its save still writes", async () => {
+      const { shell, lifecycle } = makeShell({
+        updates: {
+          ...fakeUpdates(undefined),
+          version: async () => ({
+            current: "0.1.0",
+            startupError: null,
+            startupUnresolved: false,
+            ready: { current: "0.1.0", version: "0.2.0", postponed: true, error: null },
+          }),
+        },
+      });
+      await shell.settings.load();
+      let finishWrite!: () => void;
+      const written = new Promise<void>((resolve) => {
+        finishWrite = resolve;
+      });
+      const editor = await openFile(shell, written);
+      await undoWhileSaving(editor);
+
+      lifecycle.triggerTrayQuit();
+      const quit = page.getByRole("dialog", { name: "Quit tauminus?" });
+      await expect.element(quit.getByText(UNSAVED)).toBeVisible();
+      await quit.getByRole("button", { name: "Keep running" }).click();
+      await expect.element(quit).not.toBeInTheDocument();
+
+      shell.settings.open({ group: "updates" });
+      await page.getByRole("button", { name: "Restart…" }).click();
+      const impact = page.getByRole("group", { name: "Restart impact" });
+      await expect.element(impact.getByText(UNSAVED)).toBeVisible();
+      expect(impact.getByText("Nothing is running on this computer.").query()).toBeNull();
+
+      finishWrite();
+      await expect.poll(() => editor.getSnapshot().docs.get("p")?.saving).toBe(false);
     });
   });
 });

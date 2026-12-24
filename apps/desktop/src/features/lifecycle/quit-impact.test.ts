@@ -70,12 +70,13 @@ describe("plain agents", () => {
     expect(result.plainSshByHost).toEqual([{ hostId: "gpu", hostName: "gpu", count: 1 }]);
   });
 });
-const doc = (projectId: string, dirty: boolean) => ({
+const doc = (projectId: string, dirty: boolean, saving = false) => ({
   projectId,
   projectName: `Project ${projectId}`,
   host: projectId === "remote" ? "gpu" : "This computer",
   path: `src/${projectId}.ts`,
   dirty,
+  saving,
 });
 const impactOf = (documents?: Iterable<ReturnType<typeof doc>>) =>
   computeQuitImpact({
@@ -90,10 +91,16 @@ const impactOf = (documents?: Iterable<ReturnType<typeof doc>>) =>
 describe("open files with unsaved text (ADR 0041)", () => {
   it("lists every dirty document, in any project, and only those", () => {
     // One saving: its text is not confirmed saved yet, so it still counts.
-    const docs = [doc("a", true), doc("clean", false), { ...doc("remote", true), saving: true }];
+    const docs = [doc("a", true), doc("clean", false), doc("remote", true, true)];
     expect(impactOf(docs).unsavedFiles).toEqual([
       { projectId: "a", projectName: "Project a", host: "This computer", path: "src/a.ts" },
       { projectId: "remote", projectName: "Project remote", host: "gpu", path: "src/remote.ts" },
+    ]);
+  });
+
+  it("lists a document undone to its saved text while a save still writes", () => {
+    expect(impactOf([doc("a", false, true), doc("clean", false)]).unsavedFiles).toEqual([
+      { projectId: "a", projectName: "Project a", host: "This computer", path: "src/a.ts" },
     ]);
   });
 

@@ -23,7 +23,7 @@ interface PlainSshHostImpact {
   readonly count: number;
 }
 
-/** An open file whose text differs from what was last saved (ADR 0041). */
+/** An open file whose text is not confirmed saved (ADR 0041). */
 interface UnsavedFileImpact {
   readonly projectId: string;
   readonly projectName: string;
@@ -40,11 +40,13 @@ export function unsavedText(file: UnsavedFileImpact): string {
 /** What the impact reads of an open document; the editor's `EditorDoc` fits. */
 interface OpenDocument extends UnsavedFileImpact {
   readonly dirty: boolean;
+  /** A write still runs: it may leave other text on disk than the document shows. */
+  readonly saving: boolean;
 }
 
 export interface QuitImpact {
   readonly localTabs: number;
-  /** Open files whose unsaved text quitting or restarting loses. */
+  /** Open files whose text quitting or restarting may lose: unsaved, or still being written. */
   readonly unsavedFiles: readonly UnsavedFileImpact[];
   readonly activeForwards: number;
   readonly activeTransfers: number;
@@ -63,7 +65,7 @@ interface QuitImpactInput {
   readonly hosts: readonly HostView[];
   readonly activeForwards: number;
   readonly transfers: readonly TransferView[] | QuitTransfersState;
-  /** The editor's open documents, one per project; the dirty ones are listed. */
+  /** The editor's open documents, one per project; the dirty and saving ones are listed. */
   readonly documents?: Iterable<OpenDocument>;
 }
 
@@ -146,7 +148,7 @@ export function computeQuitImpact(input: QuitImpactInput): QuitImpact {
 
   const unsavedFiles: UnsavedFileImpact[] = [];
   for (const doc of input.documents ?? []) {
-    if (!doc.dirty) continue;
+    if (!doc.dirty && !doc.saving) continue;
     const { projectId, projectName, host, path } = doc;
     unsavedFiles.push({ projectId, projectName, host, path });
   }
