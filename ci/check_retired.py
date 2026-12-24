@@ -60,6 +60,10 @@ REMOVED = {
     "apps/desktop/src/features/triggers/TriggersDialog.tsx",
     "apps/desktop/src/features/triggers/CapturesDialog.tsx",
     # The tmux and Herdr session runtimes (#1079, ADR 0052).
+    "apps/desktop/src-tauri/src/ipc_tests/herdr_attach.rs",
+    "ci/bench_session_load.py",
+    "ci/bench_session_load_test.py",
+    "ci/host-link-snapshot.sh",
     "crates/tauminus-app/src/agents/run_requests.rs",
     "crates/tauminus-app/src/host_access/herdr_cli",
     "crates/tauminus-app/src/host_access/herdr_cli.rs",
@@ -85,12 +89,18 @@ REMOVED = {
     "crates/tauminus-domain/src/placement.rs",
     "crates/tauminus-domain/src/tmux_control.rs",
     "crates/tauminus-domain/src/tmux_session.rs",
+    "crates/tauminus-guard/tests/demo_m5/run_workers.rs",
     "crates/tauminus-pty/src/local_host/streaming.rs",
     "crates/tauminus-runtime/src/tmux",
     "crates/tauminus-runtime/src/tmux.rs",
+    "crates/tauminus-runtime/tests/script.rs",
+    "crates/tauminus-runtime/tests/topology.rs",
     "crates/tauminus-ssh/src/connection/exec_capture_tests/herdr.rs",
+    "crates/tauminus-ssh/tests/openssh/demo_m4.rs",
     "crates/tauminus-store/src/install_runs.rs",
     "crates/tauminus-store/src/sessions.rs",
+    "fuzz/corpus/tmux_listing",
+    "fuzz/fuzz_targets/tmux_listing.rs",
     "apps/desktop/e2e/demo-m4.spec.ts",
     "apps/desktop/e2e/sessions-scan.spec.ts",
     "apps/desktop/src-tauri/src/agents/session_load.rs",
@@ -116,6 +126,14 @@ REMOVED = {
     "apps/desktop/src/ipc/fake-runtime.ts",
     "apps/desktop/src/ipc/inventory.ts",
     "apps/desktop/src/ipc/runtime-install.ts",
+    # What still read or named their old data (#1159).
+    "apps/desktop/src-tauri/src/migration_notice",
+    "apps/desktop/src-tauri/src/migration_notice.rs",
+    "apps/desktop/src/app/MigrationBanner.tsx",
+    "apps/desktop/src/app/migration-notice-store.ts",
+    "apps/desktop/src/features/complete/specs/tmux.json",
+    "apps/desktop/src/ipc/fake-migration-notice.ts",
+    "apps/desktop/src/ipc/migration-notice.ts",
 }
 
 # Historical settings and database migrations still read old documents.
@@ -125,8 +143,16 @@ IDENTIFIERS = re.compile(
     r"sftp_edit|edit_done|edits_status|tmux_open|tmux_pane_attach|"
     r"tmux_new_window|tmux_detach)\b"
 )
-# The commands and types of the tmux and Herdr runtimes (#1079). The bare words stay
-# valid: stored panes, completion specs and a person's own sessions use them.
+# The app names neither program (#1159). trzsz has tmux in its wire format, and the
+# guard helper and supervised Codex tests still run in it.
+NAMES = re.compile(r"tmux|herdr", re.IGNORECASE)
+NAMES_ALLOWED = (
+    "crates/tauminus-agents/tests/supervised_codex",
+    "crates/tauminus-domain/src/trzsz",
+    "crates/tauminus-guard/",
+    "crates/tauminus-ssh/tests/trzsz_sshd.rs",
+)
+# The commands and types of the tmux and Herdr runtimes (#1079).
 RUNTIMES = re.compile(
     r"\b("
     r"agent_orchestration_active|agent_orchestration_end_run|agent_orchestration_grant|"
@@ -150,9 +176,8 @@ RUNTIMES = re.compile(
 # These names are still valid in migrations or unrelated modules.
 FILE_IDENTIFIERS = {
     Path("crates/tauminus-domain/src/hosts.rs"): re.compile(
-        r"^\s*(?:pub(?:\([^)]*\))?\s+)?(ai_output|tmux_tabs|tmux)\s*:"
+        r"^\s*(?:pub(?:\([^)]*\))?\s+)?(ai_output)\s*:"
     ),
-    Path("crates/tauminus-domain/src/ssh.rs"): re.compile(r"\b(?:struct|enum|type)\s+(Tmux|TmuxSession)\b"),
     Path("apps/desktop/src/features/terminal/controller.ts"): re.compile(
         r"\bconst\s+(RECONNECT_DELAYS|MAX_RECONNECTS|STABLE_MS|RECONNECTS_PER_HOST|"
         r"LOSS_WINDOW_MS|MAX_LOSSES|AWAY_MS|REFUSAL_MS|WAKE_MS)\b"
@@ -220,14 +245,15 @@ def findings(root):
 
     listed = subprocess.check_output(
         ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard",
-         "--", "apps/desktop/src", "apps/desktop/src-tauri", "apps/desktop/e2e", "crates"],
+         "--", "apps/desktop/src", "apps/desktop/src-tauri", "apps/desktop/e2e",
+         "apps/desktop/scripts", "crates"],
         cwd=root,
     )
     for raw in listed.split(b"\0"):
         if not raw:
             continue
         path = Path(os.fsdecode(raw))
-        if path.suffix not in {".rs", ".ts", ".tsx", ".json"}:
+        if path.suffix not in {".rs", ".ts", ".tsx", ".json", ".js", ".mjs", ".css", ".toml", ".py", ".sh"}:
             continue
         file = root / path
         if not file.is_file() or file.is_symlink():
@@ -251,16 +277,16 @@ def findings(root):
         if path.suffix == ".rs" and '"ai.json"' in source:
             # Preserve source lines when the removal call spans several lines.
             source = REMOVE_AI_FILE.sub(lambda m: m[0].replace('"ai.json"', '""'), source)
+        named = not path.as_posix().startswith(NAMES_ALLOWED)
         for line_no, line in enumerate(source.splitlines(), 1):
             if path.suffix == ".rs" and '"ai.json"' in line:
                 yield f"{path.as_posix()}:{line_no}: retired identifier ai.json"
             for pattern in local_patterns:
                 for identifier in pattern.findall(line):
                     yield f"{path.as_posix()}:{line_no}: retired identifier {identifier}"
-            for names in (IDENTIFIERS, RUNTIMES):
-                match = names.search(line)
-                if match:
-                    yield f"{path.as_posix()}:{line_no}: retired identifier {match[0]}"
+            match = IDENTIFIERS.search(line) or RUNTIMES.search(line) or (named and NAMES.search(line))
+            if match:
+                yield f"{path.as_posix()}:{line_no}: retired identifier {match[0]}"
             if path == GENERATED_BINDINGS:
                 for command in AI_INVOKE.findall(line):
                     yield f"{path.as_posix()}:{line_no}: retired identifier {command}"

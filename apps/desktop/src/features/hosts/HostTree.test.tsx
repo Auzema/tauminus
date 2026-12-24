@@ -58,7 +58,7 @@ function project(id: string, host: string | null, extra: Partial<ProjectView> = 
 
 const PROJECTS = [
   project("home", null, { name: "Home", home: true }),
-  project("api", "web", { origin: { kind: "herdr", space: "s1" } }),
+  project("api", "web", { origin: { kind: "assignSession" } }),
   project("ui", "web"),
 ];
 const TABS: TabRef[] = [
@@ -276,7 +276,7 @@ describe("HostTree", () => {
   it("marks no project for how an earlier version found it", async () => {
     await show();
     await expect.element(item("api")).toBeVisible();
-    await expect.element(item("api")).not.toHaveAccessibleDescription(/herdr|tmux/iu);
+    await expect.element(item("api")).not.toHaveAccessibleDescription(/session/iu);
     expect(item("api").element().querySelector("[data-marker]")).toBeNull();
   });
 
@@ -463,7 +463,7 @@ describe("HostTree", () => {
       { id: "t3", host: "web", project: "api" },
       { id: "t4", host: "web", project: "api" },
     ];
-    // api holds three tabs, and an earlier version found it through Herdr.
+    // api holds three tabs, and an earlier version added it from a session.
     await show({ tabs });
     expectNameOnly();
     await page.getByRole("button", { name: "Show tabs in api" }).click();

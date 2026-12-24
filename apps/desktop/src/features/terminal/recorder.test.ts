@@ -1380,7 +1380,7 @@ describe("CommandRecorder", () => {
 
     it("claims nothing when two commands ran under one", () => {
       const { recorded, mark, command, screen } = marked();
-      command("tmux", "", undefined);
+      command("screen", "", undefined);
       // A shell inside the full-screen program: its prompt ends the backend's
       // command and numbers another while the recorder still runs this one.
       screen.type = "alternate";
@@ -1390,7 +1390,7 @@ describe("CommandRecorder", () => {
       mark("D;0");
       screen.type = "normal";
       mark("A");
-      expect(recorded.map((r) => r.command)).toEqual(["tmux"]);
+      expect(recorded.map((r) => r.command)).toEqual(["screen"]);
       expect(recorded[0]).not.toHaveProperty("mark");
     });
 

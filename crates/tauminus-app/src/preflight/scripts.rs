@@ -154,7 +154,7 @@ found root "$root" '' unknown no"#
 /// the absolute entries of /etc/shells are discovered on top of these.
 ///
 /// Excluded on purpose: `busybox` is a multi-call binary, not a shell (its shells are the
-/// `sh` and `ash` names it is linked as, which are listed). `nologin`, `false` and `tmux`
+/// `sh` and `ash` names it is linked as, which are listed). `nologin` and `false`
 /// can appear in /etc/shells; they are shells only by that file's say, so they are listed
 /// without a version and no flag is run on them.
 pub(super) const POSIX_SHELLS: [&str; 22] = [

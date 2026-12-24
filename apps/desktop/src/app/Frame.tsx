@@ -131,8 +131,6 @@ export interface FrameProps {
   inspectorRequest?: number | undefined;
   /** The work area. */
   children: ReactNode;
-  /** Shown between the header and the body, such as the update banner. */
-  banner?: ReactNode;
   /**
    * Shown in place of the body (sidebar, work area and Inspector), such as
    * Start. The body stays mounted behind it, hidden, so nothing in it
@@ -191,7 +189,6 @@ export function Frame({
   onInspectorVisibilityChange,
   inspectorRequest,
   children,
-  banner,
   cover,
   status,
   statusProject,
@@ -410,7 +407,6 @@ export function Frame({
           />
           {!mac && windowControls}
         </header>
-        {banner}
         {cover}
         <div ref={body} className="flex min-h-0 flex-1" hidden={cover ? true : undefined}>
           <div className="flex min-h-0 min-w-0 shrink-0 overflow-clip" style={{ width: sidebarPx }}>

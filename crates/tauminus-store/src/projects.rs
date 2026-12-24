@@ -65,19 +65,17 @@ struct LocalRecord {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+#[serde(tag = "kind", rename_all = "camelCase")]
 enum OriginRecord {
-    Manual,
-    Herdr { space: String },
     AssignSession,
+    /// Also what an origin this build no longer has reads as.
+    #[serde(other)]
+    Manual,
 }
 
 fn origin_record(origin: &ProjectOrigin) -> OriginRecord {
     match origin {
         ProjectOrigin::Manual => OriginRecord::Manual,
-        ProjectOrigin::Herdr { space } => OriginRecord::Herdr {
-            space: space.clone(),
-        },
         ProjectOrigin::AssignSession => OriginRecord::AssignSession,
     }
 }
@@ -174,9 +172,6 @@ fn decode(bytes: &[u8], include_local: bool) -> Result<ProjectList, String> {
             name: Label::parse(&name).map_err(|e| err("project name", &e))?,
             origin: match origin {
                 OriginRecord::Manual => ProjectOrigin::Manual,
-                OriginRecord::Herdr { space } => {
-                    ProjectOrigin::herdr(&space).map_err(|e| err("project origin", &e))?
-                }
                 OriginRecord::AssignSession => ProjectOrigin::AssignSession,
             },
             order: order_of(order),

@@ -287,19 +287,16 @@ mod tests {
             .await
             .unwrap();
         book.edit(|l| {
-            l.put(snippet("tmux", "tmux new -A -s {{name:main}}"))?;
+            l.put(snippet("screen", "screen -S {{name:main}}"))?;
             l.put(snippet("cd", "cd {{dir}}"))?;
             l.put(snippet("env", "export TERM=xterm-256color\nclear"))
         })
         .await
         .unwrap();
         let (text, skipped) = book
-            .startup(&[id("tmux"), id("cd"), id("gone"), id("env")])
+            .startup(&[id("screen"), id("cd"), id("gone"), id("env")])
             .await;
-        assert_eq!(
-            text,
-            "tmux new -A -s main\rexport TERM=xterm-256color\rclear\r"
-        );
+        assert_eq!(text, "screen -S main\rexport TERM=xterm-256color\rclear\r");
         let ids: Vec<_> = skipped.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(ids, ["cd", "gone"]);
     }

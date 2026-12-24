@@ -106,14 +106,12 @@ export function PhoneMore({
   store,
   editor,
   onTerminal,
-  banner,
   status,
   needsInput,
   onNavigate,
 }: PhoneMoreContext & {
   shell: Workbench;
   onTerminal: () => void;
-  banner: ReactNode;
   status: ReactNode;
   needsInput: number | undefined;
   onNavigate: (tab: PhoneTab) => void;
@@ -164,7 +162,6 @@ export function PhoneMore({
   if (!screen)
     return (
       <PhoneFrame {...frame} header={<PhoneHeader screen="More" />}>
-        {banner}
         <div className="phone-more" ref={list}>
           <Rows
             name={`${project?.name ?? "No project"} on ${host}`}
@@ -207,7 +204,6 @@ export function PhoneMore({
       }
     >
       <div className="phone-more-screen">
-        {banner}
         {screen === "Transfers" ? (
           <PhoneTransfers shell={shell} host={selectedHost ?? ""} />
         ) : screen === "Preview" ? (

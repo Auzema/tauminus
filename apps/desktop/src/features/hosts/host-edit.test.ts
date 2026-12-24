@@ -264,7 +264,7 @@ describe("withHiddenSaved", () => {
       encoding: "UTF-8",
       env: "TERM=vt100\nLANG=C",
     },
-    startup: ["tmux", "env"],
+    startup: ["screen", "env"],
   };
 
   /** The environment a Mosh host saves from a draft with `env`. */

@@ -31,9 +31,8 @@ pub use path::{
 pub const MAX_PROJECTS: usize = 2000;
 /// Most projects on one host.
 pub const MAX_PROJECTS_PER_HOST: usize = 512;
-/// Longest project id and Herdr space name.
+/// Longest project id.
 const MAX_ID: usize = 64;
-const MAX_SPACE: usize = 128;
 /// The id of the Home project of This computer. No stored project has it.
 pub const HOME_ID: &str = "home";
 
@@ -47,8 +46,6 @@ pub enum ProjectError {
     Name(#[from] HostsError),
     #[error("path: {0}")]
     Path(#[from] PathError),
-    #[error("a Herdr space name is 1 to {MAX_SPACE} characters with no control characters")]
-    Space,
     #[error("at most {MAX_PROJECTS} projects")]
     TooMany,
     #[error("at most {MAX_PROJECTS_PER_HOST} projects on one host")]
@@ -136,28 +133,8 @@ pub enum HostRef {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProjectOrigin {
     Manual,
-    /// Discovered through Herdr, in the named space.
-    Herdr {
-        space: String,
-    },
     /// Made from a path in Assign session.
     AssignSession,
-}
-
-impl ProjectOrigin {
-    /// A Herdr origin with a checked space name.
-    pub fn herdr(space: &str) -> Result<Self, ProjectError> {
-        let valid = !space.is_empty()
-            && space.chars().count() <= MAX_SPACE
-            && !space.chars().any(char::is_control);
-        if valid {
-            Ok(Self::Herdr {
-                space: space.to_owned(),
-            })
-        } else {
-            Err(ProjectError::Space)
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -36,7 +36,6 @@ import type { CloudMachinesClient } from "./cloud-machines.ts";
 import type { LinkOpener } from "./links.ts";
 import type { ZmodemClient } from "./zmodem.ts";
 import type { RecordingsClient } from "./recordings.ts";
-import type { MigrationNoticeClient } from "./migration-notice.ts";
 import type { ObservedSessionsClient, SessionClient } from "./sessions.ts";
 
 export async function cloudMachinesClient(): Promise<CloudMachinesClient | undefined> {
@@ -544,16 +543,6 @@ export async function zmodemClient(): Promise<ZmodemClient> {
     return (await import("./fake.ts")).fakeZmodem;
   }
   return (await import("./zmodem.ts")).tauriZmodem;
-}
-
-export type { MigrationNoticeClient } from "./migration-notice.ts";
-
-/** The notice for settings this build dropped; the `e2e` build has none unless a test sets one. */
-export async function migrationNoticeClient(): Promise<MigrationNoticeClient> {
-  if (import.meta.env.MODE === "e2e") {
-    return (await import("./fake-migration-notice.ts")).fakeMigrationNotice;
-  }
-  return (await import("./migration-notice.ts")).tauriMigrationNotice;
 }
 
 export { type PreflightClient, type InventoryView } from "./preflight.ts";

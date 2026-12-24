@@ -22,7 +22,6 @@ import {
   observedAgentsSource,
   diffNotesClient,
   filesClient,
-  migrationNoticeClient,
   forwardsClient,
   previewClient,
   historyClient,
@@ -115,7 +114,6 @@ const shell: Workbench = new Workbench({
     : { deviceView: (await import("@/ipc/device-view.ts")).localDeviceView }),
   serial: await serialClient(),
   recordings: await recordingsClient(),
-  migrationNotice: await migrationNoticeClient(),
   zmodem: await zmodemClient(),
   snippets: await snippetsClient(
     (host) => shell.hosts.getSnapshot().view.hosts.find((h) => h.id === host)?.startup ?? [],

@@ -26,6 +26,7 @@ describe("closeImpact", () => {
     expect(closeImpact([{ spec: local, live: true }])).toEqual({
       ask: true,
       ends: true,
+      endsSession: false,
       closesPort: false,
       lines: ["This is a local shell. Closing the tab ends its process."],
     });
@@ -35,6 +36,7 @@ describe("closeImpact", () => {
     expect(closeImpact([{ spec: mosh, live: false, cached: true }])).toEqual({
       ask: true,
       ends: false,
+      endsSession: false,
       closesPort: false,
       lines: ["Closing this tab discards its cached terminal screen."],
     });
@@ -44,6 +46,7 @@ describe("closeImpact", () => {
     expect(closeImpact([{ spec: local, live: false }])).toEqual({
       ask: false,
       ends: false,
+      endsSession: false,
       closesPort: false,
       lines: [],
     });
@@ -58,9 +61,10 @@ describe("closeImpact", () => {
     expect(impact).toEqual({
       ask: true,
       ends: true,
+      endsSession: false,
       closesPort: false,
       lines: [
-        "This is a Mosh session. Closing ends the remote process.",
+        "This is a Mosh session. Closing ends the connection; the remote process is unverified.",
         "This is a local shell. Closing the tab ends its process.",
       ],
     });
@@ -70,6 +74,7 @@ describe("closeImpact", () => {
     expect(closeImpact([{ spec: serial, live: true }])).toEqual({
       ask: true,
       ends: false,
+      endsSession: false,
       closesPort: true,
       lines: ["This is a serial port. Closing the tab closes the port."],
     });
@@ -113,16 +118,43 @@ describe("closeImpact", () => {
     expect(closeImpact([{ spec: localAgent, live: true }])).toEqual({
       ask: true,
       ends: true,
+      endsSession: false,
       closesPort: false,
       lines: ["This is an agent in a local terminal. Closing the tab ends its process."],
     });
     expect(closeImpact([{ spec: remoteAgent, live: true }], "pane")).toEqual({
       ask: true,
-      ends: true,
+      ends: false,
+      endsSession: true,
       closesPort: false,
-      lines: ["This is an agent over plain SSH. Closing ends the remote process."],
+      lines: [
+        "This is an agent over plain SSH. Closing ends the connection; the remote process is unverified.",
+      ],
     });
     expect(closeImpact([{ spec: remoteAgent, live: false }]).ask).toBe(false);
+  });
+
+  const remote: SessionSpec[] = [
+    { kind: "host", hostId: "h", label: "web", target: null },
+    { kind: "plain-agent", label: "Codex", hostId: "h", hostLabel: "web" },
+    mosh,
+    { kind: "telnet", hostId: "h", label: "switch" },
+  ];
+  it.each(remote)("never says that closing a $kind session ends what runs on the host", (spec) => {
+    const impact = closeImpact([{ spec, live: true }]);
+    expect(impact).toMatchObject({ ask: true, ends: false, endsSession: true });
+    expect(impact.lines).toEqual([expect.stringMatching(/ends the connection; .* unverified\.$/u)]);
+    // A serial port beside it does not take over the button; a local shell does.
+    const port = closeImpact([
+      { spec, live: true },
+      { spec: serial, live: true },
+    ]);
+    expect(port).toMatchObject({ endsSession: true, closesPort: false });
+    const shell = closeImpact([
+      { spec, live: true },
+      { spec: local, live: true },
+    ]);
+    expect(shell).toMatchObject({ ends: true, endsSession: false });
   });
 
   it("asks nothing for a pane that opens nothing", () => {

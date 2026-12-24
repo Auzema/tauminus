@@ -43,7 +43,6 @@ import { TriggersStore } from "@/features/triggers/triggers-store.ts";
 import { CapturesStore } from "@/features/triggers/captures-store.ts";
 import { INSPECTOR_WIDTH } from "@/app/frame.ts";
 import { CommandRegistry, registerCommands } from "@/app/commands.ts";
-import { MigrationNoticeStore } from "@/app/migration-notice-store.ts";
 import { SettingsHub } from "@/features/settings-dialog/hub.ts";
 import { StartStore } from "@/features/start/start-store.ts";
 import type { PaletteScope, WindowState, LocalOs, WorkbenchOptions } from "@/app/window-state.ts";
@@ -227,8 +226,6 @@ export class Workbench {
       hostsSeen = view;
       refreshHostSystems();
       this.terminalTools.refreshHighlights();
-      // A reload of the host file may have found settings this build drops.
-      void this.migration?.load();
     });
     const stopSettings = this.settings.onConnectionsChange(refreshHostSystems);
     const stopVault = this.vault.subscribe(refreshHostSystems);
@@ -264,10 +261,6 @@ export class Workbench {
         (why) => this.hosts.notify(`Pane sizes could not be stored or read: ${why}`),
         options.initialLayoutClass,
       );
-    this.migration = options.migrationNotice
-      ? new MigrationNoticeStore(options.migrationNotice)
-      : undefined;
-    void this.migration?.load();
     this.tabNames = new TabNames(this.workspace, (terminal) => {
       const spec = terminal.spec;
       if (spec.kind !== "plain-agent") return undefined;
@@ -357,9 +350,6 @@ export class Workbench {
   readonly captures = new CapturesStore();
 
   readonly updates: UpdatesStore | undefined;
-
-  /** The notice for settings this build dropped, until it is dismissed. */
-  readonly migration: MigrationNoticeStore | undefined;
 
   /** The Settings dialog's controller, and the settings the shell reads. */
   readonly settings: SettingsHub;

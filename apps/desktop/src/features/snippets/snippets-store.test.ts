@@ -62,10 +62,10 @@ describe("byFolder", () => {
 describe("fakeSnippets", () => {
   it("types startup snippets with their defaults and skips the rest", async () => {
     const client = fakeSnippets(() => ["snippet-1", "snippet-2", "gone"]);
-    await client.save({ id: null, name: "tmux", folder: null, body: "tmux new -A -s {{s:main}}" });
+    await client.save({ id: null, name: "screen", folder: null, body: "screen -S {{s:main}}" });
     await client.save({ id: null, name: "cd", folder: null, body: "cd {{dir}}" });
     const { text, skipped } = await client.startup("db");
-    expect(text).toBe("tmux new -A -s main\r");
+    expect(text).toBe("screen -S main\r");
     expect(skipped.map((s) => s.id)).toEqual(["snippet-2", "gone"]);
   });
 });

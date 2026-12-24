@@ -90,7 +90,6 @@ impl ProjectsState {
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum ProjectOriginView {
     Manual,
-    Herdr { space: String },
     AssignSession,
 }
 
@@ -318,9 +317,6 @@ pub(crate) fn view(entry: &ProjectEntry) -> ProjectView {
         name: p.name.as_str().to_owned(),
         origin: match &p.origin {
             ProjectOrigin::Manual => ProjectOriginView::Manual,
-            ProjectOrigin::Herdr { space } => ProjectOriginView::Herdr {
-                space: space.clone(),
-            },
             ProjectOrigin::AssignSession => ProjectOriginView::AssignSession,
         },
         order: p.order,

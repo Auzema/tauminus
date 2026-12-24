@@ -47,16 +47,22 @@ export function TabDialogs({ shell }: { shell: Workbench }) {
                 Cancel
               </Button>
               <Button
-                variant={closing.impact.ends || closing.impact.closesPort ? "danger" : "primary"}
+                variant={
+                  closing.impact.ends || closing.impact.endsSession || closing.impact.closesPort
+                    ? "danger"
+                    : "primary"
+                }
                 onClick={() => shell.tabs.answerCloseTab("close")}
               >
                 {closing.impact.ends
                   ? "End process"
-                  : closing.impact.closesPort
-                    ? "Close port"
-                    : closing.paneId === undefined
-                      ? "Close tab"
-                      : "Close pane"}
+                  : closing.impact.endsSession
+                    ? "End session"
+                    : closing.impact.closesPort
+                      ? "Close port"
+                      : closing.paneId === undefined
+                        ? "Close tab"
+                        : "Close pane"}
               </Button>
             </>
           }

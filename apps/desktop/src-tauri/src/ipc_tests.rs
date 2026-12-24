@@ -6812,8 +6812,8 @@ fn named_workspaces_round_trip_through_state_db() {
     let workspace = json!({
         "tabs": [{
             "id": "t1", "hostId": "removed", "projectId": "api", "kind": "agent", "title": "Watch",
-            "tree": {"kind":"pane", "launch":{"kind":"session", "hostId":"removed",
-                "instance":"tmux:21:100", "runtimeId":"$7", "witness":123.0, "detached":false}}
+            "tree": {"kind":"pane", "launch":{"kind":"host", "hostId":"removed",
+                "transport":"ssh", "folder":null}}
         }, {
             "id": "t2", "hostId": "removed", "projectId": "api", "kind": "preview", "title": "Web preview",
             "tree": {"kind":"pane", "launch":{"kind":"preview", "rule":"web"}}
@@ -6835,9 +6835,7 @@ fn named_workspaces_round_trip_through_state_db() {
     let copy = &loaded["workspace"];
     let tab = &copy["tabs"][0];
     assert_ne!(tab["id"], "t1");
-    let mut session = workspace["tabs"][0]["tree"].clone();
-    session["launch"]["conversation"] = Value::Null;
-    assert_eq!(tab["tree"], session);
+    assert_eq!(tab["tree"], workspace["tabs"][0]["tree"]);
     assert_eq!(copy["tabs"][1]["tree"], workspace["tabs"][1]["tree"]);
     assert_eq!(copy["tabs"][1]["kind"], "preview");
     assert_eq!(tab["kind"], "agent");

@@ -24,7 +24,6 @@ use thiserror::Error;
 
 use crate::SerialSettings;
 use crate::project::{HostRef, ProjectId};
-use crate::runtime::{RuntimeId, RuntimeInstance};
 
 /// Panes in one tab: more stop being readable on one screen.
 pub const MAX_PANES_PER_TAB: usize = 16;
@@ -38,9 +37,6 @@ pub const MAX_LABEL_BYTES: usize = 1024;
 pub const MAX_FOLDER_BYTES: usize = 4 * 1024;
 /// Bytes of an id: tab, host, project.
 pub const MAX_ID_BYTES: usize = 256;
-/// The largest witness a pane keeps: 2^53 - 1, the last integer a JavaScript
-/// number holds exactly.
-pub const MAX_WITNESS: u64 = (1 << 53) - 1;
 
 /// Why a workspace or a pane tree was refused.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -67,7 +63,7 @@ pub enum Direction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Transport {
     Ssh,
-    /// The same shell as `Ssh`. Earlier versions saved it apart, to skip joining tmux.
+    /// The same shell as `Ssh`. Earlier versions saved it apart.
     PlainSsh,
     Telnet,
     Mosh,
@@ -135,24 +131,6 @@ pub enum PaneLaunch {
         host: String,
         transport: Transport,
         folder: Option<String>,
-    },
-    /// A persistent session on a saved host, by its key (ADR 0044): the
-    /// runtime instance, the id the runtime gave it, and the witness. The
-    /// session's name, windows and panes are not kept: a reconnect asks the
-    /// host for them after it verified the key. It is never opened by
-    /// creating anything.
-    Session {
-        host: String,
-        /// [`RuntimeInstance`]'s text.
-        instance: String,
-        /// [`RuntimeId`]'s text.
-        runtime_id: String,
-        /// The creation second kept beside the key.
-        witness: u64,
-        /// The person detached the tab: a restore shows it detached and
-        /// attaches nothing until they do.
-        detached: bool,
-        conversation: Option<Conversation>,
     },
     /// A serial port and its line settings.
     Serial(SerialSettings),
@@ -340,39 +318,6 @@ impl PaneLaunch {
                     .as_deref()
                     .map_or(Ok(()), |f| bytes("folder", f, MAX_FOLDER_BYTES))
             }
-            Self::Session {
-                host,
-                instance,
-                runtime_id,
-                witness,
-                conversation,
-                ..
-            } => {
-                id("host id", host)?;
-                if let Some(reference) = conversation {
-                    reference.check()?;
-                    if reference.host_id.as_ref() != Some(host) {
-                        return Err(WorkspaceError::Invalid {
-                            what: "agent conversation",
-                            why: "the conversation belongs to another host",
-                        });
-                    }
-                }
-                let invalid = |why| WorkspaceError::Invalid {
-                    what: "session key",
-                    why,
-                };
-                RuntimeInstance::parse(instance)
-                    .map_err(|_| invalid("the runtime instance is not one"))?;
-                RuntimeId::parse(runtime_id).map_err(|_| invalid("the session id is not one"))?;
-                // The browser's number type keeps integers exactly up to
-                // here, so a witness that crossed the view reads back equal.
-                if *witness > MAX_WITNESS {
-                    return Err(invalid("the witness is out of range"));
-                }
-                Ok(())
-            }
-            // Its fields were checked when it was built.
             Self::Serial(_) => Ok(()),
             Self::Unavailable {
                 label,
@@ -400,7 +345,7 @@ impl PaneLaunch {
     #[must_use]
     pub fn host(&self) -> Option<&str> {
         match self {
-            Self::Host { host, .. } | Self::Session { host, .. } => Some(host),
+            Self::Host { host, .. } => Some(host),
             _ => None,
         }
     }

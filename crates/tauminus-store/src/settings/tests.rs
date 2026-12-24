@@ -183,8 +183,8 @@ async fn the_removed_runtime_settings_are_ignored_without_an_error() {
     std::fs::write(
         dir.path(),
         br#"{"version":1,
-             "app":{"agents.defaultRuntime":"tmux","notify.install":false,"appearance.theme":"dark"},
-             "hosts":{"web-1":{"agents.defaultRuntime":"herdr"}}}"#,
+             "app":{"agents.defaultRuntime":"old","notify.install":false,"appearance.theme":"dark"},
+             "hosts":{"web-1":{"agents.defaultRuntime":"old"}}}"#,
     )
     .unwrap();
     let book = SettingsBook::open(

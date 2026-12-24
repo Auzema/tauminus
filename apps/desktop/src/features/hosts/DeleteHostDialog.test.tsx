@@ -224,7 +224,7 @@ describe("the question before a host is deleted", () => {
       .element(dialog.getByText(/open sessions end, and the remote process is unverified/u))
       .toBeVisible();
     // Nothing is kept for later, so the only choices are to delete or cancel.
-    expect(dialog.getByText(/detach|keep|tmux|herdr/iu).elements()).toHaveLength(0);
+    expect(dialog.getByText(/detach|keep/iu).elements()).toHaveLength(0);
     await expect.element(dialog.getByRole("button", { name: "Cancel" })).toBeVisible();
     await expect.element(dialog.getByRole("button", { name: "Delete host" })).toBeVisible();
   });

@@ -136,7 +136,7 @@ def observe(codex, args, env, work):
         # Offline, the app-server daemon the TUI starts took 5 to 69 s
         # before the session id showed (0.179.0 and 0.180.0).
         if wait_for(SESSION, 150) is None:
-            lines = [l.strip() for l in plain().splitlines() if "rror" in l]
+            lines = [l.strip() for l in plain().splitlines() if "error" in l.lower()]
             return "refused", lines[:2]
         os.write(fd, b"/status")
         wait_for("show current session configuration")

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The native EPIC restart gate: two projects, their tabs (one of them saved by
-//! v0.1.0 with tmux and Herdr panes) and a host setting survive quit. The
+//! v0.1.0) and a host setting survive quit. The
 //! fixture never opens a connection.
 
 use std::path::{Path, PathBuf};
@@ -23,9 +23,9 @@ use tauminus_domain::{
 use tauminus_store::state::SqliteStateStore;
 use tauminus_store::{JsonHostStore, JsonPaneTrees, JsonProjectStore, JsonSettingsStore};
 
-/// A split as v0.1.0 wrote it: a tmux pane, a Herdr pane, an agent's pane with
-/// its conversation, and a plain SSH pane.
-const OLD_SPLIT: &str = r#"{"version":1,"tree":{"split":{"direction":"row","sizes":[25.0,25.0,25.0,25.0],"children":[{"pane":{"kind":"session","host":"dev-box","instance":"tmux:4242:1700000000","runtimeId":"$0","witness":1700000005}},{"pane":{"kind":"session","host":"dev-box","instance":"herdr:core-1","runtimeId":"t7","witness":42,"detached":true}},{"pane":{"kind":"session","host":"dev-box","instance":"tmux:4242:1700000000","runtimeId":"$3","witness":1700000009,"conversation":{"cli":"codex","id":"conversation-17","hostId":"dev-box"}}},{"pane":{"kind":"host","host":"dev-box","transport":"ssh"}}]}}}"#;
+/// A split as v0.1.0 wrote it: a session pane, an agent's pane with its
+/// conversation, and a plain SSH pane.
+const OLD_SPLIT: &str = r#"{"version":1,"tree":{"split":{"direction":"row","sizes":[25.0,25.0,50.0],"children":[{"pane":{"kind":"session","host":"dev-box","instance":"old:1","runtimeId":"$0","witness":42,"detached":true}},{"pane":{"kind":"session","host":"dev-box","instance":"old:1","runtimeId":"$3","witness":43,"conversation":{"cli":"codex","id":"conversation-17","hostId":"dev-box"}}},{"pane":{"kind":"host","host":"dev-box","transport":"ssh"}}]}}}"#;
 const SCROLLBACK: &str = "terminal.scrollback";
 
 struct Directory(PathBuf);
@@ -165,48 +165,15 @@ async fn verify_restart(path: &Path, host: &HostId) {
         }));
     }
     assert_eq!(loaded.doc.tabs[0].tree, PaneTree::pane(ssh_pane(host)));
-    let PaneTree::Split { children, .. } = &loaded.doc.tabs[1].tree else {
+    let PaneTree::Split {
+        children, sizes, ..
+    } = &loaded.doc.tabs[1].tree
+    else {
         panic!("the old split did not load whole");
     };
-    let kept: Vec<_> = children
-        .iter()
-        .map(|child| match child {
-            PaneTree::Pane {
-                launch:
-                    PaneLaunch::Session {
-                        instance,
-                        conversation,
-                        ..
-                    },
-                ..
-            } => (
-                instance.as_str(),
-                conversation.as_ref().map(|c| c.id.as_str()),
-            ),
-            other => {
-                assert_eq!(*other, PaneTree::pane(ssh_pane(host)));
-                ("ssh", None)
-            }
-        })
-        .collect();
-    assert_eq!(
-        kept,
-        [
-            ("tmux:4242:1700000000", None),
-            ("herdr:core-1", None),
-            ("tmux:4242:1700000000", Some("conversation-17")),
-            ("ssh", None),
-        ]
-    );
-    // An unrelated change writes the old split back as it was.
-    let mut doc = loaded.doc;
-    doc.active_tab = Some("tab-api".into());
-    device.workspace.save(doc).unwrap();
-    device.workspace.flush().await.unwrap();
-    assert_eq!(
-        device.state.pane_tree("tab-notes".into()).await.unwrap(),
-        Some(OLD_SPLIT.to_owned())
-    );
+    assert_eq!(sizes, &[25.0, 25.0, 50.0]);
+    let terminal = PaneTree::pane(ssh_pane(host));
+    assert_eq!(*children, vec![terminal; 3]);
     assert_eq!(
         device.settings.get(SCROLLBACK, Some(host)).unwrap(),
         (Value::Int(25_000), ValueSource::Host)

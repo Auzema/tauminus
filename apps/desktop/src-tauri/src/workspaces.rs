@@ -14,8 +14,8 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 use tauminus_app::workspaces::{LegacyReport, LoadedWorkspace, Workspaces, WorkspacesError};
 use tauminus_domain::workspace::{
-    Conversation, Direction, MAX_WITNESS, PaneLaunch, PaneTree, ProjectSelection, SavedTab,
-    TabKind, Transport, UnavailableReason, WorkspaceDoc, WorkspaceError,
+    Conversation, Direction, PaneLaunch, PaneTree, ProjectSelection, SavedTab, TabKind, Transport,
+    UnavailableReason, WorkspaceDoc, WorkspaceError,
 };
 use tauminus_domain::{HostId, HostRef, Parity, ProjectId, SerialFlow, StopBits};
 
@@ -26,32 +26,6 @@ use tokio::sync::Notify;
 use crate::ipc::{CommandError, ErrorCode};
 use crate::projects::invalid;
 use crate::serial::{FlowSpec, ParitySpec, SerialSpec};
-
-/// A witness from the view, a whole number of seconds below 2^53.
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss,
-    reason = "checked finite, whole and within 0 to 2^53 - 1 first"
-)]
-fn witness_of(value: f64) -> Result<u64, CommandError> {
-    if value.is_finite() && value >= 0.0 && value.fract() == 0.0 && value <= MAX_WITNESS as f64 {
-        Ok(value as u64)
-    } else {
-        Err(CommandError::new(
-            ErrorCode::InvalidArgument,
-            "the session witness is not a whole number of seconds",
-        ))
-    }
-}
-
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "a witness the host gave is at most 2^53 - 1, exact in an f64"
-)]
-fn witness_f64(witness: u64) -> f64 {
-    witness.min(MAX_WITNESS) as f64
-}
 
 /// The workspaces, or why `state.db` could not be opened.
 pub(crate) enum WorkspacesState {
@@ -201,20 +175,6 @@ pub(crate) enum PaneLaunchSpec {
         transport: TransportSpec,
         #[serde(default)]
         folder: Option<String>,
-    },
-    /// A persistent session by its key (ADR 0044). The witness is the
-    /// creation second, below 2^53.
-    #[serde(rename_all = "camelCase")]
-    Session {
-        host_id: String,
-        instance: String,
-        runtime_id: String,
-        witness: f64,
-        /// The person detached the tab: a restore shows it detached.
-        #[serde(default)]
-        detached: bool,
-        #[serde(default)]
-        conversation: Option<ConversationSpec>,
     },
     Serial {
         port: SerialSpec,
@@ -398,21 +358,6 @@ fn launch_of(spec: PaneLaunchSpec) -> Result<PaneLaunch, CommandError> {
                 TransportSpec::Mosh => Transport::Mosh,
             },
         },
-        PaneLaunchSpec::Session {
-            host_id,
-            instance,
-            runtime_id,
-            witness,
-            detached,
-            conversation,
-        } => PaneLaunch::Session {
-            host: host_id,
-            instance,
-            runtime_id,
-            witness: witness_of(witness)?,
-            detached,
-            conversation: conversation.map(Into::into),
-        },
         PaneLaunchSpec::Serial { port } => PaneLaunch::Serial(crate::serial::settings(&port)?),
         PaneLaunchSpec::Unavailable {
             label,
@@ -531,21 +476,6 @@ fn launch_spec(launch: PaneLaunch) -> PaneLaunchSpec {
                 Transport::Telnet => TransportSpec::Telnet,
                 Transport::Mosh => TransportSpec::Mosh,
             },
-        },
-        PaneLaunch::Session {
-            host,
-            instance,
-            runtime_id,
-            witness,
-            detached,
-            conversation,
-        } => PaneLaunchSpec::Session {
-            host_id: host,
-            instance,
-            runtime_id,
-            witness: witness_f64(witness),
-            detached,
-            conversation: conversation.map(Into::into),
         },
         PaneLaunch::Serial(port) => PaneLaunchSpec::Serial {
             port: SerialSpec {
@@ -848,8 +778,8 @@ mod tests {
             "id": "t1", "title": "api", "hostId": "web", "projectId": "alpha",
             "kind": "agent",
             "tree": {"kind": "split", "direction": "row", "focusedChild": 1, "sizes": [1, 1], "children": [
-              {"kind": "pane", "name": "Build", "launch": {"kind": "session", "hostId": "web",
-                "instance": "tmux:1:1", "runtimeId": "$2", "witness": 5, "detached": true,
+              {"kind": "pane", "name": "Build", "launch": {"kind": "unavailable", "label": "Codex",
+                "reason": "plainAgent",
                 "conversation": {"cli":"codex","id":"thread-7","hostId":"web"}}},
               {"kind": "pane", "launch": {"kind": "unavailable", "label": "x",
                 "reason": "connectionNotSaved"}}

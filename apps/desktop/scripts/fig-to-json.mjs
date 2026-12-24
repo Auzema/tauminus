@@ -66,7 +66,6 @@ export const COMMANDS = [
   "tail",
   "tar",
   "terraform",
-  "tmux",
   "top",
   "unzip",
   "wget",

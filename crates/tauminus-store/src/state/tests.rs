@@ -2776,7 +2776,7 @@ fn deleting_a_host_removes_the_runs_an_older_build_kept_for_it_and_no_others() {
             .execute(
                 "INSERT INTO install_runs (id, host_id, runtime, account, argv, argv_digest,
                     root, started_ms, phase)
-                 VALUES (?1, ?2, 'tmux', 'deploy (uid 1000)', '[]', 'd', 1, 1, 'held')",
+                 VALUES (?1, ?2, 'old', 'deploy (uid 1000)', '[]', 'd', 1, 1, 'held')",
                 [id, host],
             )
             .unwrap();
@@ -2803,7 +2803,7 @@ fn a_version_6_file_gains_inherits_since_ms_and_keeps_its_install_runs() {
         conn.execute_batch(
             "INSERT INTO install_runs (id, host_id, runtime, account, argv, argv_digest, binding,
                 root, started_ms, ended_ms, phase, outcome, why)
-             VALUES ('old', 'h1', 'tmux', 'deploy (uid 1000)', '[]', 'd', 'b1', 1, 1700000000000,
+             VALUES ('old', 'h1', 'old', 'deploy (uid 1000)', '[]', 'd', 'b1', 1, 1700000000000,
                 1700000000500, 'held', 'interrupted', 'cancelled');",
         )
         .unwrap();
@@ -2826,7 +2826,7 @@ fn a_version_7_file_orders_its_open_runs_by_start() {
             conn.execute(
                 "INSERT INTO install_runs (id, host_id, runtime, account, argv, argv_digest,
                     binding, root, started_ms, phase)
-                 VALUES (?1, 'h1', 'tmux', 'deploy (uid 1000)', '[]', 'd', 'b1', 1, ?2, 'held')",
+                 VALUES (?1, 'h1', 'old', 'deploy (uid 1000)', '[]', 'd', 'b1', 1, ?2, 'held')",
                 rusqlite::params![id, started],
             )
             .unwrap();
@@ -2847,7 +2847,7 @@ fn a_version_8_file_gains_the_endpoint_column_and_old_rows_read_it_empty() {
         conn.execute_batch(
             "INSERT INTO install_runs (id, host_id, runtime, account, argv, argv_digest, binding,
                 root, started_ms, phase, seq)
-             VALUES ('old', 'h1', 'tmux', 'deploy (uid 1000)', '[]', 'd', 'b1', 1, 1700000000000,
+             VALUES ('old', 'h1', 'old', 'deploy (uid 1000)', '[]', 'd', 'b1', 1, 1700000000000,
                 'running', 1);",
         )
         .unwrap();
@@ -2867,7 +2867,7 @@ fn a_version_9_file_gains_programs_and_old_rows_read_it_empty() {
         conn.execute_batch(
             "INSERT INTO install_runs (id, host_id, runtime, account, argv, argv_digest, binding,
                 root, started_ms, phase, seq, endpoint)
-             VALUES ('old', 'h1', 'tmux', 'deploy (uid 1000)', '[]', 'd', 'b1', 1, 1700000000000,
+             VALUES ('old', 'h1', 'old', 'deploy (uid 1000)', '[]', 'd', 'b1', 1, 1700000000000,
                 'held', 1, 'ops@web.example:22');",
         )
         .unwrap();
@@ -2886,7 +2886,7 @@ fn a_version_10_file_reads_programs_and_gains_no_step() {
         conn.execute_batch(
             "INSERT INTO install_runs (id, host_id, runtime, account, argv, argv_digest, binding,
                 root, started_ms, phase, seq, endpoint, programs)
-             VALUES ('old', 'h1', 'tmux', 'deploy (uid 1000)', '[]', 'd', 'b1', 1, 1700000000000,
+             VALUES ('old', 'h1', 'old', 'deploy (uid 1000)', '[]', 'd', 'b1', 1, 1700000000000,
                 'held', 1, 'ops@web.example:22', 'dnf|dnf5');",
         )
         .unwrap();
@@ -2908,7 +2908,7 @@ fn a_version_11_file_drops_the_unmarked_flag_and_keeps_its_rows() {
         conn.execute_batch(
             "INSERT INTO install_runs (id, host_id, runtime, account, argv, argv_digest, binding,
                 root, started_ms, phase, seq, endpoint, programs, unmarked)
-             VALUES ('old', 'h1', 'tmux', 'deploy (uid 1000)', '[]', 'd', 'b1', 1, 1700000000000,
+             VALUES ('old', 'h1', 'old', 'deploy (uid 1000)', '[]', 'd', 'b1', 1, 1700000000000,
                 'held', 1, 'ops@web.example:22', 'dnf|dnf5', 1);",
         )
         .unwrap();
@@ -2928,7 +2928,7 @@ fn a_version_13_file_swaps_elevate_for_recovery_and_old_rows_read_it_empty() {
         conn.execute_batch(
             "INSERT INTO install_runs (id, host_id, runtime, account, argv, argv_digest, binding,
                 root, started_ms, phase, seq, endpoint, programs, step_token, elevate)
-             VALUES ('old', 'h1', 'tmux', 'deploy (uid 1000)', '[]', 'd', 'b1', 1, 1700000000000,
+             VALUES ('old', 'h1', 'old', 'deploy (uid 1000)', '[]', 'd', 'b1', 1, 1700000000000,
                 'held', 1, 'ops@web.example:22', 'dnf|dnf5', '0123456789abcdef0123456789abcdef',
                 '/usr/bin/sudo|/usr/bin/env');",
         )

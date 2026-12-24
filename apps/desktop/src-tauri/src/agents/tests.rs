@@ -139,32 +139,24 @@ mod sessions {
     fn key(host: Option<&str>, id: &str) -> AgentKeyView {
         AgentKeyView {
             host_id: host.map(str::to_owned),
-            instance: "tmux:4242:1700000000".into(),
+            instance: format!("plain:{}", LaunchToken::from_bytes([1; 16]).as_str()),
             runtime_id: id.into(),
         }
     }
 
     #[test]
     fn a_key_goes_over_ipc_and_back_whole_and_a_bad_one_is_refused() {
-        for view in [
-            // A row of an agent on its own terminal, and a key an older version kept.
-            AgentKeyView {
-                instance: format!("plain:{}", LaunchToken::from_bytes([1; 16]).as_str()),
-                runtime_id: "pty".into(),
-                host_id: Some("web".into()),
-            },
-            key(None, "$2"),
-        ] {
+        for view in [key(Some("web"), "pty"), key(None, "pty")] {
             let session = SessionKey::try_from(view.clone()).unwrap();
             assert_eq!(AgentKeyView::from(&session), view);
         }
         for bad in [
             AgentKeyView {
                 instance: "screen:1".into(),
-                ..key(None, "$1")
+                ..key(None, "pty")
             },
-            key(None, "has space"),
-            key(Some(""), "$1"),
+            key(None, "$1"),
+            key(Some(""), "pty"),
         ] {
             assert_eq!(
                 SessionKey::try_from(bad).unwrap_err().code,

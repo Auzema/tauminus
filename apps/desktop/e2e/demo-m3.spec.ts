@@ -46,7 +46,6 @@ test("M3 demo adds a host and keeps its selected terminal through a 30-second ou
   await expect(step).toHaveText("Preflight");
   const facts = wizard.getByLabel("Preflight results");
   await expect(facts).toContainText("bash (login), zsh");
-  await expect(facts).not.toContainText(/tmux|herdr/iu);
   await wizard.getByRole("button", { name: "Continue" }).click();
   await expect(step).toHaveText("Choose environment");
   await wizard.getByRole("button", { name: "Default shell" }).click();

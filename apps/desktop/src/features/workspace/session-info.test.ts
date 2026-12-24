@@ -20,17 +20,6 @@ const homeProject: ProjectView = {
   home: true,
 };
 
-const herdrProject: ProjectView = {
-  id: "p-herdr",
-  host: "h1",
-  hostKnown: true,
-  path: "/srv/app",
-  name: "app",
-  origin: { kind: "herdr", space: "work" },
-  order: 0,
-  home: false,
-};
-
 const assignedProject: ProjectView = {
   id: "p-assigned",
   host: "h1",
@@ -180,18 +169,15 @@ describe("buildSessionInfo", () => {
     });
   });
 
-  it.each([herdrProject, assignedProject])(
-    "shows the project $name, which an earlier version added from a session, as added manually",
-    (project) => {
-      const info = buildSessionInfo({
-        tabName: "web",
-        hostId: "h1",
-        hostLabel: "web",
-        project,
-        projectId: project.id,
-        panes: [],
-      });
-      expect(info.projectOrigin).toBe("Added manually");
-    },
-  );
+  it("shows a project an earlier version added from a session as added manually", () => {
+    const info = buildSessionInfo({
+      tabName: "web",
+      hostId: "h1",
+      hostLabel: "web",
+      project: assignedProject,
+      projectId: assignedProject.id,
+      panes: [],
+    });
+    expect(info.projectOrigin).toBe("Added manually");
+  });
 });

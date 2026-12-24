@@ -59,29 +59,35 @@ test("a plain terminal records that it ends with its connection", async ({ page 
 });
 
 test("the close dialog focuses Cancel, and closing ends the session", async ({ page }) => {
-  const closes = async (text: string) => {
+  const closes = async (text: string, confirm: string) => {
     const dialog = await openCloseDialog(page);
     await expect(dialog.locator(".tm-dialog-foot").getByRole("button")).toHaveText([
       "Cancel",
-      "End process",
+      confirm,
     ]);
     await expect(dialog.getByRole("button", { name: "Cancel", exact: true })).toBeFocused();
-    await expect(dialog.getByRole("button", { name: "End process" })).toHaveClass(/tm-btn-danger/u);
+    await expect(dialog.getByRole("button", { name: confirm })).toHaveClass(/tm-btn-danger/u);
     await expect(dialog.getByText(text, { exact: true })).toBeVisible();
     // Nothing is kept on the host, so nothing offers it.
-    await expect(dialog).not.toContainText(/tmux|herdr|detach|reattach|keep/iu);
+    await expect(dialog).not.toContainText(/detach|reattach|keep/iu);
     return dialog;
   };
-  const ssh = await closes("This is a plain SSH session. Closing ends the remote process.");
+  const ssh = await closes(
+    "This is a plain SSH session. Closing ends the connection; the remote process is unverified.",
+    "End session",
+  );
   await ssh.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(ssh).toHaveCount(0);
   const before = await tabs(page).count();
-  await (await openCloseDialog(page)).getByRole("button", { name: "End process" }).click();
+  await (await openCloseDialog(page)).getByRole("button", { name: "End session" }).click();
   await expect(tabs(page)).toHaveCount(before - 1);
 
   await frame(page).project("Home").click();
   await expect(tabs(page)).toHaveCount(1);
-  const local = await closes("This is a local shell. Closing the tab ends its process.");
+  const local = await closes(
+    "This is a local shell. Closing the tab ends its process.",
+    "End process",
+  );
   await local.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(local).toHaveCount(0);
   await expect(tabs(page)).toHaveCount(1);
@@ -111,7 +117,7 @@ test("session info from the tab menu shows what an SSH and a local session survi
   await expect(close).toHaveClass(/tm-btn-secondary/u);
   await expect(close).toBeFocused();
   await expect(info).toContainText(/ends with its connection/iu);
-  await expect(info).not.toContainText(/tmux|herdr|keeps running/iu);
+  await expect(info).not.toContainText(/keeps running/iu);
   await page.keyboard.press("Escape");
   await expect(info).toHaveCount(0);
 

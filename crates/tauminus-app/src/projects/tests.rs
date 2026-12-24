@@ -396,7 +396,7 @@ async fn an_added_project_is_saved_named_after_its_folder_and_listed_after_home(
             r.web.clone(),
             "/srv/web",
             Some("  Site "),
-            ProjectOrigin::herdr("work").unwrap(),
+            ProjectOrigin::Manual,
         )
         .await
         .unwrap();

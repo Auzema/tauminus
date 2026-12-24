@@ -384,11 +384,10 @@ fn string_sequences_hide_their_content() {
         scan(b"\x1bPq#0\x1b]7501;state=working\x07"),
         vec![status(StatusState::Working)]
     );
-    // tmux's passthrough wrapper reaches the client unwrapped. Were it not,
-    // the doubled ESC abandons the DCS and the OSC inside is read, as a VT
+    // A doubled ESC abandons the DCS and the OSC inside is read, as a VT
     // parser reads it.
     assert_eq!(
-        scan(b"\x1bPtmux;\x1b\x1b]7501;state=idle\x07\x1b\\"),
+        scan(b"\x1bPwrap;\x1b\x1b]7501;state=idle\x07\x1b\\"),
         vec![status(StatusState::Idle)]
     );
 }

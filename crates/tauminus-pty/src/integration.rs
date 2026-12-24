@@ -399,7 +399,6 @@ mod tests {
             ("/bin/sh", None),
             ("/bin/dash", None),
             ("/usr/bin/nu", None),
-            ("/usr/bin/tmux", None),
         ] {
             assert_eq!(family(Path::new(program)), expected, "{program}");
         }

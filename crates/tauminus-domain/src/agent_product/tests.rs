@@ -102,7 +102,6 @@ fn no_alias_is_a_shell_or_an_interpreter() {
         "conhost",
         "wsl",
         "ssh",
-        "tmux",
     ] {
         assert_eq!(candidates(generic).count(), 0, "{generic}");
     }
