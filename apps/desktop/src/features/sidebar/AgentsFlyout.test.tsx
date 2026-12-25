@@ -18,6 +18,8 @@ import { Workbench } from "@/app/workbench.ts";
 import { Root } from "@/app/Root.tsx";
 import { fakeAgents } from "@/ipc/fake-agents.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
+import type { LiveSessionView } from "@/ipc/index.ts";
+import type { SessionClient } from "@/ipc/sessions.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeProjects } from "@/ipc/fake-projects.ts";
 import { fakeSettings } from "@/ipc/fake-settings.ts";
@@ -65,6 +67,7 @@ interface SetupOptions {
   readonly links?: HostLinkClient;
   /** Give the saved host a project, so it has a rail button (default true). */
   readonly hostProject?: boolean;
+  readonly sessions?: SessionClient;
 }
 
 async function setup(options: SetupOptions = {}) {
@@ -79,7 +82,7 @@ async function setup(options: SetupOptions = {}) {
   if (withProject) await projects.add({ host: saved.id, path: "/srv/api", name: "api" });
   const agents = fakeAgents;
   const app = new Workbench({
-    sessions: fakeSessions,
+    sessions: options.sessions ?? fakeSessions,
     projects,
     hosts,
     agentSessions: agents,
@@ -268,11 +271,55 @@ describe("opening a row from the Agents flyout", () => {
     await expect.element(fly).toBeVisible();
     const toasts: string[] = [];
     const off = app.onToast((m) => toasts.push(m));
-    await fly.getByRole("button", { name: /^pty/ }).click();
+    await fly.getByRole("button", { name: /^Claude Code\./u }).click();
     await settle();
     off();
     expect(toasts).toEqual(["This agent's terminal is closed."]);
     await expect.element(flyout()).toBeVisible();
+  });
+
+  it("closes only once the session of an agent with no pane is open", async () => {
+    let answer!: (list: LiveSessionView[] | Error) => void;
+    let held = false;
+    const list = () =>
+      !held
+        ? Promise.resolve([])
+        : new Promise<LiveSessionView[]>((resolve, reject) => {
+            answer = (result) => (result instanceof Error ? reject(result) : resolve(result));
+          });
+    const { app, agents } = await setup({
+      hostProject: false,
+      sessions: { ...fakeSessions, list },
+    });
+    held = true;
+    const key = agents.openPlain(startRequest);
+    await show(app);
+    await userEvent.click(agentsButton().element());
+    const fly = flyout();
+    await expect.element(fly).toBeVisible();
+    const toasts: string[] = [];
+    const off = app.onToast((m) => toasts.push(m));
+    await fly.getByRole("button", { name: /^Claude Code\./u }).click();
+    answer(new Error("The list did not come."));
+    await vi.waitFor(() => expect(toasts).toEqual(["The list did not come."]));
+    await expect.element(flyout()).toBeVisible();
+    await fly.getByRole("button", { name: /^Claude Code\./u }).click();
+    await expect.element(flyout()).toBeVisible();
+    answer([
+      {
+        id: "session-1",
+        kind: "local",
+        hostId: null,
+        outlives: false,
+        runsAgent: true,
+        agent: { key, cli: "claude-code", project: null, conversation: null },
+        end: null,
+        seen: false,
+      },
+    ]);
+    await vi.waitFor(() => expect(flyoutEl()).toBeNull());
+    off();
+    expect(app.workspace.activeTab?.kind).toBe("agent");
   });
 
   it("shows a row's menu button on hover or focus, as the reference does", async () => {

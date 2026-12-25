@@ -14,8 +14,10 @@ import {
 } from "@/features/workspace/workspace.ts";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
 import { cliName } from "@/features/agents/agents-list.ts";
+import { agentKeyId } from "@/ipc/agents.ts";
 import { SessionCommandError } from "@/ipc/index.ts";
 import type {
+  AgentKeyView,
   LiveSessionView,
   LoadedWorkspaceView,
   PaneLaunchSpec,
@@ -1099,6 +1101,7 @@ export class SavedWorkspaces {
       this.#stopSaving?.();
       const held = this.#heldWorkspace !== undefined;
       this.#heldWorkspace = undefined;
+      this.#layout += 1;
       this.#app.workspace.leaveLayout(keepTerminalOnSwitch);
       this.#app.workspace.restoreNamedRatios(loaded.workspace.tabs);
       // A named workspace starts its own sessions.
@@ -1177,7 +1180,103 @@ export class SavedWorkspaces {
     return reuse;
   }
 
+  /** Shows the tab of the pane that holds the agent `key`. False when no tab has it. O(P). */
+  showAgent(key: AgentKeyView): boolean {
+    const held = this.#app.agentActivity.agentPane(key);
+    if (held) this.#showPane(held.tab.id, held.pane);
+    return held !== undefined;
+  }
+
+  #showPane(tabId: string, pane: PaneId): void {
+    this.#app.tabs.showTab(tabId);
+    this.#app.workspace.focusPane(pane);
+  }
+
+  /** The agents being given a tab, so a second click waits for the first. */
+  readonly #reopening = new Map<string, Promise<boolean>>();
+
+  /** Counts the layouts given up: one switched away from or closed takes no late tab. */
+  #layout = 0;
+
+  /**
+   * Shows the agent `key`, which no tab has, on the session it runs. Never
+   * starts a process. False when it could not; the toast says why.
+   */
+  reopenAgent(key: AgentKeyView): Promise<boolean> {
+    const id = agentKeyId(key);
+    let opening = this.#reopening.get(id);
+    if (!opening) {
+      opening = this.#reopenAgent(key).finally(() => this.#reopening.delete(id));
+      this.#reopening.set(id, opening);
+    }
+    return opening;
+  }
+
+  async #reopenAgent(key: AgentKeyView): Promise<boolean> {
+    const layout = this.#layout;
+    let list: readonly LiveSessionView[];
+    try {
+      list = (await this.#sessions.list?.()) ?? [];
+      // A pane still opening an agent there does not know its key yet.
+      await Promise.all(
+        this.#creating()
+          .filter(({ spec }) => {
+            return spec.kind === "plain-agent" && !spec.key && spec.hostId === key.hostId;
+          })
+          .map((terminal) => terminal.waitForOpenOrPrompt()),
+      );
+    } catch (error) {
+      if (layout === this.#layout) this.#app.toast(messageOf(error), { kind: "error" });
+      return false;
+    }
+    if (layout !== this.#layout) return false;
+    if (this.showAgent(key)) return true;
+    const id = agentKeyId(key);
+    const one = list.find((s) => s.end === null && s.agent && agentKeyId(s.agent.key) === id);
+    if (!one) {
+      this.#app.toast("This agent's terminal is closed.");
+      return false;
+    }
+    // A second pane on a session takes it from the first.
+    const { workspace } = this.#app;
+    for (const tab of workspace.getSnapshot().tabs) {
+      const pane = paneIds(tab.root).find((p) => workspace.terminal(p)?.keptSession === one.id);
+      if (pane === undefined) continue;
+      this.#showPane(tab.id, pane);
+      return true;
+    }
+    // Another workspace may have left its pane running.
+    const kept = workspace
+      .getRetainedTerminals()
+      .find(({ terminal }) => terminal.keptSession === one.id);
+    const name = kept && workspace.paneName(kept.paneId);
+    // A terminal tab's name is not the agent's.
+    const tabName = kept?.tab.kind === "agent" ? kept.tab.name : undefined;
+    const opened = workspace.openTemplate(
+      {
+        kind: "pane",
+        spec: this.#liveAgent(one, undefined),
+        session: one.id,
+        ...(name && { name }),
+      },
+      { host: one.hostId, project: one.agent?.project ?? HOME_PROJECT, kind: "agent" },
+      {
+        ...(tabName !== undefined && { name: tabName }),
+        ...(kept?.tab.folder !== undefined && { folder: kept.tab.folder }),
+      },
+      kept && (() => kept.paneId),
+    );
+    const tab = workspace.activeTab;
+    if (!opened.ok || !tab) {
+      this.#app.say(opened);
+      return false;
+    }
+    this.#showPane(tab.id, tab.focused);
+    return true;
+  }
+
   dispose(): void {
+    this.#layout += 1;
     this.#workspaceClient = undefined;
     this.#stopSaving?.();
   }

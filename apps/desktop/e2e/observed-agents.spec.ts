@@ -123,7 +123,9 @@ test("shows each run once beside a managed session and focuses the right pane by
   ]);
   const region = agents(page);
   // The managed row keeps its actions; each observed run is one row, panes apart.
-  await expect(region.getByRole("button", { name: /^Actions for release-notes/ })).toHaveCount(1);
+  await expect(region.getByRole("button", { name: "Actions for Codex", exact: true })).toHaveCount(
+    1,
+  );
   const observedRows = region.getByRole("button", { name: /found in terminal/ });
   await expect(observedRows).toHaveCount(3);
   await expect(
@@ -216,7 +218,9 @@ async function shoot(
     await shot(page, `observed-terminal-${width}-${colorScheme}`);
     await phone.getByRole("button", { name: /^Agents/ }).click();
     await expect(page.getByRole("button", { name: /found in terminal/ })).toHaveCount(4);
-    await expect(page.getByRole("button", { name: /^Actions for release-notes/ })).toHaveCount(1);
+    await expect(page.getByRole("button", { name: "Actions for Codex", exact: true })).toHaveCount(
+      1,
+    );
     expect(await f.sideOverflow()).toBe(0);
     await shot(page, `observed-agents-${width}-${colorScheme}`);
     if (width === 390) {

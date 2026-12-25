@@ -107,6 +107,8 @@ function PaletteDialog({
 
   const projects = useSyncExternalStore(shell.projects.subscribe, shell.projects.getSnapshot);
   const names = useSyncExternalStore(shell.tabNames.subscribe, shell.tabNames.getSnapshot);
+  // Passed on, not read inside: a pane can be renamed with no tab name changing.
+  const agentNames = useSyncExternalStore(shell.tabNames.subscribe, shell.tabNames.getAgentNames);
   const agentList = useSyncExternalStore(shell.agentSessions?.subscribe ?? noSubscribe, () =>
     shell.agentSessions?.getSnapshot(),
   );
@@ -135,6 +137,7 @@ function PaletteDialog({
     openAgent,
     agentList,
     { selectedProject, open: openTaskWorktrees },
+    agentNames,
   );
   return <PaletteSearch {...{ shell, scoped, recent, noteRecent, commands, projectStatus }} />;
 }

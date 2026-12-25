@@ -801,8 +801,10 @@ rebound.
 - Several sessions of one agent are several rows.
 - Clicking a row switches to that session: it focuses the pane that holds it,
   even when that pane is disconnected or its agent has ended. With no such pane
-  it says "This agent's terminal is closed." It never starts a new agent. It
-  does not expand the project in the Hosts tree, and the row is not
+  it opens a tab on the agent's running session. Only when that session is known
+  to be over it says "This agent's terminal is closed."; when the sessions
+  cannot be listed or the tab cannot open, it says why. It never starts a new
+  agent. It does not expand the project in the Hosts tree, and the row is not
   highlighted.
 - A host that lost its connection keeps its rows, with the last known result
   marked stale. Connection errors show apart and never replace the work
