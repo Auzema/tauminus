@@ -18,6 +18,7 @@
 //!   (default `claude-code=claude,codex=codex`; on Windows `codex.cmd`).
 //! - `TAUMINUS_OBSERVER_RUNS`: normal and delayed starts per CLI (10).
 //! - `TAUMINUS_OBSERVER_INTEGRATION`: `on`, `off` or `both` (`both`).
+//! - `TAUMINUS_OBSERVER_SHELL`: on Linux, `bash` or `pwsh` (`bash`).
 //! - `TAUMINUS_OBSERVER_CYCLES`: open and close cycles (100).
 //!
 //! A second test, `the_observer_costs_little`, measures what the switch
@@ -210,14 +211,18 @@ impl Lab {
             vec!["-NoLogo".to_owned(), "-NoProfile".to_owned()],
         );
         #[cfg(target_os = "linux")]
-        let (program, args) = (
-            "bash",
-            vec![
-                "--noprofile".to_owned(),
-                "--norc".to_owned(),
-                "-i".to_owned(),
-            ],
-        );
+        let (program, args) = match std::env::var("TAUMINUS_OBSERVER_SHELL").as_deref() {
+            Ok("pwsh") => ("pwsh", vec!["-NoLogo".to_owned(), "-NoProfile".to_owned()]),
+            Ok("bash") | Err(_) => (
+                "bash",
+                vec![
+                    "--noprofile".to_owned(),
+                    "--norc".to_owned(),
+                    "-i".to_owned(),
+                ],
+            ),
+            Ok(other) => panic!("TAUMINUS_OBSERVER_SHELL: bash or pwsh, not {other}"),
+        };
         LocalShell {
             program: Some(program.into()),
             args,
@@ -274,8 +279,14 @@ impl Lab {
         // The shell's prompt, and nothing in front of it.
         let start = Instant::now();
         loop {
-            let ready = !pane.output.lock().unwrap().is_empty()
-                && self.read(&pane) == ForegroundRead::NoForeground;
+            // `pwsh` drops keys typed before its first prompt.
+            let shown = {
+                let output = pane.output.lock().unwrap();
+                !output.is_empty()
+                    && (shell.program.as_deref() != Some("pwsh")
+                        || output.windows(3).any(|w| w == b"PS "))
+            };
+            let ready = shown && self.read(&pane) == ForegroundRead::NoForeground;
             if ready {
                 break;
             }
