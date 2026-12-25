@@ -351,9 +351,11 @@ settings and grants are untouched, since the observer never writes them.
 On Linux the probe reads the terminal's foreground process group. PowerShell
 has no job control, so what `pwsh` runs stays in the shell's own group; there
 the probe reads the processes in that group below the shell instead (#1152).
-As on Windows, an agent beside a background job of that shell (`&`) then
-reads as another process and gets no new row. So does an agent inside such a
-job, which runs below a `pwsh -s` host.
+As on Windows, an agent beside a background job of that shell (`&`,
+`Start-Job` or a program in a `Start-ThreadJob`) then reads as another process
+and gets no new row. So does an agent inside a `&` or `Start-Job` job, which
+runs below a `pwsh -s` host. `Start-ThreadJob` has no such host, so an agent
+in one reads as in front and can get the badge.
 
 The observer reads only after evidence: an attach, a reconnect, an accepted
 submit, an OSC 133 boundary or a fresh interactive mode change, within a
@@ -475,12 +477,43 @@ slot can say, each still read from the product's own `--help`:
 - **Positional prompts.** Qwen Code answers a prompt given as its first
   argument and exits unless `-i` asks for the session. Every other product
   seeds its session with one.
+- **Linux process evidence** (#1130). A Linux process whose executable is at
+  no catalog path says less: omp, goose and Kiro sit in `~/.local/bin`, which
+  other programs share, and Hermes and Aider run as Python. A slot names what
+  the adapter must see beside the file name: a file of the product's own the
+  process keeps open (`/proc/<pid>/fd`, by path; no file is opened), the
+  console script Python runs, links followed, in an environment made for that
+  package alone, or, for Hermes, its installer's own Python running the
+  installer's inline launcher. A binary without its file open yet is another
+  program, and a later probe of the burst reads it again.
 
 Windows paths ignore case, so the Windows adapter matches entry points with
 ASCII case folded; Linux keeps case. A product's own children of the same
 product, as Gemini CLI restarting Node with more memory or Oh My Pi's
 supervised worker, are part of its run: Windows stops at the first agent it
 meets, and Linux counts only the outermost agent of a product.
+
+A one-shot command counts behind options too (#1154): the options a slot
+lists as taking a value are skipped with it, and one not listed is read with
+and without a value, where a command found either way makes the run one-shot.
+A prompt that Cline or Qwen Code answers counts only as the first argument,
+since behind an unlisted option it cannot be told from a value.
+
+On Windows an unverified program with a product's file name may be a shim,
+as Scoop's is. The walk looks below it for that product only, and reads
+another process when it finds none. Bun is not walked, and the process trees
+of real Scoop, Volta and Bun shims were not checked.
+
+`Start-Process claude` leaves the agent a child of the pane's shell with its
+screen in another window. The walk skips a child whose console is hosted by
+another process than the shell's
+(`NtQueryInformationProcess(ProcessConsoleHostProcess)`). The host of a
+PowerShell background job (`Start-Job`, `&`) is skipped the same way, with
+what runs in it: it has a hidden console of its own, as measured with
+PowerShell 7.7.1 and Windows PowerShell 5.1. Limits: a child with no console,
+as a graphical program has, or whose console cannot be read is still taken as
+the pane's. So is a program run by `Start-ThreadJob`, which has no host: it
+is a direct child of the shell on the shell's console.
 
 ### WSL
 

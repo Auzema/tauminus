@@ -16,8 +16,9 @@ use tauminus_domain::agent_product::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
     Agent(AgentProduct, Run),
-    /// Something an agent may run below: a shell, a shim's `cmd.exe`, or
-    /// Node running Codex's script, whose native child is the agent.
+    /// Something an agent may run below: a shell, a shim's `cmd.exe`, an
+    /// unverified program with a product's file name on Windows, or Node
+    /// running Codex's script, whose native child is the agent.
     Wrapper,
     Other,
 }

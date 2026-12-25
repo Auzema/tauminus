@@ -928,6 +928,33 @@ async fn the_posix_script_follows_npm_links_without_running_them() {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
+/// What this machine's own `PATH` gives, one line per installation, for the Linux and macOS rows
+/// of `docs/testing/agents` (#1130). Starts no agent CLI: no version check runs either, so a
+/// version here is from files alone.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "reads the agent CLIs installed on this machine; run with --ignored --nocapture"]
+#[expect(
+    clippy::print_stdout,
+    reason = "the inventory is the output, read with --nocapture"
+)]
+async fn the_installed_agent_clis() {
+    let argv = scripts::agents_argv(OsFamily::Posix);
+    let output = tokio::process::Command::new(&argv[0])
+        .args(&argv[1..])
+        .output()
+        .await
+        .unwrap();
+    assert!(output.status.success());
+    let found = parse(&output.stdout, OsFamily::Posix).unwrap();
+    for install in agent_inventory::resolve(&found, &[], OsFamily::Posix) {
+        println!(
+            "{:?}; source {:?}; version {:?}; paths {:?}; target {:?}",
+            install.identity, install.source, install.version, install.paths, install.target
+        );
+    }
+}
+
 /// Unix only: a link whose target's directory is gone is missing, one behind a directory the
 /// account cannot search is denied, a loop is unknown, and what runs a file is told by the
 /// program its first line names, not by text anywhere in that line.

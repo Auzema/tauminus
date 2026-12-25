@@ -1118,35 +1118,73 @@ pub(crate) fn reaches_network(path: &str) -> io::Result<bool> {
     Ok(share_links::resolve(path, &links)? == Place::Network)
 }
 
-/// The volume serial, file index, size, last write time and creation time
-/// of the regular file `path` leads to once its links are followed. The
-/// path is walked through handles as [`reaches_network`] walks it, nothing
-/// on a network share is opened, and every number is read from the handle
-/// the walk ended on (#1136).
-pub(crate) fn resolved_file_stamp(path: &str) -> io::Result<[u64; 5]> {
+/// Opens the regular file `path` leads to once its links are followed, for
+/// reading and sharing reads only: while the handle is open nothing can
+/// write, replace, rename or delete the file. The path is walked through
+/// handles as [`reaches_network`] walks it, so nothing on a network share is
+/// opened by such a path. A drive letter mapped to a share is opened, and
+/// refused by the place its handle is in (#1144).
+///
+/// With it come the path that handle is at, without links, and the file's
+/// volume and id.
+pub(crate) fn hold_resolved_file(path: &str) -> io::Result<(File, PathBuf, String)> {
+    let network = || {
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the path leads to a network share, or to a place that could not be checked",
+        )
+    };
     let links = HandleLinks::default();
     let Place::Local { root, names } = share_links::resolve(path, &links)? else {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "a link here leads to a network share, or to a place that could not be checked",
-        ));
+        return Err(network());
     };
-    let file = links.entry(&root, &names)?;
+    let Some((name, parent)) = names.split_last() else {
+        return Err(io::Error::other("expected a regular file"));
+    };
+    let file = relative_open(
+        &links.entry(&root, parent)?,
+        OsStr::new(name),
+        GENERIC_READ,
+        FILE_OPEN,
+        FILE_NON_DIRECTORY_FILE,
+        FILE_SHARE_READ,
+        Path::new(path),
+    )
+    .map_err(|error| io::Error::other(error.to_string()))?;
     let metadata = file.metadata()?;
     if is_reparse(&metadata) || !metadata.is_file() {
         return Err(io::Error::other("expected a regular file"));
     }
-    let info = handle_information(&file)?;
-    let (volume, index_high, index_low) = info.identity();
-    let wide = |high: u32, low: u32| (u64::from(high) << 32) | u64::from(low);
-    Ok([
-        u64::from(volume),
-        wide(index_high, index_low),
-        wide(info.file_size_high, info.file_size_low),
-        // FILETIME is its low half, then its high half.
-        wide(info.last_write_time[1], info.last_write_time[0]),
-        wide(info.creation_time[1], info.creation_time[0]),
-    ])
+    let real = final_path(&file)?;
+    if real.as_os_str().to_string_lossy().starts_with(r"\\?\UNC\") {
+        return Err(network());
+    }
+    let id = file_id(&file)?;
+    Ok((file, normal_path(&real), id))
+}
+
+/// The volume serial and file id of `file`: 128 bits, as `ReFS` needs, or the
+/// 64-bit index where the file system has no such id (FAT).
+fn file_id(file: &File) -> io::Result<String> {
+    use windows_sys::Win32::Storage::FileSystem::{FILE_ID_INFO, FileIdInfo};
+    let mut info = FILE_ID_INFO::default();
+    let len = u32::try_from(size_of::<FILE_ID_INFO>()).map_err(io::Error::other)?;
+    #[allow(unsafe_code, reason = "read the open file's 128-bit id")]
+    // SAFETY: file is live and info is a FILE_ID_INFO of the stated size.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileIdInfo.cast_unsigned(),
+            (&raw mut info).cast(),
+            len,
+        )
+    };
+    if ok != 0 {
+        let id = u128::from_le_bytes(info.FileId.Identifier);
+        return Ok(format!("{:x}:{id:x}", info.VolumeSerialNumber));
+    }
+    let (volume, high, low) = handle_information(file)?.identity();
+    Ok(format!("i{volume:x}:{high:x}:{low:x}"))
 }
 
 /// Reads links for the share walk through handles. Each name is opened

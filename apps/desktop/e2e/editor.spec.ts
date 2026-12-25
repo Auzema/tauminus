@@ -390,22 +390,26 @@ test("Markdown switches between source, split and preview, remembers it, and kee
     element.scrollTop = element.scrollHeight / 2;
   });
   await expect.poll(() => preview.evaluate((element) => element.scrollTop)).toBeGreaterThan(200);
-  const top = await scroller.evaluate((element) => {
-    const firstShown = [...element.querySelectorAll(".cm-line")].find(
-      (line) => line.getBoundingClientRect().top >= element.getBoundingClientRect().top,
-    );
-    return firstShown?.textContent ?? "";
-  });
-  const part = /Part (\d+)/u.exec(top)?.[1];
-  expect(part).toBeDefined();
-  // The heading of that part is near the top of the preview.
-  const heading = preview.getByRole("heading", { name: `Part ${part}`, exact: true });
+  // The first part heading the source shows is at the same height in the preview. The
+  // source's first visible line may be a blank or text line, as soft wrap moves it.
+  const firstPart = () =>
+    scroller.evaluate((element) => {
+      const top = element.getBoundingClientRect().top;
+      for (const line of element.querySelectorAll(".cm-line")) {
+        const name = /^## (Part \d+)$/u.exec(line.textContent)?.[1];
+        const offset = line.getBoundingClientRect().top - top;
+        if (name && offset >= 0) return { name, offset };
+      }
+      throw new Error("the source shows no part heading");
+    });
   await expect
     .poll(async () => {
+      const { name, offset } = await firstPart();
+      const heading = preview.getByRole("heading", { name, exact: true });
       const [h, p] = await Promise.all([heading.boundingBox(), preview.boundingBox()]);
-      return Math.abs(h!.y - p!.y);
+      return Math.abs(h!.y - p!.y - offset);
     })
-    .toBeLessThan(120);
+    .toBeLessThan(40); // Under half of a part, which is 83 px high in the preview.
 
   // Preview only, and still so after a reload.
   await view("Preview").click();

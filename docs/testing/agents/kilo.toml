@@ -20,3 +20,12 @@ source = "npm @kilocode/cli"
 inventory = { outcome = "blocked", detail = "not run on Linux: the host check runs in the desktop app, which this measurement did not start (#1130)" }
 presence = { outcome = "blocked", detail = "the Linux adapter finds the run in a plain pane in 260 to 386 ms, also behind sleep 1, sees its exit 21 to 317 ms after Ctrl+C, and never counts --help (#1130); the passive observer (#1046) was measured on Linux with Claude Code and Codex only" }
 activity = { outcome = "blocked", detail = "no activity source has passed the shared checks yet (#1047, #1050); shown as Unknown" }
+
+[[run]]
+os = "Ubuntu 24.04 LTS on WSL2, Linux 6.18.58.1"
+date = "2026-12-25"
+version = "7.11.3"
+source = "npm @kilocode/cli"
+inventory = { outcome = "pass", detail = "confirmed by its npm entry point; version 7.11.3 from the package metadata, source npm; kilo and kilocode are one install; the host check's own script, run on Linux without the desktop app (the_installed_agent_clis, 2026-12-25)" }
+presence = { outcome = "blocked", detail = "the passive observer has not been measured on this install yet (#1130). kilo attach to a local kilo serve opens the same session" }
+activity = { outcome = "blocked", detail = "no status report from start to Ctrl+C with no prompt sent in 20 s, nor in 45 s of kilo attach" }

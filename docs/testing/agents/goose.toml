@@ -20,3 +20,12 @@ source = "install script, ~/.local/bin/goose"
 inventory = { outcome = "blocked", detail = "not run on Linux: the host check runs in the desktop app, which this measurement did not start (#1130)" }
 presence = { outcome = "blocked", detail = "never a run on Linux: the catalog has no Linux path for ~/.local/bin/goose yet (#1130)" }
 activity = { outcome = "blocked", detail = "no activity source has passed the shared checks yet (#1047, #1050); shown as Unknown" }
+
+[[run]]
+os = "Ubuntu 24.04 LTS on WSL2, Linux 6.18.58.1"
+date = "2026-12-25"
+version = "1.64.0"
+source = "install script, ~/.local/bin/goose"
+inventory = { outcome = "unsupported", detail = "found, but only its name speaks for it, so the check says inconclusive, with version and source unknown: ~/.local/bin/goose is a plain binary in a folder other programs share, and the check has no version resource to read on Linux; the host check's own script, run on Linux without the desktop app (the_installed_agent_clis, 2026-12-25)" }
+presence = { outcome = "pass", detail = "in a local bash pane with shell integration the passive observer showed a row in 20 of 20 starts, 10 typed and 10 behind a 2.5 s sleep; typed starts p50 1714 ms, max 2813 ms, late ones p50 2000 ms, max 2585 ms, with builds running on the machine; the row went within 23 ms of the prompt; --help, --version and echo gave none; the observer lab (#1046), 2026-12-25. Run as goose session with a local provider set by environment. It is told by its log ~/.local/state/goose/logs/cli/<day>/<start>.log, which it keeps open. The first-run question about usage data turns on no terminal mode" }
+activity = { outcome = "blocked", detail = "OSC 7501 reports idle natively under app=goose in goose session with a local provider and no prompt sent, and nothing on the first-run question; working, needs-input, done and error need a prompt, so not every state has passed (#1130)" }

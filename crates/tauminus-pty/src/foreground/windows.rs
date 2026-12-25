@@ -55,6 +55,13 @@ const DRIVE_FIXED: u32 = 3;
 /// `STATUS_INFO_LENGTH_MISMATCH`: the buffer was too small.
 const STATUS_INFO_LENGTH_MISMATCH: i32 = 0xC000_0004_u32.cast_signed();
 
+/// `ProcessConsoleHostProcess`: the id of the process that hosts a
+/// process's console, with flags in its two low bits.
+const CONSOLE_HOST: i32 = 49;
+
+/// Set in that value when the process is a client of a console.
+const CONSOLE_CLIENT: usize = 1;
+
 /// The first Windows build whose `ConPTY` was seen passing a CLI's mode
 /// switches through.
 const PASSTHROUGH_BUILD: u32 = 26_300;
@@ -113,6 +120,7 @@ impl System for Win32 {
             created,
             image,
             command_line,
+            console: process.console(),
         })
     }
 
@@ -121,19 +129,18 @@ impl System for Win32 {
         if let Some(&known) = cache.get(image) {
             return known;
         }
-        let product = on_fixed_drive(image)
+        // Nothing read is not remembered: an update may be replacing the file.
+        let (name, company) = on_fixed_drive(image)
             .then(|| version_strings(image))
-            .flatten()
-            .and_then(|(product, company)| {
-                // The version resources the observed products' slots name.
-                evidence::observed()
-                    .find(|(_, presence)| {
-                        presence
-                            .signer
-                            .is_some_and(|s| s.product_name == product && s.company == company)
-                    })
-                    .map(|(id, _)| id)
-            });
+            .flatten()?;
+        // The version resources the observed products' slots name.
+        let product = evidence::observed()
+            .find(|(_, presence)| {
+                presence
+                    .signer
+                    .is_some_and(|s| s.product_name == name && s.company == company)
+            })
+            .map(|(id, _)| id);
         if cache.len() >= SIGNED_CACHE {
             cache.clear();
         }
@@ -297,6 +304,30 @@ impl Process {
             let slice = unsafe { std::slice::from_raw_parts(text.Buffer, units) };
             return Ok(String::from_utf16_lossy(slice));
         }
+    }
+
+    /// The process that hosts this one's console. `None` when it has none
+    /// or the query failed.
+    #[expect(
+        unsafe_code,
+        reason = "NtQueryInformationProcess writes one usize owned by this frame"
+    )]
+    fn console(&self) -> Option<u32> {
+        use windows_sys::Wdk::System::Threading::NtQueryInformationProcess;
+        let mut host = 0_usize;
+        // SAFETY: the handle is open and `host` is a live value of the size given.
+        let status = unsafe {
+            NtQueryInformationProcess(
+                self.0,
+                CONSOLE_HOST,
+                (&raw mut host).cast::<c_void>(),
+                u32::try_from(size_of::<usize>()).ok()?,
+                std::ptr::null_mut(),
+            )
+        };
+        (status >= 0 && host & CONSOLE_CLIENT != 0)
+            .then(|| u32::try_from(host & !3).ok())
+            .flatten()
     }
 
     fn raw(&self) -> HANDLE {

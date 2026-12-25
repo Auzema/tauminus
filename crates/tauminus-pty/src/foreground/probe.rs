@@ -14,9 +14,12 @@
 //! by parent once. For each root it checks that the shell is still the one
 //! its session started (the same creation time), then looks only at the
 //! shell's descendants, and of those only at what can lead to an agent: a
-//! shell, `cmd.exe` running a shim, or Node running a catalog entry point.
+//! shell, `cmd.exe` running a shim, a launcher with a product's file name,
+//! or Node running a catalog entry point.
 //! A child counts only when it was created no earlier than its parent, so a
-//! parent id that the system reused never adopts an older process.
+//! parent id that the system reused never adopts an older process, and only
+//! on the shell's own console: `Start-Process` gives a program a window of
+//! its own and `Start-Job` a hidden one, which are not this pane.
 //!
 //! A process is an agent only by evidence beyond its name: its image is a
 //! catalog native entry point, or a `claude.exe` whose version resource
@@ -25,7 +28,8 @@
 //! `codex.exe` it starts carries the identity. A one-shot invocation
 //! (`--help`, `--version`, `claude -p`, `codex exec` and the other commands
 //! that do not open the interactive session) is another process, as is a
-//! same-name program with no such evidence.
+//! same-name program with no such evidence, unless that very product runs
+//! below it: then it is a launcher, as Scoop's shims are.
 //!
 //! The shell's children decide the read: none is [`ForegroundRead::NoForeground`];
 //! exactly one chain that ends in one verified agent, beside nothing else,
@@ -39,6 +43,7 @@
 //! [`ProcessIdentity`] of a verified agent.
 
 use std::collections::HashMap;
+use std::fmt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
@@ -80,7 +85,7 @@ pub(crate) enum Refused {
 }
 
 /// What one inspection of a live process found.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Inspected {
     /// The process's creation time, which with its id survives id reuse.
     pub created: u64,
@@ -88,6 +93,18 @@ pub(crate) struct Inspected {
     pub image: String,
     /// Its command line, when asked for.
     pub command_line: Option<String>,
+    /// The id of the process that hosts its console, where it has one.
+    pub console: Option<u32>,
+}
+
+/// Without the image path and the command line, which can hold a prompt.
+impl fmt::Debug for Inspected {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Inspected")
+            .field("created", &self.created)
+            .field("console", &self.console)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The system calls a read needs. One process list per batch.
@@ -149,8 +166,8 @@ impl<S: System> Probe<S> {
         if !tree.has(shell.pid) {
             return ForegroundRead::Unavailable(Unavailable::RootUnknown);
         }
-        match self.system.inspect(shell.pid, false) {
-            Ok(found) if found.created == shell.created => {}
+        let console = match self.system.inspect(shell.pid, false) {
+            Ok(found) if found.created == shell.created => found.console,
             // The id now names another process: the shell ended.
             Ok(_) | Err(Refused::Gone) => {
                 return ForegroundRead::Unavailable(Unavailable::RootUnknown);
@@ -159,10 +176,11 @@ impl<S: System> Probe<S> {
                 return ForegroundRead::Unavailable(Unavailable::AccessDenied);
             }
             Err(Refused::Failed) => return ForegroundRead::Failed(ReadFailure::Identity),
-        }
+        };
         let mut walk = Walk {
             system: &self.system,
             tree,
+            console,
             budget: MAX_INSPECTED,
         };
         let found = walk.children(shell.pid, shell.created, 0);
@@ -257,6 +275,8 @@ enum Found {
 struct Walk<'a, S> {
     system: &'a S,
     tree: &'a Tree,
+    /// The console of the pane's shell.
+    console: Option<u32>,
     budget: usize,
 }
 
@@ -292,7 +312,7 @@ impl<S: System> Walk<'_, S> {
             Err(Refused::Gone) => return None,
             Err(refused) => return Some(Found::Refused(refused)),
         };
-        if inspected.created < parent_created {
+        if !self.child(&inspected, parent_created) {
             return None;
         }
         let arguments = inspected
@@ -322,7 +342,12 @@ impl<S: System> Walk<'_, S> {
                     // starting.
                     Found::Other
                 } else {
-                    combine(below)
+                    match combine(below) {
+                        // An unverified Claude Code whose MCP server is
+                        // Codex is no launcher of Codex.
+                        Found::Agent(product, ..) if !may_launch(name, product) => Found::Other,
+                        found => found,
+                    }
                 }
             }
         })
@@ -334,11 +359,21 @@ impl<S: System> Walk<'_, S> {
         }
         self.budget -= 1;
         match self.system.inspect(pid, false) {
-            Ok(inspected) if inspected.created < parent_created => None,
+            Ok(inspected) if !self.child(&inspected, parent_created) => None,
             Err(Refused::Gone) => None,
             // Unreadable or not: some process runs there.
             Ok(_) | Err(_) => Some(()),
         }
+    }
+
+    /// Whether `inspected` is a real child, on the pane's console. One whose
+    /// console is not known counts.
+    fn child(&self, inspected: &Inspected, parent_created: u64) -> bool {
+        let elsewhere = matches!(
+            (self.console, inspected.console),
+            (Some(ours), Some(theirs)) if ours != theirs
+        );
+        inspected.created >= parent_created && !elsewhere
     }
 }
 
@@ -378,7 +413,7 @@ fn interesting(name: &str) -> bool {
 
 /// A Windows shell, which runs what is typed as its children.
 fn windows_shell(name: &str) -> bool {
-    matches!(name, "cmd.exe" | "powershell.exe" | "pwsh.exe")
+    matches!(name, "cmd.exe" | "powershell.exe" | "pwsh.exe" | "nu.exe")
 }
 
 /// A POSIX shell built for Windows (Git Bash, MSYS2, Cygwin). Git Bash's
@@ -395,13 +430,27 @@ fn posix_shell(name: &str) -> bool {
 /// Whether identifying a process of this list name needs its arguments:
 /// Node, and the native images the observed products' slots name.
 fn wants_arguments(name: &str) -> bool {
-    name == "node.exe" || agent_images().iter().any(|image| image == name)
+    name == "node.exe" || agent_image(name)
+}
+
+/// Whether an observed product's binary has this list name.
+fn agent_image(name: &str) -> bool {
+    agent_images().iter().any(|(image, _)| image == name)
+}
+
+/// Whether a wrapper of this list name may have started `product`: any
+/// but a program with only other products' file names.
+fn may_launch(name: &str, product: AgentProduct) -> bool {
+    !agent_image(name)
+        || agent_images()
+            .iter()
+            .any(|(image, owner)| image == name && *owner == product)
 }
 
 /// The file names of the observed products' native entry points and
 /// signed binaries, lowercase, from their evidence slots.
-fn agent_images() -> &'static [String] {
-    static IMAGES: OnceLock<Vec<String>> = OnceLock::new();
+fn agent_images() -> &'static [(String, AgentProduct)] {
+    static IMAGES: OnceLock<Vec<(String, AgentProduct)>> = OnceLock::new();
     IMAGES.get_or_init(|| {
         let mut images = Vec::new();
         for (product, presence) in evidence::observed() {
@@ -412,9 +461,9 @@ fn agent_images() -> &'static [String] {
                 .filter_map(|entry| entry.path.rsplit('/').next())
                 .chain(presence.signer.map(|signer| signer.image));
             for name in names {
-                let name = name.to_ascii_lowercase();
-                if !images.contains(&name) {
-                    images.push(name);
+                let image = (name.to_ascii_lowercase(), product);
+                if !images.contains(&image) {
+                    images.push(image);
                 }
             }
         }
@@ -451,7 +500,8 @@ fn identify(
         // this machine's process tree.
         _ if posix_shell(name) && !lower.contains(r"\windows\system32\") => Kind::Wrapper,
         "node.exe" => node(rest),
-        _ if launcher(name) => Kind::Wrapper,
+        // An unverified program with a product's name may be its shim.
+        _ if launcher(name) || agent_image(name) => Kind::Wrapper,
         _ => Kind::Other,
     }
 }

@@ -24,11 +24,15 @@
 //! processes in that group below the shell; none is the prompt. A
 //! background job it started is one of them, so an agent beside it cannot
 //! be told apart, as in the Windows walk, and one below the job's host
-//! (`pwsh -s`) is not in front.
+//! (`pwsh -s`) is not in front. `Start-ThreadJob` has no host, so an agent
+//! in one reads as in front.
 //!
 //! A member is an agent only by evidence beyond its name: its executable
 //! is where the catalog says a vendor's installer or package puts the
-//! product's native binary, or Node runs a catalog script that is the session. A one-shot
+//! product's native binary, Node runs a catalog script that is the session,
+//! or the process shows what the product's slot names
+//! ([`ProcessEvidence`], #1130): a file of its own it keeps open, or the
+//! script or launcher its Python runs. A one-shot
 //! invocation is another process. Exactly one agent, with every other
 //! member running below it (its tools) or a wrapper it runs below (a shell
 //! script, Node starting Codex), is a [`ForegroundRead::Candidate`]. Any
@@ -45,7 +49,8 @@
 //! Ctrl+Z and `bg` leave the agent alive, and only its exit wait or a later
 //! prompt with no such process ends its run.
 //!
-//! Command lines are read only for interpreters and agents, checked here
+//! Command lines are read only for interpreters and agents, and the paths of
+//! open files only for a binary of a product's name; both are checked here
 //! and then dropped: no path, argument or process id leaves this module
 //! except as the opaque [`ProcessIdentity`] of a verified agent.
 
@@ -56,8 +61,8 @@ use tauminus_app::ports::{
     ExitCallback, ExitWatch, ExitWatchError, ForegroundProbe, ForegroundRead, ObserverCapability,
     ProbeRoot, ProcessIdentity, ReadFailure, Unavailable,
 };
-use tauminus_domain::agent_product::evidence;
-use tauminus_domain::agent_product::{AgentProduct, EntryKind, by_entry_point};
+use tauminus_domain::agent_product::evidence::{self, ProcessEvidence};
+use tauminus_domain::agent_product::{AgentProduct, EntryKind, EntryPoint, by_entry_point};
 
 use super::identity::{Kind, Run, agent, launcher, node, observed, verified_read};
 use super::roots::{RootLease, Roots, Shell};
@@ -142,6 +147,9 @@ pub(crate) trait ProcFs: Send + Sync + 'static {
     /// script as `node .../node_modules/.bin/<name>`, a link to it. `None`
     /// when it cannot be resolved; the path is then read as given.
     fn resolve(&self, pid: u32, path: &str) -> Option<String>;
+
+    /// The files it has open, by path; none is opened or read.
+    fn open_files(&self, pid: u32) -> Result<Vec<String>, Refused>;
 
     /// Registers a one-shot wait for `process` to exit.
     fn watch(
@@ -322,6 +330,7 @@ impl<P: ProcFs> GroupProbe<P> {
             &executable,
             || self.fs.arguments(pid),
             |path| self.fs.resolve(pid, path),
+            || self.fs.open_files(pid),
         )
     }
 }
@@ -412,6 +421,7 @@ fn identify(
     executable: &str,
     arguments: impl FnOnce() -> Result<Vec<String>, Refused>,
     resolve: impl FnOnce(&str) -> Option<String>,
+    open_files: impl FnOnce() -> Result<Vec<String>, Refused>,
 ) -> Result<Kind, Refused> {
     let name = executable.rsplit('/').next().unwrap_or_default();
     // A catalog native entry point: a vendor installer's release or a
@@ -420,6 +430,24 @@ fn identify(
     if let Some((product, _)) = native {
         let arguments = arguments()?;
         return Ok(agent(product, arguments.get(1..).unwrap_or_default()));
+    }
+    // A name in a shared folder proves nothing: the product's own file must
+    // be open too.
+    if let Some((product, own)) = processes().find_map(|(product, evidence)| match evidence {
+        ProcessEvidence::OpenFile { image, file } if image == name => Some((product, file)),
+        _ => None,
+    }) {
+        if !open_files()?.iter().any(|file| lies_at(file, own)) {
+            return Ok(Kind::Other);
+        }
+        let arguments = arguments()?;
+        return Ok(agent(product, arguments.get(1..).unwrap_or_default()));
+    }
+    let python = name
+        .strip_prefix("python")
+        .is_some_and(|v| v.bytes().all(|b| b.is_ascii_digit() || b == b'.'));
+    if python {
+        return Ok(python_run(executable, &arguments()?, resolve));
     }
     Ok(match name {
         // A script the user ran, which an agent may run below.
@@ -452,6 +480,50 @@ fn identify(
         _ if launcher(name) => Kind::Wrapper,
         _ => Kind::Other,
     })
+}
+
+/// What Python is with these arguments: a product by its slot's evidence, or
+/// any other script, module or code.
+fn python_run(
+    executable: &str,
+    arguments: &[String],
+    resolve: impl FnOnce(&str) -> Option<String>,
+) -> Kind {
+    let (found, after) = match arguments.get(1..).unwrap_or_default() {
+        [isolated, inline, code, after @ ..] if isolated == "-I" && inline == "-c" => {
+            let found = processes().find(|(_, evidence)| {
+                matches!(evidence, ProcessEvidence::PythonInline { interpreter, line }
+                    if lies_at(executable, interpreter) && code.lines().any(|l| l == *line))
+            });
+            (found, after)
+        }
+        [script, after @ ..] if !script.starts_with('-') => {
+            let Some(real) = resolve(script) else {
+                return Kind::Other;
+            };
+            let found = processes().find(|(_, evidence)| {
+                matches!(evidence, ProcessEvidence::PythonScript(scripts)
+                    if scripts.iter().any(|own| lies_at(&real, own)))
+            });
+            (found, after)
+        }
+        _ => return Kind::Other,
+    };
+    found.map_or(Kind::Other, |(product, _)| agent(product, after))
+}
+
+/// The observed products whose slot says what their Linux process shows.
+fn processes() -> impl Iterator<Item = (AgentProduct, ProcessEvidence)> {
+    evidence::observed().filter_map(|(product, presence)| Some((product, presence.process?)))
+}
+
+/// Whether `path` ends with `pattern`, an [`EntryPoint`] path.
+fn lies_at(path: &str, pattern: &'static str) -> bool {
+    EntryPoint {
+        kind: EntryKind::Native,
+        path: pattern,
+    }
+    .matches(path)
 }
 
 /// Whether `pwsh`'s options, which end at its script or command, start it in

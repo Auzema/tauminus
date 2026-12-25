@@ -377,12 +377,13 @@ impl AgentInventory for PreflightInventory {
             let Some(current) = self.0.local_agent_probe(cli).await else {
                 return false;
             };
-            // The path, version, the file this very path leads to now and
-            // the stamps of both files, as the grant recorded them: a
-            // retargeted shim, or a file replaced or rewritten at the same
-            // path, needs a new review (#1042 W7, #1136). The launch checks
-            // the stamps once more right before the spawn.
-            let binding = policy::binding(&current, found).await;
+            // The path, version, the file this very path leads to now, the
+            // program that gets the flags and the stamps of every file on
+            // the way, as the grant recorded them: a retargeted shim, or a
+            // file replaced or rewritten at the same path, needs a new review
+            // (#1042 W7, #1136, #1144). The launch checks the stamps once
+            // more and holds the files until the program has loaded.
+            let binding = policy::binding(&current, cli, found).await;
             policy::verified(&current, cli).as_ref() == Some(found)
                 && policy::granted(store, cli, found, binding.as_ref()).await
         })
@@ -787,6 +788,7 @@ impl TryFrom<AgentStartView> for StartRequest {
 }
 
 pub(crate) mod policy;
+mod program;
 
 /// Capture the link under the host book lock.
 async fn launch_link(

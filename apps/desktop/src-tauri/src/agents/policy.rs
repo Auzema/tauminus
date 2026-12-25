@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Only this native path can mint a device-local grant.
+use super::program::{self, Program};
 use super::{AgentsState, StartRequest, found_agent};
 use crate::ipc::{CommandError, ErrorCode};
 use crate::preflight::PreflightState;
@@ -31,12 +32,13 @@ struct Policy {
     /// until it is reviewed again.
     #[serde(default)]
     targets: BTreeMap<String, String>,
-    /// The stamps of the files each selected tool's path and target led to
-    /// when it was granted, by id (#1136). A file replaced or rewritten at
-    /// the same path no longer matches. A policy saved before this field
-    /// grants nothing until it is reviewed again.
+    /// What a launch of each selected tool starts and the stamps of its
+    /// files when it was granted, by id (#1144). A file replaced or rewritten
+    /// at the same path no longer matches. A policy saved before this field,
+    /// with stamps of another form in `stamps`, grants nothing until it is
+    /// reviewed again.
     #[serde(default)]
-    stamps: BTreeMap<String, Stamps>,
+    programs: BTreeMap<String, Program>,
 }
 
 impl Policy {
@@ -44,29 +46,19 @@ impl Policy {
     fn binding(&self, id: &str) -> Option<Binding> {
         Some(Binding {
             target: self.targets.get(id)?.clone(),
-            stamps: self.stamps.get(id)?.clone(),
+            program: self.programs.get(id)?.clone(),
         })
     }
 }
 
-/// [`tauminus_pty::file_stamp`] of the two files a launch runs through.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct Stamps {
-    /// The file the tool's path leads to with its links followed: the shim
-    /// itself, or the program.
-    entry: String,
-    /// The file the scan read that path leads to: the shim's target, or the
-    /// program again.
-    target: String,
-}
-
 /// What a grant binds besides the tool's path and version, and what a
 /// launch must find again: the file the scan read that very path leads to,
-/// and the stamps of both files (#1042 W7, #1136).
+/// and the program that gets the flags, with the stamps of every file on the
+/// way to it (#1042 W7, #1136, #1144).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Binding {
     target: String,
-    stamps: Stamps,
+    program: Program,
 }
 
 #[derive(Serialize, Type, PartialEq)]
@@ -98,7 +90,8 @@ enum YoloExclusionView {
     /// A release Tauminus has not verified for YOLO yet.
     UnverifiedVersion,
     /// The scan could not read which file its path leads to, so a grant
-    /// could not tell when a shim starts leading elsewhere (#1042 W7).
+    /// could not tell when a shim starts leading elsewhere (#1042 W7), or
+    /// the program that file starts could not be found and read (#1144).
     UnknownTarget,
 }
 
@@ -178,26 +171,22 @@ pub(super) fn target(inventory: &HostInventory, found: &FoundAgent) -> Option<St
         .map(str::to_owned)
 }
 
-/// The stamps of `entry` and `target` as they are now, or `None` when
-/// either cannot be read. Blocking: run it off the async runtime.
-fn read_stamps(entry: &str, target: &str) -> Option<Stamps> {
-    Some(Stamps {
-        entry: tauminus_pty::file_stamp(entry).ok()?,
-        target: tauminus_pty::file_stamp(target).ok()?,
-    })
-}
-
 /// What a grant of `found` would bind now: the target the scan in
-/// `inventory` read for its path, and the stamps of the files as they are
+/// `inventory` read for its path, and the program they start as its files are
 /// now. `None` when any of them cannot be read: such a tool is never
 /// granted.
-pub(super) async fn binding(inventory: &HostInventory, found: &FoundAgent) -> Option<Binding> {
+pub(super) async fn binding(
+    inventory: &HostInventory,
+    cli: AgentCli,
+    found: &FoundAgent,
+) -> Option<Binding> {
     let target = target(inventory, found)?;
     let (entry, file) = (found.executable.clone(), target.clone());
-    let stamps = tauri::async_runtime::spawn_blocking(move || read_stamps(&entry, &file))
-        .await
-        .ok()??;
-    Some(Binding { target, stamps })
+    let program =
+        tauri::async_runtime::spawn_blocking(move || program::resolve(cli, &entry, &file))
+            .await
+            .ok()??;
+    Some(Binding { target, program })
 }
 
 pub(super) async fn granted(
@@ -225,15 +214,31 @@ pub(super) struct Pinned {
 }
 
 impl Pinned {
+    /// A grant of `program` for the tool's `path`, with no policy behind it.
+    #[cfg(all(test, windows))]
+    pub(super) fn of(path: &str, program: Program) -> Self {
+        Self {
+            path: path.to_owned(),
+            binding: Binding {
+                target: path.to_owned(),
+                program,
+            },
+        }
+    }
+
     /// The tool's path the grant is for: the launch's executable.
     pub(super) fn path(&self) -> &str {
         &self.path
     }
 
-    /// Whether the files the grant bound are still at their paths,
-    /// unchanged. Blocking.
-    pub(super) fn holds(&self) -> bool {
-        read_stamps(&self.path, &self.binding.target).as_ref() == Some(&self.binding.stamps)
+    /// The program the launch starts in place of that path.
+    pub(super) fn program(&self) -> &Program {
+        &self.binding.program
+    }
+
+    /// The environment that program expects from the script it replaces.
+    pub(super) fn env(&self) -> Vec<(&'static str, String)> {
+        program::env(&self.binding.program)
     }
 }
 
@@ -310,7 +315,7 @@ async fn snapshot(
         };
         let reason = match blocker {
             Some(blocker) => blocker.into(),
-            None => match binding(&inventory, &found).await {
+            None => match binding(&inventory, cli, &found).await {
                 Some(bound) => {
                     bindings.insert(cli.id().to_owned(), bound);
                     available.push(YoloToolView {
@@ -424,9 +429,9 @@ pub(crate) async fn agent_set_host_mode(
             .iter()
             .map(|(id, binding)| (id.clone(), binding.target.clone()))
             .collect();
-        policy.stamps = bound
+        policy.programs = bound
             .into_iter()
-            .map(|(id, binding)| (id, binding.stamps))
+            .map(|(id, binding)| (id, binding.program))
             .collect();
     }
     policy.enabled = enabled;

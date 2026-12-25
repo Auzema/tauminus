@@ -68,7 +68,7 @@ const INPUT_QUEUE: usize = 64;
 /// still in the PTY before reporting the exit.
 const EXIT_DRAIN: Duration = Duration::from_millis(200);
 
-pub use file_stamp::file_stamp;
+pub use file_stamp::{HeldFile, hold_file};
 pub use integration::ShellIntegration;
 pub use local_fs::{
     LocalCopyStage, LocalProjectFs, TransferDirectory, create_download_stage,

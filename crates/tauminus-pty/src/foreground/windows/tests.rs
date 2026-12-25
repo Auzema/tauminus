@@ -152,6 +152,95 @@ fn waits_dropped_while_their_processes_exit_fire_at_most_once() {
     assert!(fired_total > 0);
 }
 
+/// A drop during the callback returns only once the callback has.
+#[test]
+fn dropping_a_wait_waits_for_its_running_callback() {
+    let system = Win32::default();
+    let mut child = cmd("ping -n 30 127.0.0.1 >nul");
+    let (entered, running) = mpsc::channel();
+    let (release, held) = mpsc::channel::<()>();
+    let (done, finished) = mpsc::channel();
+    let left = done.clone();
+    let watch = system
+        .watch(
+            identity(&system, &child),
+            Box::new(move || {
+                entered.send(()).unwrap();
+                // Bounded, so a failing test cannot hang on the drop.
+                let _ = held.recv_timeout(WAIT);
+                let _ = left.send("callback");
+            }),
+        )
+        .unwrap();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    running.recv_timeout(WAIT).expect("the callback runs");
+    let dropper = std::thread::spawn(move || {
+        drop(watch);
+        let _ = done.send("drop");
+    });
+    assert!(
+        finished.recv_timeout(QUIET).is_err(),
+        "the drop returned while the callback ran"
+    );
+    release.send(()).unwrap();
+    assert_eq!(finished.recv_timeout(WAIT), Ok("callback"));
+    assert_eq!(finished.recv_timeout(WAIT), Ok("drop"));
+    dropper.join().unwrap();
+}
+
+#[test]
+fn a_failed_version_read_is_not_remembered() {
+    let system = Win32::default();
+    let windows = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_owned());
+    let missing = format!("{windows}\\no-such-dir\\claude.exe");
+    assert_eq!(system.signed_product(&missing), None);
+    assert!(system.signed.lock().unwrap().is_empty());
+    // A resource that was read and names another product is.
+    let cmd = format!("{windows}\\System32\\cmd.exe");
+    assert_eq!(system.signed_product(&cmd), None);
+    assert_eq!(system.signed.lock().unwrap().get(&cmd), Some(&None));
+}
+
+/// A child shares its parent's console; a program started with one of its
+/// own, as `Start-Process` does, has another.
+#[tokio::test]
+async fn a_console_is_shared_with_children_and_with_no_other_window() {
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+    let system = Win32::default();
+    // A console with no window to flash on the screen.
+    let start = || {
+        Command::new("cmd.exe")
+            .args(["/d", "/c", "ping -n 30 127.0.0.1 >nul"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .unwrap()
+    };
+    let console = |pid| system.inspect(pid, false).ok()?.console;
+    let (mut one, mut two) = (start(), start());
+    let started = std::time::Instant::now();
+    let (ping, other) = loop {
+        let list = system.processes().unwrap();
+        let ping = list
+            .iter()
+            .find(|p| p.parent == one.id() && p.name.eq_ignore_ascii_case("ping.exe"));
+        if let Some(ping) = ping
+            && let (Some(ping), Some(other)) = (console(ping.pid), console(two.id()))
+        {
+            break (ping, other);
+        }
+        assert!(started.elapsed() < WAIT, "no ping on a console");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(console(one.id()), Some(ping));
+    assert_ne!(other, ping);
+    for child in [&mut one, &mut two] {
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+}
+
 #[test]
 fn only_a_vendor_signed_claude_is_claude_code() {
     let system = Win32::default();

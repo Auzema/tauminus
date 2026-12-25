@@ -15,7 +15,7 @@ const EXCLUSION: Record<YoloExcludedView["reason"], (version: string | null) => 
   noApprovalMode: () => "No approval-free mode",
   unknownVersion: () => "Version unknown",
   unverifiedVersion: (version) => (version ?? "This version") + " not verified for YOLO",
-  unknownTarget: () => "Its file could not be read",
+  unknownTarget: () => "The program it starts could not be checked",
 };
 
 function exclusion(tool: YoloExcludedView): string {

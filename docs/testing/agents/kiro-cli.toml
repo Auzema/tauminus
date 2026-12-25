@@ -20,3 +20,12 @@ source = "install script, ~/.local/bin/kiro-cli"
 inventory = { outcome = "blocked", detail = "not run on Linux: the host check runs in the desktop app, which this measurement did not start (#1130)" }
 presence = { outcome = "blocked", detail = "never a run on Linux: the catalog has no Linux path for ~/.local/bin/kiro-cli yet (#1130)" }
 activity = { outcome = "blocked", detail = "no activity source has passed the shared checks yet (#1047, #1050); shown as Unknown" }
+
+[[run]]
+os = "Ubuntu 24.04 LTS on WSL2, Linux 6.18.58.1"
+date = "2026-12-25"
+version = "kiro-cli 3.14.0"
+source = "install script, ~/.local/bin/kiro-cli"
+inventory = { outcome = "unsupported", detail = "found, but only its name speaks for it, so the check says inconclusive, with version and source unknown: ~/.local/bin/kiro-cli is a plain binary in a folder other programs share, and the check has no version resource to read on Linux; the host check's own script, run on Linux without the desktop app (the_installed_agent_clis, 2026-12-25)" }
+presence = { outcome = "blocked", detail = "the Linux adapter names it in 20 of 20 starts by ~/.local/share/kiro-cli/data.sqlite3, which it keeps open, but its sign-in question turns on no terminal mode, so the passive observer showed no row: 9 of 10 typed starts got the badge, and none of 10 behind a 2.5 s sleep; a row needs its own screen, which needs an account; no wrong row and no row from --help, --version or echo; the observer lab (#1046), 2026-12-25" }
+activity = { outcome = "blocked", detail = "no status report from start to Ctrl+C with no prompt sent; the session needs an account" }

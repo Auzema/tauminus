@@ -236,14 +236,21 @@ test("keeps the command palette stable on long empty searches and restores keybo
   await expect(query).toBeFocused();
   await expect(dialog.getByRole("option").first()).toBeVisible();
   await expect(dialog).toHaveCSS("height", "520px");
+  // Layout position, which the opening animation does not move.
+  const top = () => dialog.evaluate((el: HTMLElement) => el.offsetTop);
+  const openedAt = await top();
   const longQuery = "nomatch".repeat(70);
   await query.fill(longQuery);
   await expect(dialog.getByText(/No command or project matches/)).toBeVisible();
-  await expect(dialog).toHaveCSS("height", "520px");
+  // The sheet fits its results: it gives up height at the bottom and stays in place.
+  const height = () => dialog.evaluate((el: HTMLElement) => el.offsetHeight);
+  expect(await height()).toBeLessThan(520);
+  expect(await top()).toBe(openedAt);
   await expect(query).toHaveValue(longQuery);
   expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
   await query.fill("");
   await expect(dialog.getByRole("option").first()).toBeVisible();
+  await expect(dialog).toHaveCSS("height", "520px");
   await query.press("Escape");
   await expect(dialog).toBeHidden();
   await expect(opener).toBeFocused();

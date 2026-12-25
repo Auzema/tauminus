@@ -53,9 +53,19 @@ impl Fake {
                 created,
                 image: image.to_owned(),
                 command_line: Some(command_line),
+                console: Some(1),
             }),
         );
         self
+    }
+
+    /// Gives `pid` the console `host` hosts.
+    fn console(&self, pid: u32, host: Option<u32>) {
+        let mut processes = self.processes.lock().unwrap();
+        let Some(Ok(process)) = processes.get_mut(&pid) else {
+            panic!("no process {pid}");
+        };
+        process.console = host;
     }
 
     fn refuse(&self, pid: u32, refused: Refused) {
@@ -263,6 +273,106 @@ fn a_same_name_program_or_an_interpreter_is_another_process() {
 }
 
 #[test]
+fn a_standalone_codex_is_a_candidate_with_and_without_bin() {
+    const RELEASE: &str =
+        r"C:\Users\Me\.codex\packages\standalone\releases\0.175.0-x86_64-pc-windows-msvc";
+    for image in ["bin\\codex.exe", "codex.exe"] {
+        let fake = Arc::new(Fake::new());
+        let (probe, lease) = probe_with_shell(&fake);
+        fake.add(300, 100, 30, &format!("{RELEASE}\\{image}"), "");
+        assert_eq!(read(&probe, &lease), candidate("codex", 300, 30), "{image}");
+    }
+}
+
+#[test]
+fn an_agent_below_nu_or_a_same_name_launcher_is_found() {
+    for wrapper in [
+        r"C:\Program Files\nu\bin\nu.exe",
+        r"C:\Users\me\scoop\shims\claude.exe",
+    ] {
+        let fake = Arc::new(Fake::new());
+        let (probe, lease) = probe_with_shell(&fake);
+        fake.add(200, 100, 20, wrapper, "");
+        assert_eq!(
+            read(&probe, &lease),
+            ForegroundRead::OtherProcess,
+            "{wrapper}"
+        );
+        fake.add(300, 200, 30, CLAUDE, "");
+        assert_eq!(
+            read(&probe, &lease),
+            candidate("claude-code", 300, 30),
+            "{wrapper}"
+        );
+        // Something else below it is another process.
+        fake.remove(300);
+        fake.add(301, 200, 31, r"C:\Windows\System32\PING.EXE", "");
+        assert_eq!(
+            read(&probe, &lease),
+            ForegroundRead::OtherProcess,
+            "{wrapper}"
+        );
+    }
+}
+
+/// An unverified `claude.exe` with Codex as its MCP server is not Codex.
+#[test]
+fn another_product_below_a_same_name_program_is_not_its_run() {
+    let fake = Arc::new(Fake::new());
+    let (probe, lease) = probe_with_shell(&fake);
+    fake.add(200, 100, 20, r"C:\tools\claude.exe", "");
+    fake.add(300, 200, 30, CODEX, "mcp-server");
+    assert_eq!(read(&probe, &lease), ForegroundRead::OtherProcess);
+}
+
+/// `Start-Process claude`: a child of the shell in a window of its own.
+#[test]
+fn an_agent_on_another_console_is_not_in_this_pane() {
+    let fake = Arc::new(Fake::new());
+    let (probe, lease) = probe_with_shell(&fake);
+    fake.add(300, 100, 30, CLAUDE, "");
+    fake.console(300, Some(2));
+    assert_eq!(read(&probe, &lease), ForegroundRead::NoForeground);
+    // It does not hide the pane's own agent.
+    fake.add(400, 100, 40, CODEX, "");
+    assert_eq!(read(&probe, &lease), candidate("codex", 400, 40));
+    // A console that could not be read counts as the pane's.
+    fake.remove(400);
+    fake.console(300, None);
+    assert_eq!(read(&probe, &lease), candidate("claude-code", 300, 30));
+}
+
+/// `Start-Job { claude }`: the job's host has a hidden console of its own.
+#[test]
+fn an_agent_in_a_powershell_background_job_is_not_in_front() {
+    let fake = Arc::new(Fake::new());
+    let (probe, lease) = probe_with_shell(&fake);
+    fake.add(200, 100, 20, PWSH, r"-s -NoLogo -NoProfile -wd C:\work");
+    fake.add(300, 200, 30, CLAUDE, "");
+    fake.console(200, Some(2));
+    fake.console(300, Some(2));
+    assert_eq!(read(&probe, &lease), ForegroundRead::NoForeground);
+    fake.add(400, 100, 40, CODEX, "");
+    assert_eq!(read(&probe, &lease), candidate("codex", 400, 40));
+}
+
+#[test]
+fn an_inspected_process_prints_no_path_or_argument() {
+    let inspected = Inspected {
+        created: 7,
+        image: CLAUDE.to_owned(),
+        command_line: Some("claude \"a private prompt\"".to_owned()),
+        console: None,
+    };
+    let printed = format!("{inspected:?}");
+    assert!(printed.contains("created: 7"), "{printed}");
+    assert!(
+        !printed.contains("prompt") && !printed.contains("claude"),
+        "{printed}"
+    );
+}
+
+#[test]
 fn one_shot_invocations_are_one_shot_reads_never_candidates() {
     for (image, arguments) in [
         (CLAUDE, "--version"),
@@ -274,6 +384,12 @@ fn one_shot_invocations_are_one_shot_reads_never_candidates() {
         (CLAUDE, "doctor"),
         (CLAUDE, "update"),
         (CLAUDE, "--bg fix it"),
+        (CLAUDE, "--model opus mcp serve"),
+        (CLAUDE, "-cp \"query\""),
+        (CODEX, "-m gpt-5 exec \"fix the bug\""),
+        (CODEX, "--profile work exec x"),
+        (CODEX, "-c k=v app-server"),
+        (CODEX, "--sandbox read-only review"),
         (CODEX, "exec \"fix the bug\""),
         (CODEX, "e hi"),
         (CODEX, "--version"),
@@ -308,6 +424,10 @@ fn one_shot_invocations_are_one_shot_reads_never_candidates() {
         (CODEX, "fork"),
         (CODEX, "-p work"),
         (CODEX, "\"explain exec\""),
+        (CODEX, "-m gpt-5 resume"),
+        (CODEX, "--profile review"),
+        (CODEX, "-- exec"),
+        (CLAUDE, "-c"),
     ] {
         let fake = Arc::new(Fake::new());
         let (probe, lease) = probe_with_shell(&fake);

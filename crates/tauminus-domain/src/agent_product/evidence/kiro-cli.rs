@@ -52,9 +52,16 @@ pub(super) static EVIDENCE: Evidence = Evidence {
                 "help",
             ],
             values: &[],
+            takes_value: &[],
+            switches: "",
             prompt: Prompt::Interactive,
         },
         signer: None,
+        // Its store (seen with 3.14.0 on Linux).
+        process: Some(ProcessEvidence::OpenFile {
+            image: "kiro-cli",
+            file: "kiro-cli/data.sqlite3",
+        }),
         node: NodeRole::None,
         launchers: &[],
         retitles: false,
@@ -146,14 +153,28 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             ),
         ],
     }),
-    results: &[Outcome {
-        os: Platform::Windows,
-        os_version: "11 Pro 10.0.26300",
-        version: "3.13.0",
-        inventory: Verdict::Native("found by the app's host scan (#1099)"),
-        presence: Verdict::Native(
-            "found in real PowerShell panes on ConPTY in 388 ms, and after a delayed start; never for --help; exit seen on Ctrl+C (#1070)",
-        ),
-        activity: Verdict::Blocked("activity evidence is #1049's; Unknown until then"),
-    }],
+    results: &[
+        Outcome {
+            os: Platform::Windows,
+            os_version: "11 Pro 10.0.26300",
+            version: "3.13.0",
+            inventory: Verdict::Native("found by the app's host scan (#1099)"),
+            presence: Verdict::Native(
+                "found in real PowerShell panes on ConPTY in 388 ms, and after a delayed start; never for --help; exit seen on Ctrl+C (#1070)",
+            ),
+            activity: Verdict::Blocked("activity evidence is #1049's; Unknown until then"),
+        },
+        Outcome {
+            os: Platform::Linux,
+            os_version: "Ubuntu 24.04 on WSL2",
+            version: "3.14.0",
+            inventory: Verdict::Unsupported("found by name only: a plain binary in ~/.local/bin"),
+            presence: Verdict::Blocked(
+                "named in 20 of 20 starts, but its sign-in question gives the badge only; a row needs an account (#1130)",
+            ),
+            activity: Verdict::Blocked(
+                "no status report with no prompt sent; prompts need an account (#1130)",
+            ),
+        },
+    ],
 };

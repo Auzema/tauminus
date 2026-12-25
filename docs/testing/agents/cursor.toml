@@ -20,3 +20,12 @@ source = "install script, ~/.local/share/cursor-agent"
 inventory = { outcome = "blocked", detail = "not run on Linux: the host check runs in the desktop app, which this measurement did not start (#1130)" }
 presence = { outcome = "unsupported", detail = "never a run on Linux: its process is not dumpable, so /proc/<pid>/exe is denied and the read is AccessDenied (#1130)" }
 activity = { outcome = "blocked", detail = "no activity source has passed the shared checks yet (#1047, #1050); shown as Unknown" }
+
+[[run]]
+os = "Ubuntu 24.04 LTS on WSL2, Linux 6.18.58.1"
+date = "2026-12-25"
+version = "2026.12.23-045d656"
+source = "install script, ~/.local/share/cursor-agent"
+inventory = { outcome = "unsupported", detail = "found, but only its name speaks for it, so the check says inconclusive, with version and source unknown: cursor-agent and agent are one install and lead to ~/.local/share/cursor-agent/versions/<release>/cursor-agent, a path the catalog does not have; the host check's own script, run on Linux without the desktop app (the_installed_agent_clis, 2026-12-25)" }
+presence = { outcome = "unsupported", detail = "never a run on Linux: 1.5 s after a start its /proc/<pid>/exe is denied, as before" }
+activity = { outcome = "blocked", detail = "no status report from start to Ctrl+C with no prompt sent in 20 s" }

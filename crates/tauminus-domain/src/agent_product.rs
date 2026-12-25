@@ -755,8 +755,11 @@ static CATALOG: [Profile; 18] = [
             ),
             native("node_modules/@openai/codex/vendor/x86_64-pc-windows-msvc/bin/codex.exe"),
             native("node_modules/@openai/codex/vendor/aarch64-pc-windows-msvc/bin/codex.exe"),
-            // The standalone installer's release (Linux, 0.154.0).
+            // The standalone installer's release (Linux, 0.154.0; Windows,
+            // 0.175.0, whose older layout has no `bin`).
             native(".codex/packages/standalone/releases/{release}/bin/codex"),
+            native(".codex/packages/standalone/releases/{release}/bin/codex.exe"),
+            native(".codex/packages/standalone/releases/{release}/codex.exe"),
             // The Linux x64 package's binary (`npm pack`, 0.154.0).
             native(
                 "node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex",

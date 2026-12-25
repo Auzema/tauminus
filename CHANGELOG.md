@@ -22,6 +22,15 @@ and this project adheres to
   - On Windows a terminal still ends with the app
     ([#1143](https://github.com/KKloudTarus/tauminus/issues/1143)).
 
+### Security
+
+- YOLO starts the exact program you granted, such as Codex's native binary,
+  instead of the npm launcher that finds it, and checks its contents right
+  before it starts. On Windows nothing can swap it in between. Grants from
+  earlier versions need a new review, and a tool started by a wrapper script,
+  a version manager's shim or a mapped network drive is no longer offered YOLO
+  ([#1144](https://github.com/KKloudTarus/tauminus/issues/1144)).
+
 ### Removed
 
 - The tmux and Herdr integrations
@@ -45,9 +54,19 @@ and this project adheres to
 - Reloading the window no longer ends the terminals in it. Each tab shows its
   running session again, with its screen, title, folder and command blocks.
   The scrollback above the screen comes back only in a terminal that is kept.
+- Tauminus now shows Aider, goose, Hermes Agent and Oh My Pi started by hand in
+  a local terminal on Linux, and marks the tab of a Kiro CLI that asks you to
+  sign in. Another program of the same name in `~/.local/bin` is not taken for
+  one
+  ([#1130](https://github.com/KKloudTarus/tauminus/issues/1130)).
 - Tauminus now shows an agent CLI started from `pwsh` in a local terminal on
-  Linux. An agent inside a background job of that shell is not shown
+  Linux. An agent inside a `&` or `Start-Job` job of that shell is not shown
   ([#1152](https://github.com/KKloudTarus/tauminus/issues/1152)).
+- On Windows, Tauminus now shows Codex installed by its own installer, and an
+  agent CLI started from Nushell or through a launcher of the same name. An
+  agent opened in a window of its own (`Start-Process`) no longer marks the
+  pane it was started from
+  ([#1154](https://github.com/KKloudTarus/tauminus/issues/1154)).
 - Closing an SSH, Mosh or Telnet tab says that the connection ends and the
   remote process is unverified, instead of promising that the process ends.
   For a terminal that is kept on its host it says that the process ends

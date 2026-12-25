@@ -34,6 +34,9 @@ use super::group::{ProcFs, Refused, Stat};
 /// path and the options before a command.
 const MAX_ARGUMENTS: u64 = 64 * 1024;
 
+/// The most open files looked at: a run opens its own early, in low slots.
+const MAX_FILES: usize = 256;
+
 /// How often a wait without a pidfd looks at its process.
 pub(crate) const FALLBACK: Duration = Duration::from_millis(500);
 
@@ -91,6 +94,20 @@ impl ProcFs for Procfs {
             .into_os_string()
             .into_string()
             .ok()
+    }
+
+    fn open_files(&self, pid: u32) -> Result<Vec<String>, Refused> {
+        Ok(fs::read_dir(format!("/proc/{pid}/fd"))
+            .map_err(|e| refused(&e))?
+            .take(MAX_FILES)
+            .filter_map(|entry| {
+                fs::read_link(entry.ok()?.path())
+                    .ok()?
+                    .into_os_string()
+                    .into_string()
+                    .ok()
+            })
+            .collect())
     }
 
     fn watch(

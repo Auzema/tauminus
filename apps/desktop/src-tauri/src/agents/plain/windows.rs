@@ -1030,6 +1030,43 @@ impl Terminator for StopFirst {
     }
 }
 
+/// Keeps the files of a launch held until its session ends (#1144): an
+/// interpreter opens its script by name some time after it has started.
+#[cfg(windows)]
+pub(super) struct Holding {
+    _files: Vec<tauminus_pty::HeldFile>,
+    inner: Box<dyn Terminator>,
+}
+
+#[cfg(windows)]
+impl Holding {
+    pub(super) fn new(files: Vec<tauminus_pty::HeldFile>, inner: Box<dyn Terminator>) -> Self {
+        Self {
+            _files: files,
+            inner,
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Terminator for Holding {
+    fn terminate(&self) {
+        self.inner.terminate();
+    }
+
+    fn kill(&self) {
+        self.inner.kill();
+    }
+
+    fn foreground(&self) -> tauminus_app::ports::Foreground {
+        self.inner.foreground()
+    }
+
+    fn probe_root(&self) -> Option<tauminus_app::ports::ProbeRoot> {
+        self.inner.probe_root()
+    }
+}
+
 /// Connects to the stop pipe at `pipe` with only the rights its access
 /// list grants, [`STOP_ACCESS`]; elsewhere, as in the tests on Linux, a
 /// file opened for writing stands in for it. Whether it connected.
@@ -2425,6 +2462,132 @@ mod tests {
         assert!(run_remote(&launch, &std::env::temp_dir()).success());
     }
 
+    /// Opens a YOLO launch of `program`, as its grant holds it, in `folder`.
+    #[cfg(windows)]
+    async fn open_granted(
+        program: &crate::agents::program::Program,
+        folder: &std::path::Path,
+    ) -> Result<tauminus_app::ports::TerminalStream, CommandError> {
+        use tauminus_domain::{HostRef, OsFamily, TerminalSize};
+        let mut launch = plan("unused", &[]);
+        launch.argv.clone_from(&program.argv);
+        let start = super::super::start_of(
+            launch,
+            &HostRef::Local,
+            OsFamily::Windows,
+            folder.to_str(),
+            true,
+        )?;
+        let super::super::Start::Local(process, None) = &start else {
+            panic!("a direct launch has no script to stop");
+        };
+        assert_eq!(process.program.as_ref(), program.argv.first());
+        start
+            .open(
+                &tauminus_app::LocalShells::new(
+                    std::sync::Arc::new(tauminus_pty::NativePtyLauncher),
+                    std::sync::Arc::new(tauminus_app::SessionManager::new(
+                        tauminus_app::SessionConfig::default(),
+                    )),
+                ),
+                &crate::preflight::PreflightState(None, None),
+                &HostRef::Local,
+                None,
+                None,
+                Some(crate::agents::policy::Pinned::of("unused", program.clone())),
+                TerminalSize::new(80, 24).unwrap(),
+            )
+            .await
+            .map(|(stream, _)| stream)
+    }
+
+    /// Waits for `stream`'s process to end with exit code 0, answering the
+    /// cursor query a new `ConPTY` starts with.
+    #[cfg(windows)]
+    async fn ends_well(stream: &mut tauminus_app::ports::TerminalStream) {
+        use tauminus_app::ports::{TerminalEvent, TerminalInput};
+        let end = async {
+            while let Some(event) = stream.events.recv().await {
+                match event {
+                    TerminalEvent::Output(chunk)
+                        if chunk.windows(4).any(|part| part == b"\x1b[6n") =>
+                    {
+                        let answer = TerminalInput::Data(b"\x1b[1;1R".to_vec());
+                        stream.input.send(answer).await.unwrap();
+                    }
+                    TerminalEvent::Exited { code } => {
+                        assert_eq!(code, Some(0));
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            panic!("missing process exit");
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(30), end)
+            .await
+            .unwrap();
+    }
+
+    /// #1144: a YOLO launch starts the granted native program itself, lets
+    /// its file go once it is loaded, and refuses one rewritten since.
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_granted_native_program_starts_directly_and_only_unchanged() {
+        use tauminus_domain::agent_launch::AgentCli;
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("codex.exe");
+        std::fs::copy(r"C:\Windows\System32\hostname.exe", &exe).unwrap();
+        let path = exe.to_str().unwrap();
+        let program = crate::agents::program::resolve(AgentCli::Codex, path, path).unwrap();
+        let mut stream = open_granted(&program, dir.path()).await.unwrap();
+        // Loaded: an updater can move it away while it runs.
+        std::fs::rename(&exe, dir.path().join("old.exe")).unwrap();
+        ends_well(&mut stream).await;
+
+        std::fs::copy(r"C:\Windows\System32\whoami.exe", &exe).unwrap();
+        let Err(refused) = open_granted(&program, dir.path()).await else {
+            panic!("another program took the granted path");
+        };
+        assert_eq!(refused.code, crate::ipc::ErrorCode::AgentPolicyRejected);
+    }
+
+    /// #1144: node opens its script by name after it has started, so the
+    /// script and its shim cannot change until the session ends.
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_granted_script_is_held_until_its_session_ends() {
+        use tauminus_domain::agent_launch::AgentCli;
+        let dir = tempfile::tempdir().unwrap();
+        let shim = dir.path().join("gemini.cmd");
+        let script = dir.path().join("gemini.js");
+        std::fs::write(&shim, "shim").unwrap();
+        std::fs::write(
+            &script,
+            "#!/usr/bin/env -S node --no-warnings=DEP0040\nrequire('fs').writeFileSync('args', process.execArgv.join());\n",
+        )
+        .unwrap();
+        let program = crate::agents::program::resolve(
+            AgentCli::GeminiCli,
+            shim.to_str().unwrap(),
+            script.to_str().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(program.argv.len(), 3);
+        let mut stream = open_granted(&program, dir.path()).await.unwrap();
+        for file in [&shim, &script] {
+            assert!(std::fs::write(file, "swapped").is_err());
+            assert!(std::fs::rename(file, dir.path().join("moved")).is_err());
+        }
+        ends_well(&mut stream).await;
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("args")).unwrap(),
+            "--no-warnings=DEP0040"
+        );
+        drop(stream);
+        std::fs::write(&script, "swapped").unwrap();
+    }
+
     #[cfg(windows)]
     #[tokio::test(flavor = "multi_thread")]
     #[expect(
@@ -2482,6 +2645,7 @@ mod tests {
                 &HostRef::Local,
                 OsFamily::Windows,
                 Some(folder),
+                false,
             )
             .unwrap();
             let super::super::Start::Local(process, _) = &mut launch else {
@@ -3043,6 +3207,33 @@ mod tests {
                     && !used.iter().any(|(drive, _)| drive == letter)
             })
             .collect()
+    }
+
+    /// #1144: a letter mapped to a share looks local by its name; the same
+    /// file is held through its own drive and refused through that letter.
+    #[cfg(windows)]
+    #[test]
+    fn a_program_on_a_mapped_drive_is_never_granted() {
+        use tauminus_domain::agent_launch::AgentCli;
+        let _launches = one_launcher();
+        let dir = scratch("granted");
+        let exe = dir.join("codex.exe");
+        std::fs::write(&exe, "MZ").unwrap();
+        let share = unc(&exe);
+        assert!(share.is_file(), "{}", share.display());
+        let root = share_of(&share);
+        let letter = free_letters().remove(0);
+        map(&letter, &root, false);
+        let through = format!("{letter}{}", &share.to_str().unwrap()[root.len()..]);
+        let readable = std::path::Path::new(&through).is_file();
+        let resolve = |path: &str| crate::agents::program::resolve(AgentCli::Codex, path, path);
+        let mapped = resolve(&through);
+        unmap(&letter, false);
+        assert!(readable, "{through}");
+        assert_eq!(mapped, None);
+        assert_eq!(resolve(share.to_str().unwrap()), None);
+        assert!(resolve(exe.to_str().unwrap()).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Runs a batch launcher in `work` and returns the letter it ran from.

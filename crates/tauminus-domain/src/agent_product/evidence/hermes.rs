@@ -45,6 +45,8 @@ pub(super) static EVIDENCE: Evidence = Evidence {
                 "--oneshot",
                 "-Q",
                 "--quiet",
+                // Its launcher's own: another module, as `hermes-agent` runs.
+                "--run-module",
             ],
             commands: &[
                 "model",
@@ -124,9 +126,36 @@ pub(super) static EVIDENCE: Evidence = Evidence {
                 "prompt-size",
             ],
             values: &[],
+            takes_value: &[
+                "-p",
+                "--profile",
+                "--usage-file",
+                "--cpu-profile",
+                "-m",
+                "--model",
+                "--provider",
+                "--reasoning",
+                "-t",
+                "--toolsets",
+                "-r",
+                "--resume",
+                "--in",
+                "-c",
+                "--continue",
+                "-s",
+                "--skills",
+            ],
+            switches: "",
             prompt: Prompt::Interactive,
         },
         signer: None,
+        // `~/.local/bin/hermes` execs the installer's Python with its launcher
+        // inline; `hermes-acp`'s ends in another import (seen with 1.1.1 on
+        // Linux).
+        process: Some(ProcessEvidence::PythonInline {
+            interpreter: ".hermes/tools/{release}/bin/{release}",
+            line: "from hermes_cli.main import main",
+        }),
         node: NodeRole::None,
         launchers: &[],
         retitles: false,
@@ -222,14 +251,30 @@ pub(super) static EVIDENCE: Evidence = Evidence {
             ),
         ],
     }),
-    results: &[Outcome {
-        os: Platform::Windows,
-        os_version: "11 Pro 10.0.26300",
-        version: "1.0.8 (2026.9.24, stable)",
-        inventory: Verdict::Native("found by the app's host scan (#1099)"),
-        presence: Verdict::Native(
-            "found in real PowerShell panes on ConPTY in 491 ms, and after a delayed start; never for --help; exit seen on Ctrl+C and Ctrl+C twice (#1062)",
-        ),
-        activity: Verdict::Blocked("activity evidence is #1049's; Unknown until then"),
-    }],
+    results: &[
+        Outcome {
+            os: Platform::Windows,
+            os_version: "11 Pro 10.0.26300",
+            version: "1.0.8 (2026.9.24, stable)",
+            inventory: Verdict::Native("found by the app's host scan (#1099)"),
+            presence: Verdict::Native(
+                "found in real PowerShell panes on ConPTY in 491 ms, and after a delayed start; never for --help; exit seen on Ctrl+C and Ctrl+C twice (#1062)",
+            ),
+            activity: Verdict::Blocked("activity evidence is #1049's; Unknown until then"),
+        },
+        Outcome {
+            os: Platform::Linux,
+            os_version: "Ubuntu 24.04 on WSL2",
+            version: "1.1.1",
+            inventory: Verdict::Unsupported(
+                "found by name only: ~/.local/bin/hermes is a shell script",
+            ),
+            presence: Verdict::Native(
+                "found in 20 of 20 starts in real bash panes, 10 of them delayed; typed starts p50 4857 ms; never for --help or --version; exit seen each time (#1130)",
+            ),
+            activity: Verdict::Blocked(
+                "no status report with no prompt sent; prompts need an account (#1130)",
+            ),
+        },
+    ],
 };
