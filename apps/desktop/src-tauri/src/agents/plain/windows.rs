@@ -2490,12 +2490,17 @@ mod tests {
                         tauminus_app::SessionConfig::default(),
                     )),
                 ),
+                None,
                 &crate::preflight::PreflightState(None, None),
                 &HostRef::Local,
                 None,
                 None,
                 Some(crate::agents::policy::Pinned::of("unused", program.clone())),
                 TerminalSize::new(80, 24).unwrap(),
+                (
+                    tauminus_domain::SessionId::new(1),
+                    tauminus_app::ports::HeldNote::default(),
+                ),
             )
             .await
             .map(|(stream, _)| stream)
