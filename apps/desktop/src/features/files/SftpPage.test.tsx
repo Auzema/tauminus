@@ -869,13 +869,14 @@ it("reveals a staged folder child only at its published destination", async () =
   await sealStarted.promise;
   const row = page.getByRole("listitem").filter({ hasText: "cat.jpg" });
   try {
-    await expect.element(row.getByText("Completed", { exact: true })).toBeVisible();
+    await expect.element(row.getByText("Folder not published yet", { exact: true })).toBeVisible();
     await expect
       .element(row.getByRole("button", { name: "Reveal cat.jpg in destination" }))
       .not.toBeInTheDocument();
   } finally {
     publish.resolve();
   }
+  await expect.element(row.getByText("Completed", { exact: true })).toBeVisible();
   await row.getByRole("button", { name: "Reveal cat.jpg in destination" }).click();
   await expect.element(dest.getByLabelText("Destination path")).toHaveValue("/home/ops/photos");
   await expect

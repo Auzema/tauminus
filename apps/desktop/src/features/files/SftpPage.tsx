@@ -7,7 +7,14 @@ import { Button } from "@/design/Button.tsx";
 import { countText } from "@/design/count.ts";
 import { ArrowLeft, ArrowRight, Info } from "@/design/icons.tsx";
 import { useDialogBack, type DialogBackRef } from "@/design/dialog-back.ts";
-import { useEffect, useEffectEvent, useMemo, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import type { Workbench } from "@/app/workbench.ts";
 import { PromptDialog } from "@/features/ssh/PromptDialog.tsx";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
@@ -104,6 +111,7 @@ export function SftpPage({
   compact,
   backRef,
   initialQueueOpen = false,
+  queueState,
   footer,
 }: {
   client: FilesClient;
@@ -116,6 +124,7 @@ export function SftpPage({
   compact: boolean;
   backRef?: DialogBackRef;
   initialQueueOpen?: boolean;
+  queueState?: readonly [boolean, (open: boolean) => void];
   footer?: HTMLDivElement | null;
   initialReveal?: TransferView | undefined;
 }) {
@@ -222,7 +231,8 @@ export function SftpPage({
     queueRead,
     notice: queueNotice,
   } = useSyncExternalStore(queue.subscribe, queue.getSnapshot);
-  const [expanded, setExpanded] = useState(initialQueueOpen);
+  const localQueueState = useState(initialQueueOpen);
+  const [expanded, setExpanded] = queueState ?? localQueueState;
   useEffect(() => {
     const stop = queue.watchQueue(false);
     return () => {
@@ -232,14 +242,14 @@ export function SftpPage({
   }, [queue]);
   useEffect(() => (expanded ? queue.watchQueue(true) : undefined), [queue, expanded]);
   const [reveal, setReveal] = useState(requested);
-  const showDestination = (row: TransferView) => {
+  const showDestination = useCallback((row: TransferView) => {
     const place = destinationOf(row);
     if (!place) return;
     const { host } = place;
     setDestinationHost(host);
     setStep("Destination");
     setReveal(place);
-  };
+  }, []);
   useEffect(() => {
     if (reveal && reveal.host === destination.host && destination.ready) {
       void destination.store.reveal(destination.which, reveal.folder, reveal.name).then(() => {

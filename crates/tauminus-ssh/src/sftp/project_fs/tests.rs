@@ -183,8 +183,27 @@ except OSError as e:
 }
 
 #[cfg(target_os = "linux")]
-#[tokio::test]
 #[expect(clippy::print_stderr, reason = "a skipped test must say so")]
+async fn has_getfacl() -> bool {
+    if tokio::process::Command::new("getfacl")
+        .arg("--version")
+        .output()
+        .await
+        .is_err()
+    {
+        // CI installs acl, so a green run there shows these assertions ran.
+        assert!(
+            std::env::var_os("TAUMINUS_REQUIRE_ACL").is_none(),
+            "getfacl is required"
+        );
+        eprintln!("skipped: getfacl is not installed");
+        return false;
+    }
+    true
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
 async fn linux_shell_fallback_reads_the_same_verdicts_without_python() {
     use super::stage_privacy::{ACL_SCRIPT, acl_probe_command};
     use std::os::unix::fs::{PermissionsExt as _, symlink};
@@ -210,18 +229,7 @@ async fn linux_shell_fallback_reads_the_same_verdicts_without_python() {
         .into()
     }
 
-    if Command::new("getfacl")
-        .arg("--version")
-        .output()
-        .await
-        .is_err()
-    {
-        // CI installs acl, so a green run there shows these assertions ran.
-        assert!(
-            std::env::var_os("TAUMINUS_REQUIRE_ACL").is_none(),
-            "getfacl is required"
-        );
-        eprintln!("skipped: getfacl is not installed");
+    if !has_getfacl().await {
         return;
     }
     let script = hex(ACL_SCRIPT.as_bytes());
@@ -287,6 +295,95 @@ async fn linux_shell_fallback_reads_the_same_verdicts_without_python() {
         assert_eq!(verdict(&stage(&path_hex, &nonce_hex)).await, "ERR_HAS_ACL");
     }
     std::fs::remove_dir_all(parent).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+async fn shell_with_stub(action: &str, name: &str, stub: &str, expected: &str) {
+    use super::stage_privacy::SHELL_ACL_FALLBACK;
+    use std::os::unix::fs::PermissionsExt as _;
+    use tokio::process::Command;
+
+    let mut random = [0_u8; 8];
+    SysRng.try_fill_bytes(&mut random).unwrap();
+    let dir = std::env::temp_dir().join(format!("tauminus-acl-stub-{}", hex(&random)));
+    std::fs::create_dir(&dir).unwrap();
+    let tool = dir.join(name);
+    std::fs::write(&tool, format!("#!/bin/sh\n: > called\n{stub}\n")).unwrap();
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let path = if action == "parent" { "." } else { "stage" };
+    let stage = dir.join("stage");
+    std::fs::write(&stage, b"x").unwrap();
+    std::fs::set_permissions(&stage, std::fs::Permissions::from_mode(0o600)).unwrap();
+    if expected == "ERR_HAS_ACL" {
+        let set = Command::new("setfacl")
+            .args(["-m", "u:nobody:r,m::-"])
+            .arg(&stage)
+            .status()
+            .await
+            .is_ok_and(|status| status.success());
+        assert!(
+            set || std::env::var_os("TAUMINUS_REQUIRE_ACL").is_none(),
+            "setfacl failed"
+        );
+        if !set {
+            std::fs::remove_dir_all(dir).unwrap();
+            return;
+        }
+    }
+    let output = Command::new("/bin/sh")
+        .current_dir(&dir)
+        .env("PATH", "./:/usr/bin:/bin")
+        .args([
+            "-c",
+            SHELL_ACL_FALLBACK,
+            "sh",
+            "00",
+            "linux",
+            action,
+            &hex(path.as_bytes()),
+            "78",
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(dir.join("called").exists(), "{name} did not run");
+    if expected == "ERR_HAS_ACL" {
+        assert!(dir.join("original").exists());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+    assert!(output.status.success());
+    assert_eq!(output.stdout, acl_capture(expected).stdout);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn linux_shell_fallback_rejects_empty_getfacl_output() {
+    for action in ["parent", "stage"] {
+        shell_with_stub(action, "getfacl", "exit 0", "ERR_LOOKUP").await;
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn linux_shell_fallback_rejects_missing_identities() {
+    if has_getfacl().await {
+        shell_with_stub("stage", "stat", "exit 1", "ERR_LOOKUP").await;
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn linux_shell_fallback_checks_the_open_stage_after_a_swap() {
+    if !has_getfacl().await {
+        return;
+    }
+    shell_with_stub(
+        "stage",
+        "getfacl",
+        r#"mv stage original && touch stage && PATH=/usr/bin:/bin exec getfacl "$@""#,
+        "ERR_HAS_ACL",
+    )
+    .await;
 }
 
 #[test]

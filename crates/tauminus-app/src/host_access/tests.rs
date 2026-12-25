@@ -163,6 +163,41 @@ impl SftpPort for FakeSftp {
     ) -> BoxFuture<'a, Result<tauminus_domain::Start, SftpError>> {
         Box::pin(async { Err(SftpError::Closed) })
     }
+    fn copy_directory_for_choice<'a>(
+        &'a self,
+        _: &'a str,
+        _: u32,
+        _: Option<u64>,
+        _: bool,
+    ) -> BoxFuture<'a, Result<crate::ports::RemoteCopyDirectory, SftpError>> {
+        Box::pin(async { Err(SftpError::Closed) })
+    }
+    fn download_interactive<'a>(
+        &'a self,
+        _: &'a Download,
+        _: watch::Sender<TransferProgress>,
+        _: watch::Receiver<()>,
+        _: Option<crate::FileVersion>,
+    ) -> BoxFuture<'a, Result<crate::ports::DownloadReceipt, SftpError>> {
+        Box::pin(async { Err(SftpError::Closed) })
+    }
+    fn upload_interactive<'a>(
+        &'a self,
+        _: &'a Upload,
+        _: watch::Sender<TransferProgress>,
+        _: watch::Receiver<()>,
+        _: Option<crate::FileVersion>,
+    ) -> BoxFuture<'a, Result<u64, SftpError>> {
+        Box::pin(async { Err(SftpError::Closed) })
+    }
+    fn open_write_interactive<'a>(
+        &'a self,
+        _: &'a crate::ports::HostCopy,
+        _: &'a RemoteEntry,
+        _: Option<crate::FileVersion>,
+    ) -> BoxFuture<'a, Result<Arc<dyn crate::ports::RemoteWrite>, SftpError>> {
+        Box::pin(async { Err(SftpError::Closed) })
+    }
     fn discard<'a>(
         &'a self,
         _j: &'a crate::ports::TransferJob,

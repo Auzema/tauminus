@@ -1088,7 +1088,8 @@ What a session survives (the expected defaults):
 - A lost connection never marks an item complete.
 - Collapsed by default, still showing the total, progress and errors. Adding a
   job never opens the queue. Opening or collapsing it never stops a task. The
-  status bar shows running work and opens the queue.
+  status bar shows running work and opens the queue. Switching hosts or
+  sections in Host tools keeps the queue open or collapsed as you left it.
 - Clearing the history never deletes transferred files.
 
 ## 14 Port forwarding, services and web preview

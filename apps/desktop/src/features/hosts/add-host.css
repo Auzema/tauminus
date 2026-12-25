@@ -22,8 +22,8 @@
   font-size: var(--tm-fs-sm);
   font-weight: 600;
 }
-.tm-ah-legend + *,
-.tm-ah-section > legend + * {
+.tm-ah-sources,
+.tm-ah-cloud {
   clear: both;
 }
 .tm-ah-about {

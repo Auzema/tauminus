@@ -192,8 +192,10 @@ function stateText(view: TransferView): string {
       const reason = view.status.reason === "" ? "Failed" : `Failed: ${view.status.reason}`;
       return note === "" ? reason : `${reason}, ${note}`;
     }
-    case "completed":
-      return view.note ? `Completed. ${view.note}` : "Completed";
+    case "completed": {
+      const result = view.publicationPending ? "Folder not published yet" : "Completed";
+      return view.note ? `${result}. ${view.note}` : result;
+    }
     case "conflict":
       return `Waiting for a choice: ${view.status.reason}`;
     case "skipped":

@@ -1724,10 +1724,11 @@ impl OwnerGroup {
     }
 }
 
-struct Dacl {
-    _descriptor: LocalMem,
+pub(super) struct Dacl {
+    descriptor: LocalMem,
     acl: *mut std::ffi::c_void,
-    protected: bool,
+    pub(super) protected: bool,
+    present: bool,
 }
 
 impl Dacl {
@@ -1766,13 +1767,14 @@ impl Dacl {
             return Err(io::Error::last_os_error());
         }
         Ok(Self {
-            _descriptor: descriptor,
+            descriptor,
             acl,
+            present: control & windows_sys::Win32::Security::SE_DACL_PRESENT != 0,
             protected: control & SE_DACL_PROTECTED != 0,
         })
     }
 
-    fn bytes(&self) -> Option<&[u8]> {
+    pub(super) fn bytes(&self) -> Option<&[u8]> {
         if self.acl.is_null() {
             return None;
         }
@@ -1785,13 +1787,49 @@ impl Dacl {
         Some(bytes)
     }
 
-    fn apply(&self, staged: &File) -> io::Result<()> {
-        let info = DACL_SECURITY_INFORMATION
+    pub(super) fn read_replacement(file: &File) -> io::Result<Self> {
+        let policy = Self::read(file)?;
+        if !policy.present {
+            return Err(io::Error::other("The destination did not report its DACL"));
+        }
+        Ok(policy)
+    }
+
+    fn flags(&self) -> u32 {
+        DACL_SECURITY_INFORMATION
             | if self.protected {
                 PROTECTED_DACL_SECURITY_INFORMATION
             } else {
                 UNPROTECTED_DACL_SECURITY_INFORMATION
-            };
+            }
+    }
+
+    #[allow(
+        unsafe_code,
+        reason = "copy the exact descriptor without recalculating inheritance"
+    )]
+    pub(super) fn apply_replacement(&self, file: &File) -> io::Result<()> {
+        // SAFETY: file has WRITE_DAC, and the descriptor remains live during the call.
+        if unsafe {
+            windows_sys::Win32::Security::SetKernelObjectSecurity(
+                file.as_raw_handle(),
+                self.flags(),
+                self.descriptor.0,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let actual = Self::read_replacement(file)?;
+        if actual.protected != self.protected || actual.bytes() != self.bytes() {
+            return Err(io::Error::other(
+                "Windows did not preserve the destination DACL",
+            ));
+        }
+        Ok(())
+    }
+
+    fn apply(&self, staged: &File) -> io::Result<()> {
         #[allow(
             unsafe_code,
             reason = "copy the observed target DACL to the staged handle"
@@ -1801,7 +1839,7 @@ impl Dacl {
             SetSecurityInfo(
                 staged.as_raw_handle(),
                 SE_FILE_OBJECT,
-                info,
+                self.flags(),
                 ptr::null_mut(),
                 ptr::null_mut(),
                 self.acl,

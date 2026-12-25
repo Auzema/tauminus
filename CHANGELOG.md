@@ -61,6 +61,11 @@ and this project adheres to
   it already runs. Rows and palette entries show its CLI's name instead of
   `pty`, and a notification names the CLI before the host and project
   ([#1186](https://github.com/KKloudTarus/tauminus/issues/1186)).
+- **Transfers** says when a file's folder has not been published yet. A
+  collapsed queue stays collapsed when you switch hosts or sections in
+  **Host tools** ([#1158](https://github.com/KKloudTarus/tauminus/issues/1158)).
+- Changing how a long **Agents** list is grouped no longer stutters
+  ([#1028](https://github.com/KKloudTarus/tauminus/issues/1028)).
 - Reloading the window no longer ends the terminals in it. Each tab shows its
   running session again, with its screen, title, folder and command blocks.
   The scrollback above the screen comes back only in a terminal that is kept.
