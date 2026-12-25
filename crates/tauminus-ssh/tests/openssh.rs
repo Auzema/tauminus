@@ -930,6 +930,9 @@ async fn session(
     (client, sshd, stream)
 }
 
+/// Prints `READY`, which the shell's echo of the command does not hold.
+const READY: &str = "printf 'REA%s' DY";
+
 /// Twice the 2 MiB window OpenSSH opens for a session channel.
 const PASTE: usize = 4 * 1024 * 1024;
 
@@ -940,14 +943,15 @@ async fn a_paste_larger_than_the_window_into_an_echoing_program_completes() {
     };
     let (_client, _sshd, mut stream) = session(&sshd_bin).await;
     // `head` exits after the paste; raw mode keeps the pty from rewriting it.
+    // Pasted before that, it would go to the shell's own line editor.
     stream
         .input
         .send(TerminalInput::Data(
-            format!("stty raw -echo; head -c {PASTE}; exit 0\n").into_bytes(),
+            format!("stty raw -echo; {READY}; head -c {PASTE}; exit 0\n").into_bytes(),
         ))
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    output_until(&mut stream, "READY").await;
     stream
         .input
         .send(TerminalInput::Data(vec![b'x'; PASTE]))
@@ -1695,20 +1699,28 @@ async fn a_host_in_another_charset_reads_and_types_in_it() {
         .connect(&target, SIZE(), prompter(&ScriptedPrompter::trust()))
         .await
         .unwrap();
-    // The shell prints byte E9, é in Windows-1252, and receives what was
-    // typed as é the same way.
+    // The host prints byte E9, é in Windows-1252, and a program receives
+    // what was typed as é the same way. Typed at the prompt, the byte would
+    // go to the shell's line editor, and zsh in a UTF-8 locale takes it and
+    // the quote after it for one broken character.
     stream
         .input
-        .send(TerminalInput::Text(
-            "printf '[ol\\351]'; printf 'é' | od -An -tx1; exit 0\n".into(),
-        ))
+        .send(TerminalInput::Text(format!(
+            "stty raw -echo; {READY}; head -c 1 | od -An -tx1; printf '[ol\\351]'; exit 0\n"
+        )))
+        .await
+        .unwrap();
+    output_until(&mut stream, "READY").await;
+    stream
+        .input
+        .send(TerminalInput::Text("é".into()))
         .await
         .unwrap();
     let (output, code) = collect(&mut stream).await;
     assert_eq!(code, Some(0), "{output}");
     assert!(output.contains("[olé]"), "{output}");
     assert!(output.contains(" e9"), "{output}");
-    assert!(!output.contains(" c3 a9"), "{output}");
+    assert!(!output.contains(" c3"), "{output}");
 }
 
 #[tokio::test]
