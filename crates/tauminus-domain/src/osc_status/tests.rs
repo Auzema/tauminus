@@ -882,3 +882,115 @@ fn after_a_drain_the_shown_state_is_the_effective_one() {
         }
     }
 }
+
+/// What a scanner reads back from `text`.
+fn read_back(text: &str) -> StatusRecords {
+    let mut records = StatusRecords::default();
+    for signal in scan(text.as_bytes()) {
+        let OscSignal::Status(found) = signal else {
+            panic!("{signal:?}");
+        };
+        records.apply(found, HostTime(0));
+    }
+    records
+}
+
+#[test]
+fn records_written_as_text_read_back_the_same() {
+    let mut records = StatusRecords::default();
+    assert_eq!(records.encode(), "", "nothing ever came");
+    apply_pairs(
+        &mut records,
+        "app=demo:state=blocked:kind=question:msg=Q29udGludWU/:tauminuskeys=y.WWVz,n.Tm8",
+    );
+    for n in 0..MAX_WAITING + 2 {
+        apply_pairs(
+            &mut records,
+            &format!("app=demo:id=a/{n}:state=blocked:kind=auth"),
+        );
+    }
+    let text = records.encode();
+    assert_eq!(text.matches("\x1b]7501;").count(), MAX_WAITING + 2);
+    assert!(text.len() < (MAX_WAITING + 2) * MAX_OSC_PAYLOAD);
+    let back = read_back(&text);
+    assert_eq!(back.app, records.app);
+    assert_eq!(back.root, records.root);
+    assert_eq!(back.waiting, records.waiting);
+    // Every state and kind, and a root alone.
+    for pairs in [
+        "state=idle",
+        "state=working",
+        "state=done",
+        "state=error",
+        "state=blocked",
+        "state=blocked:kind=permission",
+    ] {
+        let mut records = StatusRecords::default();
+        apply_pairs(&mut records, &format!("app=codex:{pairs}"));
+        let back = read_back(&records.encode());
+        assert_eq!(back.root, records.root, "{pairs}");
+    }
+    // After a clear the text still says so.
+    apply_pairs(&mut records, "state=clear");
+    assert_eq!(records.encode(), "\x1b]7501;state=clear\x1b\\");
+}
+
+/// A holder's records take the place of the reader's: only a difference
+/// shows, and no result comes twice.
+#[test]
+fn replacing_records_gives_only_a_difference() {
+    let holder = |pairs: &[&str]| {
+        let mut records = StatusRecords::default();
+        for one in pairs {
+            apply_pairs(&mut records, one);
+        }
+        read_back(&records.encode())
+    };
+    let done = ["app=codex:state=working", "app=codex:state=done"];
+    let mut records = StatusRecords::default();
+    for one in done {
+        apply_pairs(&mut records, one);
+    }
+    drained(&mut records);
+    assert!(!records.replace(holder(&done), HostTime(1)));
+    assert_eq!(drained(&mut records), []);
+    // A child that came and went meanwhile leaves the done as it was.
+    apply_pairs(&mut records, "app=codex:id=a:state=blocked");
+    drained(&mut records);
+    assert!(records.replace(holder(&done), HostTime(1)));
+    assert_eq!(drained(&mut records), [Some(StatusState::Idle)]);
+    // What was cleared meanwhile stays cleared.
+    assert!(records.replace(
+        holder(&["app=codex:state=done", "state=clear"]),
+        HostTime(2)
+    ));
+    assert_eq!(drained(&mut records), [Some(StatusState::Clear)]);
+    assert_eq!(records.effective(), None);
+    // A new reader takes what the holder has.
+    let mut fresh = StatusRecords::default();
+    let waiting = ["app=codex:state=working", "app=codex:id=a:state=blocked"];
+    assert!(fresh.replace(holder(&waiting), HostTime(3)));
+    assert_eq!(drained(&mut fresh), [Some(BLOCKED)]);
+    assert!(!fresh.replace(holder(&waiting), HostTime(4)));
+    // And the root it keeps shows when the child leaves.
+    apply_pairs(&mut fresh, "id=a:state=clear");
+    assert_eq!(drained(&mut fresh), [Some(StatusState::Working)]);
+    // Another program's picture is not this pane's.
+    fresh.expect("codex");
+    assert!(!fresh.replace(holder(&["app=other:state=blocked"]), HostTime(5)));
+}
+
+/// The spelled-out ranges are the category, over every character.
+#[test]
+fn a_format_character_is_one_of_the_unicode_category() {
+    let category = regex::Regex::new(r"\p{Cf}").unwrap();
+    let mut utf8 = [0; 4];
+    for ch in char::MIN..=char::MAX {
+        assert_eq!(
+            is_format(ch),
+            category.is_match(ch.encode_utf8(&mut utf8)),
+            "U+{:04X}",
+            u32::from(ch)
+        );
+    }
+}

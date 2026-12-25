@@ -1889,6 +1889,7 @@ impl Pump {
         match paint {
             Repaint::Start { fresh } => {
                 self.flush();
+                self.control.status.repaint_start();
                 // The view waits for the whole picture.
                 self.desktop_gapped = true;
                 lock(&self.control.screen).start_repaint(fresh);
@@ -1899,8 +1900,20 @@ impl Pump {
                     screen.paint_row(bytes);
                 }
             }
-            Repaint::Bytes(bytes) => lock(&self.control.screen).paint_screen(&bytes),
+            Repaint::Bytes(bytes) => {
+                // Output that came before this piece is read before it.
+                self.flush();
+                let text = self.control.observed.is_none();
+                self.control.status.repaint(&bytes, text);
+                lock(&self.control.screen).paint_screen(&bytes);
+            }
             Repaint::End { same } => {
+                self.flush();
+                if self.control.status.repaint_end()
+                    && let Some(observed) = &self.control.observed
+                {
+                    observed.reported();
+                }
                 self.drop_gone_view();
                 let watched = self.view.is_some();
                 let snapshot = lock(&self.control.screen).end_repaint(same, watched);

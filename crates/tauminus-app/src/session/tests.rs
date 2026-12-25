@@ -10,6 +10,7 @@ use tokio::sync::mpsc::error::TrySendError;
 use super::*;
 use crate::LocalShells;
 use crate::ports::{OutputTap, PtyLauncher, SinkClosed};
+use tauminus_domain::osc_status::{StatusChange, StatusState};
 
 mod views;
 
@@ -4476,4 +4477,118 @@ async fn live_output_fills_the_records_and_a_repaint_does_not_ask() {
         manager.status(id).unwrap().records().effective(),
         Some(StatusState::Working)
     );
+}
+
+async fn paint(events: &mpsc::Sender<TerminalEvent>, bytes: &[u8]) {
+    send(
+        events,
+        TerminalEvent::Repaint(Repaint::Start { fresh: true }),
+    )
+    .await;
+    send(
+        events,
+        TerminalEvent::Repaint(Repaint::Bytes(bytes.to_vec())),
+    )
+    .await;
+    send(events, TerminalEvent::Repaint(Repaint::End { same: false })).await;
+}
+
+/// The states of the changes that wait in a session's records.
+fn waiting_changes(manager: &SessionManager, id: SessionId) -> Vec<StatusState> {
+    let changes = manager.status(id).unwrap().records().drain();
+    changes
+        .into_iter()
+        .map(|change| match change {
+            StatusChange::Report { report, .. } => report.state,
+            StatusChange::Gap => panic!("gap"),
+        })
+        .collect()
+}
+
+/// A holder's picture replaces the records: only a difference is a change,
+/// no result comes twice, a `clear` sent meanwhile stays, and nothing in it
+/// is answered.
+#[tokio::test(start_paused = true)]
+async fn a_repaint_replaces_the_records_with_only_a_difference() {
+    let manager = SessionManager::new(config());
+    let (id, events, mut input, _) = asked_on(
+        &manager,
+        tauminus_domain::SessionKind::Local,
+        Box::new(Kept),
+        16,
+    );
+    let live = b"\x1b]7501;state=working:app=codex\x07\x1b]7501;state=done:app=codex\x07";
+    send(&events, TerminalEvent::Output(live.to_vec())).await;
+    assert_eq!(
+        waiting_changes(&manager, id),
+        [StatusState::Working, StatusState::Done]
+    );
+    paint(
+        &events,
+        b"screen\x1b]7501;state=clear\x1b\\\x1b]7501;state=done:app=codex\x1b\\",
+    )
+    .await;
+    assert_eq!(waiting_changes(&manager, id), []);
+    paint(
+        &events,
+        b"\x1b]7501;state=clear\x1b\\\x1b]7501;state=blocked:app=codex:id=w\x1b\\\
+          \x1b]7501;state=working:app=codex\x1b\\\x1b]7501;?\x07",
+    )
+    .await;
+    assert_eq!(waiting_changes(&manager, id), [StatusState::Blocked(None)]);
+    // A picture that does not say what its holder has leaves them.
+    paint(&events, b"screen\x1b]7501;state=idle:app=codex\x07").await;
+    assert_eq!(waiting_changes(&manager, id), []);
+    paint(&events, b"\x1b]7501;state=clear\x1b\\").await;
+    assert_eq!(waiting_changes(&manager, id), [StatusState::Clear]);
+    assert!(input.try_recv().is_err(), "a picture is never answered");
+}
+
+/// A session that is observed tells the observer of what a repaint changed,
+/// and keeps no question text.
+#[tokio::test(start_paused = true)]
+async fn an_observed_pane_tells_the_observer_of_a_repaint() {
+    use crate::observer::feed::{Feed, Observed};
+    use crate::observer::{ObservationHub, ObserverMode};
+    use crate::ports::{ObserverCapability, ProbeRoot};
+
+    struct KeptShell;
+    impl Terminator for KeptShell {
+        fn terminate(&self) {}
+        fn outlives(&self) -> bool {
+            true
+        }
+        fn probe_root(&self) -> Option<ProbeRoot> {
+            Some(ProbeRoot::new(9))
+        }
+    }
+
+    let hub = Arc::new(ObservationHub::new(ObserverMode::Passive));
+    hub.register_backend(
+        tauminus_domain::HostRef::Local,
+        ObserverCapability::Supported,
+    );
+    let (feed, mut queues) = Feed::new(hub);
+    let manager = SessionManager::new(config());
+    manager.set_observer_feed(Arc::new(feed));
+    let (id, events, _input, _) = asked_on(
+        &manager,
+        tauminus_domain::SessionKind::Local,
+        Box::new(KeptShell),
+        16,
+    );
+    paint(
+        &events,
+        b"\x1b]7501;state=clear\x1b\\\x1b]7501;state=blocked:app=codex:msg=SGk\x1b\\",
+    )
+    .await;
+    assert!(matches!(
+        queues.evidence.try_recv(),
+        Ok(Observed::Status { session, .. }) if session == id
+    ));
+    let changes = manager.status(id).unwrap().records().drain();
+    let [StatusChange::Report { report, .. }] = changes.as_slice() else {
+        panic!("{changes:?}");
+    };
+    assert_eq!(report.question, None);
 }

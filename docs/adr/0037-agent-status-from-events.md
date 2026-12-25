@@ -557,6 +557,19 @@ The same root state, kind and question again is no change. Every change is
 applied in order. At most 8 wait to be read; past that the first 8 and the
 latest are kept and the loss is marked as a gap.
 
+### Terminals in a holder
+
+A holder (ADR 0053) reads the raw output, since its screen model keeps only
+1,024 bytes of an OSC. It answers the query in live output, never in output it
+replays, and keeps its own records, which go to a newer holder with the rest
+of the session. A return to the shell's prompt withdraws them. Every screen it
+paints ends with them as OSC 7501 text: a root `clear`, then the waiting
+children and the root. The app takes a painted set in place of its own records
+and applies only a difference, so no result comes twice, a `clear` sent while
+the app was away stays, and nothing in a repaint is answered. A screen the
+holder can no longer paint carries no records, and a picture without the root
+`clear`, as an older holder paints, leaves the app's records as they are.
+
 ### Rules
 
 1. While OSC 7501 is live it holds the status. A hook's Idle, Working or Needs

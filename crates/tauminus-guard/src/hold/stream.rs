@@ -49,6 +49,9 @@ pub(super) struct OutputState {
     broken: Option<u64>,
     /// `None` when the screen could not be painted.
     model: Option<ModelState>,
+    /// The program's status records, as text. A release before 1181 has none.
+    #[serde(default)]
+    status: String,
 }
 
 impl Output {
@@ -74,6 +77,7 @@ impl Output {
             size: (self.size.cols(), self.size.rows()),
             broken: self.broken,
             model,
+            status: self.model.records(),
         })
     }
 
@@ -82,19 +86,24 @@ impl Output {
         let ring = Ring::load(&state.ring, parts.take("ring")?, RING)?;
         let size = TerminalSize::new(state.size.0, state.size.1).ok()?;
         let profile = Profile::decode(&parts.take("profile")?).ok()?;
-        let (model, broken) = if let Some(state) = state.model.map(|model| (model, state.broken)) {
-            let saved = Saved {
-                state: state.0,
-                text: parts.take("text")?,
-                lines: parts.take("lines")?,
-                paint: parts.take("paint")?,
+        let (mut model, broken) =
+            if let Some(state) = state.model.map(|model| (model, state.broken)) {
+                let saved = Saved {
+                    state: state.0,
+                    text: parts.take("text")?,
+                    lines: parts.take("lines")?,
+                    paint: parts.take("paint")?,
+                };
+                let model = Model::load(saved, size, profile, |from| ring.since(from))?;
+                (model, state.1)
+            } else {
+                let model = Model::new(size, profile, history, ring.end());
+                (model, Some(ring.end()))
             };
-            let model = Model::load(saved, size, profile, |from| ring.since(from))?;
-            (model, state.1)
-        } else {
-            let model = Model::new(size, profile, history, ring.end());
-            (model, Some(ring.end()))
-        };
+        // In place of what reading the paint and the output again gave.
+        if !state.status.is_empty() {
+            model.set_records(&state.status);
+        }
         Some(Self {
             read: ring.tail(),
             ring,
@@ -210,7 +219,10 @@ impl Output {
     /// Starts over with a blank screen at the model's position.
     fn replace(&mut self, size: TerminalSize) {
         let profile = self.model.profile();
-        self.model = Model::new(size, profile, self.history, self.read.offset);
+        let mut model = Model::new(size, profile, self.history, self.read.offset);
+        // A screen that is lost says nothing about the program's status.
+        model.keep_records(&mut self.model);
+        self.model = model;
         self.broken = Some(self.read.offset);
     }
 
@@ -1291,5 +1303,47 @@ mod tests {
         let mut client = Client::new(User(blank(80, 24)), None, false, now);
         client.settle(&output, now);
         assert_eq!(client.resumes, [Resume::Fresh]);
+    }
+
+    #[test]
+    fn the_status_records_go_to_the_next_release_and_outlast_a_lost_screen() {
+        let mut output = Output::new(size(80, 24), Profile::default(), 100);
+        output.push(b"\x1b]7501;state=blocked:app=codex:kind=permission\x07");
+        output.push(b"\x1b]7501;state=blocked:app=codex:kind=question:id=w\x07");
+        while output.step().0 {}
+        // More than the ring holds: the reports are gone from the raw output.
+        let piece = vec![b'x'; READ];
+        for _ in 0..=RING / READ {
+            output.push(&piece);
+            while output.step().0 {}
+        }
+        let records = output.model.records();
+        for one in ["kind=permission:app=codex", "app=codex:id=w"] {
+            assert!(records.contains(one), "{records:?}");
+        }
+        let screen = output.model.screen(output.ring.start()).unwrap();
+        assert!(screen.bytes.contains(&records));
+
+        // As the next release reads it, also with no screen to go with it.
+        for screen in [true, false] {
+            let mut parts = Parts::default();
+            let state = output.save(&mut parts).unwrap();
+            let mut state = serde_json::to_value(&state).unwrap();
+            if !screen {
+                state["model"] = serde_json::Value::Null;
+            }
+            let state = serde_json::from_value(state).unwrap();
+            let loaded = Output::load(state, &mut parts, 100).unwrap();
+            assert_eq!(loaded.model.records(), records, "screen: {screen}");
+        }
+        // A release before this one wrote no records.
+        let mut parts = Parts::default();
+        let mut old = serde_json::to_value(output.save(&mut parts).unwrap()).unwrap();
+        old.as_object_mut().unwrap().remove("status");
+        let old = serde_json::from_value(old).unwrap();
+        assert!(Output::load(old, &mut parts, 100).is_some());
+        // A fault in the screen is none in the records.
+        output.renew();
+        assert_eq!(output.model.records(), records);
     }
 }

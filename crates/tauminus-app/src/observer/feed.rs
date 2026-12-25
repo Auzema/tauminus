@@ -504,6 +504,17 @@ impl PaneFeed {
         asked
     }
 
+    /// The session's records changed by other than its output: its holder
+    /// painted them.
+    pub fn reported(&self) {
+        let at = Instant::now();
+        let item = Observed::Status {
+            session: self.session,
+            at,
+        };
+        self.queue(&mut self.lock(), item, at);
+    }
+
     /// How many lines input the session is about to write submits: each CR
     /// or LF outside a bracketed paste, a CRLF once ([`Evidence::Submit`]).
     /// A secret is never passed here. Called with the input, before

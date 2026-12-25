@@ -23,6 +23,10 @@
 //! terminator without buffering it. The carried state is one mode and at most
 //! [`MAX_OSC_PAYLOAD`] bytes.
 //!
+//! A holder of a terminal writes its records as the same sequences
+//! ([`StatusRecords::encode`]), and whoever reads its picture of the session
+//! takes them over ([`StatusRecords::replace`]).
+//!
 //! A terminal that reads reports says so: it answers the query
 //! `OSC 7501 ; ? ST` with [`QUERY_ANSWER`]. [`StatusRecords`] keeps what one
 //! pane's program reported, its root record and its children, and gives the
@@ -33,6 +37,8 @@
 //! the status machine and Explain status use: the state, the kind of
 //! `blocked`, `app` and `id`. The free text in `title` and `msg` is checked
 //! and discarded, except the display text of a blocked, named root record for the input list.
+
+use std::fmt::Write as _;
 
 use data_encoding::{BASE64, BASE64_NOPAD};
 use memchr::{memchr, memchr2};
@@ -148,6 +154,8 @@ pub struct StatusRecords {
     waiting: Vec<(String, Option<InputKind>)>,
     /// The state of the last change.
     shown: Option<StatusState>,
+    /// A report was taken at some time.
+    seen: bool,
     changes: Vec<(StatusReport, HostTime)>,
     /// The latest change past [`MAX_CHANGES`].
     latest: Option<(StatusReport, HostTime)>,
@@ -195,6 +203,7 @@ impl StatusRecords {
             None if state == StatusState::Clear => {}
             None => return false,
         }
+        self.seen = true;
         if let Some(id) = id {
             let had = !self.waiting.is_empty();
             self.waiting.retain(|(waiting, _)| *waiting != id);
@@ -275,6 +284,69 @@ impl StatusRecords {
         out
     }
 
+    /// What shows now: the state, and the question of a root that shows.
+    fn view(&self) -> (Option<StatusState>, Option<AgentQuestion>) {
+        let question = self
+            .root
+            .as_ref()
+            .filter(|_| self.waiting.is_empty())
+            .and_then(|(_, question)| question.clone());
+        (self.effective(), question)
+    }
+
+    /// Replaces the records with those a holder painted. One change waits
+    /// when what shows differs, so a `clear` that came meanwhile stays, and a
+    /// `done` or `error` already given is not given again. Returns whether a
+    /// change now waits that did not before.
+    pub fn replace(&mut self, painted: Self, at: HostTime) -> bool {
+        if let (Some(known), Some(app)) = (&self.expected, &painted.app)
+            && known != app
+        {
+            return false;
+        }
+        let before = self.view();
+        self.ended = self.ended && self.root == painted.root;
+        self.seen |= painted.seen;
+        if painted.app.is_some() {
+            self.app = painted.app;
+        }
+        self.root = painted.root;
+        self.waiting = painted.waiting;
+        if self.view() == before {
+            return false;
+        }
+        match self.waiting.first() {
+            Some(&(_, kind)) => self.change(StatusState::Blocked(kind), None, at),
+            None => self.show_root(at),
+        }
+    }
+
+    /// The records as OSC 7501 text that [`OscScanner`] reads back: a root
+    /// `clear`, which tells the reader to take these in place of its own, then
+    /// the waiting children in order and the root. Empty while no report ever
+    /// came. At most [`MAX_WAITING`] and two sequences.
+    pub fn encode(&self) -> String {
+        if !self.seen {
+            return String::new();
+        }
+        let mut out = String::from("\x1b]7501;state=clear\x1b\\");
+        let Some(app) = &self.app else {
+            return out;
+        };
+        for (id, kind) in &self.waiting {
+            let state = state_pairs(StatusState::Blocked(*kind));
+            let _ = write!(out, "\x1b]7501;{state}:app={app}:id={id}\x1b\\");
+        }
+        if let Some((state, question)) = &self.root {
+            let _ = write!(out, "\x1b]7501;{}:app={app}", state_pairs(*state));
+            if let Some(question) = question {
+                question_pairs(&mut out, question);
+            }
+            out.push_str("\x1b\\");
+        }
+        out
+    }
+
     /// The program the pane is known to run: records of another one go, and
     /// its later reports are dropped. Changes that wait stay.
     pub fn expect(&mut self, app: &str) {
@@ -295,6 +367,35 @@ impl StatusRecords {
     /// The reports go: the records, the changes that wait and the program.
     pub fn reset(&mut self) {
         *self = Self::default();
+    }
+}
+
+/// `state=` and, when blocked, `kind=`.
+fn state_pairs(state: StatusState) -> &'static str {
+    match state {
+        StatusState::Idle => "state=idle",
+        StatusState::Working => "state=working",
+        StatusState::Blocked(None) => "state=blocked",
+        StatusState::Blocked(Some(InputKind::Permission)) => "state=blocked:kind=permission",
+        StatusState::Blocked(Some(InputKind::Question)) => "state=blocked:kind=question",
+        StatusState::Blocked(Some(InputKind::SignIn)) => "state=blocked:kind=auth",
+        StatusState::Done => "state=done",
+        StatusState::Error => "state=error",
+        StatusState::Clear => "state=clear",
+    }
+}
+
+/// `msg=` and the answer keys, in base64 without padding, so the sequence is
+/// no longer than the one they were read from.
+fn question_pairs(out: &mut String, question: &AgentQuestion) {
+    let _ = write!(
+        out,
+        ":msg={}",
+        BASE64_NOPAD.encode(question.text.as_bytes())
+    );
+    for (index, (key, label)) in question.keys.iter().enumerate() {
+        out.push_str(if index == 0 { ":tauminuskeys=" } else { "," });
+        let _ = write!(out, "{key}.{}", BASE64_NOPAD.encode(label.as_bytes()));
     }
 }
 
@@ -629,9 +730,6 @@ fn parse_status(rest: &[u8]) -> Option<StatusReport> {
 /// Optional Tauminus extension: up to nine distinct, explicitly supplied ASCII
 /// hotkeys paired with base64 display labels. A malformed list offers no keys.
 fn answer_keys(value: &[u8]) -> Option<Vec<(char, String)>> {
-    static FORMAT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"\p{Cf}").expect("Unicode format character category")
-    });
     let mut keys = Vec::new();
     for choice in value.split(|&b| b == b',') {
         let [key, b'.', label @ ..] = choice else {
@@ -642,12 +740,42 @@ fn answer_keys(value: &[u8]) -> Option<Vec<(char, String)>> {
             return None;
         }
         let label = decode_text(label, MAX_TITLE)?;
-        if label.trim().is_empty() || FORMAT.is_match(&label) {
+        if label.trim().is_empty() || label.chars().any(is_format) {
             return None;
         }
         keys.push((key, label));
     }
     Some(keys)
+}
+
+/// Unicode's format characters (general category `Cf`), which can hide or
+/// reorder a label. Spelled out so that the holder, which reads reports, does
+/// not link a regex engine for them.
+const fn is_format(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{ad}'
+            | '\u{600}'..='\u{605}'
+            | '\u{61c}'
+            | '\u{6dd}'
+            | '\u{70f}'
+            | '\u{890}'..='\u{891}'
+            | '\u{8e2}'
+            | '\u{180e}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206f}'
+            | '\u{feff}'
+            | '\u{fff9}'..='\u{fffb}'
+            | '\u{110bd}'
+            | '\u{110cd}'
+            | '\u{13430}'..='\u{1343f}'
+            | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0001}'
+            | '\u{e0020}'..='\u{e007f}'
+    )
 }
 
 fn input_kind(value: &[u8]) -> Option<InputKind> {

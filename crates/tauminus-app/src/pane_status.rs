@@ -9,12 +9,19 @@
 //! output order, and with [`PaneStatus::output`] otherwise. Whoever follows
 //! the pane, the observer or a managed agent's record, drains the ordered
 //! changes from [`PaneStatus::records`] and keeps none of its own.
+//!
+//! A terminal's holder keeps records too and ends its picture of the session
+//! with them, after a root `clear`. That picture replaces these records: it
+//! is read apart from them, and only a difference becomes a change. A picture
+//! with no `clear`, from a holder that keeps none, leaves them as they are.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tauminus_domain::agent_status::HostTime;
-use tauminus_domain::osc_status::{OscScanner, OscSignal, StatusRecords, StatusReport};
+use tauminus_domain::osc_status::{
+    OscScanner, OscSignal, StatusRecords, StatusReport, StatusState,
+};
 use tokio::sync::Notify;
 
 /// The scanner and records of one session.
@@ -23,6 +30,15 @@ pub struct PaneStatus {
     scanner: Mutex<OscScanner>,
     records: Mutex<StatusRecords>,
     changed: Notify,
+    /// The holder's records in the picture being painted.
+    painted: Mutex<Option<Painted>>,
+}
+
+#[derive(Debug, Default)]
+struct Painted {
+    records: StatusRecords,
+    /// The picture said what the holder has.
+    cleared: bool,
 }
 
 /// One session's status equals only itself.
@@ -43,12 +59,7 @@ impl PaneStatus {
     /// Takes one report into the records and wakes their reader when a
     /// change now waits. Returns whether one does.
     pub(crate) fn report(&self, report: StatusReport) -> bool {
-        let at = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .ok()
-            .and_then(|since| u64::try_from(since.as_millis()).ok())
-            .unwrap_or(0);
-        let changed = lock(&self.records).apply(report, HostTime(at));
+        let changed = lock(&self.records).apply(report, now());
         if changed {
             self.changed.notify_one();
         }
@@ -73,6 +84,47 @@ impl PaneStatus {
         asked
     }
 
+    /// A holder starts to paint the session: whatever was half read is gone.
+    pub(crate) fn repaint_start(&self) {
+        *lock(&self.scanner) = OscScanner::new();
+        *lock(&self.painted) = Some(Painted::default());
+    }
+
+    /// Reads a piece of the picture. A query in it is not answered, and its
+    /// reports touch no record yet. A question's text is kept only with
+    /// `text`. O(n).
+    pub(crate) fn repaint(&self, bytes: &[u8], text: bool) {
+        let mut found = Vec::new();
+        self.scan(bytes, &mut found);
+        let mut painted = lock(&self.painted);
+        let Some(painted) = painted.as_mut() else {
+            return;
+        };
+        for (_, signal) in found {
+            let OscSignal::Status(mut report) = signal else {
+                continue;
+            };
+            painted.cleared |= report.state == StatusState::Clear && report.id.is_none();
+            if !text {
+                report.question = None;
+            }
+            painted.records.apply(report, HostTime(0));
+        }
+    }
+
+    /// The picture is whole: its records replace these. Returns whether a
+    /// change now waits that did not before.
+    pub(crate) fn repaint_end(&self) -> bool {
+        let Some(painted) = lock(&self.painted).take().filter(|one| one.cleared) else {
+            return false;
+        };
+        let changed = lock(&self.records).replace(painted.records, now());
+        if changed {
+            self.changed.notify_one();
+        }
+        changed
+    }
+
     /// The records. Hold the guard only to read or change them.
     pub fn records(&self) -> MutexGuard<'_, StatusRecords> {
         lock(&self.records)
@@ -83,6 +135,17 @@ impl PaneStatus {
     pub async fn changed(&self) {
         self.changed.notified().await;
     }
+}
+
+/// The wall clock in milliseconds, as a change is stamped.
+fn now() -> HostTime {
+    HostTime(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .and_then(|since| u64::try_from(since.as_millis()).ok())
+            .unwrap_or(0),
+    )
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
