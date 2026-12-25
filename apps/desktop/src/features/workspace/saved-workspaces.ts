@@ -1232,9 +1232,19 @@ export class SavedWorkspaces {
     if (layout !== this.#layout) return false;
     if (this.showAgent(key)) return true;
     const id = agentKeyId(key);
-    const one = list.find((s) => s.end === null && s.agent && agentKeyId(s.agent.key) === id);
+    const own = list.filter((s) => s.agent && agentKeyId(s.agent.key) === id);
+    const one = own.find((s) => s.end === null);
     if (!one) {
-      this.#app.toast("This agent's terminal is closed.");
+      // A lost link leaves the row stale, and nothing known of its process.
+      const stale = this.#app.agentSessions
+        ?.backendRows()
+        .find((row) => agentKeyId(row.key) === id)?.stale;
+      const over = own.some((s) => s.end && !s.end.lost);
+      this.#app.toast(
+        stale && !over
+          ? "The connection to this agent was lost and it may still run."
+          : "This agent's terminal is closed.",
+      );
       return false;
     }
     // A second pane on a session takes it from the first.

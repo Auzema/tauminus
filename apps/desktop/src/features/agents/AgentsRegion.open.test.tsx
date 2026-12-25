@@ -1447,6 +1447,7 @@ const CLOSED = "This agent's terminal is closed.";
 const UNLISTED =
   "The terminals that go on without the app could not be listed. This one may still run.";
 const codex = { ...startRequest, cli: "codex" };
+const LOST = "The connection to this agent was lost and it may still run.";
 
 /** The session of the agent `key` as the backend lists it. */
 function running(id: string, key: AgentKeyView): LiveSessionView {
@@ -1649,6 +1650,36 @@ describe("opening a row whose agent has no pane", () => {
       expect(tabs()).toHaveLength(before);
     },
   );
+
+  it.each([
+    ["has left the list", undefined, LOST],
+    ["is listed as ended with its link lost", { exitCode: null, lost: true }, LOST],
+    ["is listed as ended", { exitCode: 0, lost: false }, CLOSED],
+  ] as const)("goes by what is known of a stale row whose session %s", async (_, end, said) => {
+    const { agents, backend, key, toasts, tabs, before } = await paneless();
+    agents.detach(key);
+    backend.live.splice(0, 1, ...(end ? [{ ...backend.live[0]!, end }] : []));
+    await codexRow().click();
+    await waitFor(() => expect(toasts).toEqual([said]));
+    expect(backend.attached).toEqual([]);
+    expect(tabs()).toHaveLength(before);
+  });
+
+  it.each([
+    ["turns stale", false, LOST],
+    ["is current again", true, CLOSED],
+  ] as const)("takes the row as it is when the list answers: it %s", async (_, stale, said) => {
+    const { agents, backend, key, toasts } = await paneless();
+    if (stale) agents.detach(key);
+    const release = backend.hold();
+    await codexRow().click();
+    await waitFor(() => expect(backend.lists).toBe(1));
+    if (stale) agents.report(key, { activity: "working" });
+    else agents.detach(key);
+    backend.live.splice(0);
+    release();
+    await waitFor(() => expect(toasts).toEqual([said]));
+  });
 
   it("says why the list failed, and opens the session on the next try", async () => {
     const { backend, toasts, tabs, before } = await paneless();
