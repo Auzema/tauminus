@@ -5,11 +5,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::json;
 use tauminus_app::ports::{
-    AdmissionFence, Answer, ConnectError, ControlChannel, Credentials, ForwardHandle, Prompt,
-    Prompter, ScriptOutcome, SftpPort, SshConnection, SshConnector, TerminalStream, TunnelError,
+    AdmissionFence, Answer, ConnectError, ControlChannel, Credentials, ForwardHandle, OutputSink,
+    Prompt, Prompter, ScriptOutcome, SftpPort, SinkClosed, SshConnection, SshConnector,
+    TerminalStream, Terminator, TunnelError,
 };
-use tauminus_domain::Label;
-use tauminus_domain::SshTarget;
+use tauminus_domain::{Label, SessionKind, SessionMeta, SshTarget};
 
 use super::*;
 use crate::ipc_tests::{app, call};
@@ -136,6 +136,61 @@ fn a_disabled_host_refuses_new_shell_opens_before_sign_in() {
     )
     .unwrap_err();
     assert_eq!(error["code"], "not_allowed", "{error}");
+}
+
+/// Goes on without the app.
+struct Outliving;
+
+impl Terminator for Outliving {
+    fn terminate(&self) {}
+
+    fn outlives(&self) -> bool {
+        true
+    }
+}
+
+struct NoView;
+
+impl OutputSink for NoView {
+    fn send_output(&self, _: u64, _: Vec<u8>) -> Result<(), SinkClosed> {
+        Ok(())
+    }
+
+    fn send_exit(&self, _: Option<u32>) {}
+}
+
+/// Else the session waits for a connection that nobody opens.
+#[test]
+fn enabling_a_host_connects_to_it_only_for_a_session_kept_there() {
+    for kept in [false, true] {
+        let (app, _scratch) = app("enable-kept");
+        let host = json!({"host": {"label": "db", "address": "db.invalid"}});
+        let inventory = call(&app, "host_save", host).unwrap();
+        let host = HostId::parse(inventory["hosts"][0]["id"].as_str().unwrap()).unwrap();
+        let (_events, events) = tokio::sync::mpsc::channel(8);
+        let (input, _input) = tokio::sync::mpsc::channel(8);
+        let mut meta = SessionMeta::of(SessionKind::Ssh);
+        meta.opened_from = kept.then(|| host.clone());
+        let sessions = app.state::<Arc<SessionManager>>();
+        let stream = TerminalStream {
+            input,
+            events,
+            terminator: Box::new(Outliving),
+        };
+        tauri::async_runtime::block_on(async {
+            sessions.attach(sessions.reserve().unwrap(), stream, NoView, meta);
+        });
+        let disable = |disabled: bool| {
+            let args = json!({"id": host.as_str(), "disabled": disabled});
+            call(&app, "link_disable", args).unwrap();
+        };
+        let saved = app.state::<Arc<SavedLinks>>();
+        let status = saved.links().unwrap().status(&host);
+        disable(true);
+        assert_eq!(*status.borrow(), LinkStatus::Disabled);
+        disable(false);
+        assert_eq!(*status.borrow() != LinkStatus::Idle, kept);
+    }
 }
 
 #[test]

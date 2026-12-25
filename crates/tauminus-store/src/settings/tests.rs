@@ -67,7 +67,7 @@ async fn plaintext_settings_shape_has_only_reviewed_fields() {
         history.fullOutputMiB layout.sidebarOpen start.hintShown
         updates.auto updates.lastCheck vault.idleMinutes
         terminal.font terminal.size terminal.weight terminal.boldWeight terminal.spacing terminal.scrollSpeed terminal.lineHeight terminal.ligatures terminal.scheme
-        terminal.cursor terminal.cursorBlink terminal.scrollback terminal.copyOnSelect
+        terminal.cursor terminal.cursorBlink terminal.scrollback terminal.keptHistoryMiB terminal.copyOnSelect
         terminal.paste terminal.clipboard terminal.bell terminal.historySuggestions
         terminal.shellIntegration connections.autoReconnect connections.timeout
         connections.keepalive connections.jump connections.identity

@@ -15,6 +15,6 @@ interface Window {
       put(row: object): void;
       remove(observationId: string): void;
     };
-    paneSessions(): (number | null)[][];
+    paneSessions(): (string | null)[][];
   };
 }

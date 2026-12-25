@@ -16,7 +16,7 @@ export interface AutomaticAdmission {
 interface Target {
   readonly title: string;
   readonly defaultTitle?: string;
-  readonly sessionId: number | undefined;
+  readonly sessionId: string | undefined;
   readonly atSecretPrompt: boolean;
   getStatus(): { kind: string };
   withAutomaticInput(admission: AutomaticAdmission, deliver: () => void): void;
@@ -37,7 +37,7 @@ export type UserSendOutcome =
 export interface SendReport {
   outcome: "skipped" | "sent";
   id: number;
-  session: number | undefined;
+  session: string | undefined;
   target: string;
   action: string;
   reason: string;
@@ -46,11 +46,11 @@ export interface SendReport {
 }
 
 type Check<Key> = (
-  session: number,
+  session: string,
   confirmed: Key | null,
 ) => InputDecision<Key> | Promise<InputDecision<Key>>;
 
-type SendCheck = (session: number) => ReturnType<Check<AgentInputConfirmationView>>;
+type SendCheck = (session: string) => ReturnType<Check<AgentInputConfirmationView>>;
 
 type SendMode =
   | {
@@ -94,7 +94,7 @@ export class AutomaticInput {
   #reports: SendReport[] = [];
   #listeners = new Set<() => void>();
   #pending = new Map<number, () => Promise<boolean>>();
-  #queues = new Map<number, { tail?: Promise<unknown>; depth: number }>();
+  #queues = new Map<string, { tail?: Promise<unknown>; depth: number }>();
   #epochs = new WeakMap<Target, number>();
 
   getSnapshot = () => this.#reports;
@@ -129,12 +129,12 @@ export class AutomaticInput {
     this.#listeners.clear();
   }
 
-  skipped(target: string, session: number | undefined, action: string, reason: string) {
+  skipped(target: string, session: string | undefined, action: string, reason: string) {
     this.#record(session, target, action, reason);
   }
 
   #record(
-    session: number | undefined,
+    session: string | undefined,
     target: string,
     action: string,
     reason: string,

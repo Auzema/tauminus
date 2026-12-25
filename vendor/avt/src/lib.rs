@@ -51,7 +51,7 @@ pub use input::{AsInput, Input, IntoInputs};
 pub use line::Line;
 pub use observer::{Observation, Observer};
 pub use operation::{IntoOperations, Operation};
-pub use parser::Parser;
+pub use parser::{Param, Parser, Sequence};
 pub use pen::Pen;
 
 include!("unicode11_delta.rs");
@@ -99,7 +99,9 @@ impl std::error::Error for InvalidSize {}
 
 /// A virtual terminal with a parser and primary and alternate screen buffers.
 /// Primary-screen ED2 preserves the occupied screen prefix in scrollback,
-/// subject to normal retention and eviction. The cursor stays in place.
+/// subject to normal retention and eviction, unless
+/// [`Terminal::keep_erased_screen`] turns that off. The cursor stays in place.
+/// ED3 on the primary screen and RIS drop the scrollback without eviction.
 pub struct Terminal {
     parser: Parser,
     engine: engine::Engine,
@@ -150,6 +152,7 @@ impl Terminal {
         O: Observer,
     {
         observer.begin(&mut Observation::new(self));
+        self.evict(&mut observer);
 
         for item in input.into_inputs() {
             self.feed_fragment(item.as_input(), &mut observer);
@@ -171,8 +174,21 @@ impl Terminal {
     }
 
     fn feed_char<O: Observer>(&mut self, ch: char, observer: &mut O) {
-        if let Some(function) = self.parser.feed(ch) {
+        let function = self.parser.feed(ch);
+        let separates = self.parser.separates();
+
+        if let Some(sequence) = self.parser.finished() {
+            observer.sequence(self.engine.cursor(), &sequence);
+        }
+
+        if let Some(function) = function {
             self.apply(Operation::Function(function), observer);
+        }
+
+        // Functions end the glyph a mark can join themselves; this is for
+        // sequences that have none.
+        if separates {
+            self.engine.preceding_print = false;
         }
     }
 
@@ -196,6 +212,7 @@ impl Terminal {
         O: Observer,
     {
         observer.begin(&mut Observation::new(self));
+        self.evict(&mut observer);
 
         for operation in operations.into_operations() {
             self.apply(operation.into(), &mut observer);
@@ -206,7 +223,8 @@ impl Terminal {
 
     /// Changes the virtual terminal's dimensions. Dimensions are clamped to at
     /// least one. The primary screen reflows even while the alternate screen is
-    /// active. The alternate screen clips or pads rows without reflow,
+    /// active, except for the cursor's own line, which is cut or padded: its
+    /// program redraws it. The scroll margins of both screens reset. The alternate screen clips or pads rows without reflow,
     /// preserving soft-wrap flags. Intermediate resizes can discard content
     /// even if the original size is restored. Reflow to one column erases wide
     /// characters that cannot fit, preserving their style and invalidating
@@ -243,6 +261,7 @@ impl Terminal {
     fn evict<O: Observer>(&mut self, observer: &mut O) {
         while let Some(line) = self.engine.pop_evicted() {
             observer.evicted(&mut Observation::new(self), &line);
+            self.engine.recycle(line);
         }
     }
 
@@ -292,6 +311,43 @@ impl Terminal {
         self.engine.cursor()
     }
 
+    /// The first and last row inside the active screen's scroll margins.
+    pub fn margins(&self) -> (usize, usize) {
+        self.engine.margins()
+    }
+
+    /// How many rows the primary buffer holds above the screen. An operation
+    /// that scrolls counts its rows at once, also those over the limit that
+    /// go to [`Observer::evicted`] right after [`Observer::after`].
+    pub fn scrollback_len(&self) -> usize {
+        self.engine.scrollback_len()
+    }
+
+    /// Changes how many rows of primary scrollback are kept. Rows beyond a
+    /// lower limit leave through [`Observer::evicted`] at the start of the
+    /// next feed, execution or resize.
+    pub fn set_scrollback_limit(&mut self, limit: usize) {
+        self.engine.set_scrollback_limit(limit);
+    }
+
+    /// How many rows above the primary screen a saved cursor counts. A client
+    /// whose own terminal keeps more of them than this one restores the cursor
+    /// further up after more output. The kept rows always count.
+    pub fn count_scrollback(&mut self, rows: usize) {
+        self.engine.count_scrollback(rows);
+    }
+
+    /// How many of the counted rows this terminal does not keep.
+    pub fn evicted_scrollback(&self) -> usize {
+        self.engine.evicted_scrollback()
+    }
+
+    /// Goes on for a terminal that had `rows` such rows. For a blank one,
+    /// after [`count_scrollback`](Self::count_scrollback).
+    pub fn set_evicted_scrollback(&mut self, rows: usize) {
+        self.engine.set_evicted_scrollback(rows);
+    }
+
     /// Returns which screen is active.
     pub fn active_screen_kind(&self) -> ScreenKind {
         self.engine.active_screen_kind()
@@ -303,6 +359,15 @@ impl Terminal {
     /// full-state snapshot.
     pub fn dump(&self) -> String {
         self.dump_with_limit(usize::MAX).expect("unlimited dump")
+    }
+
+    /// What [`Terminal::dump`] emits without the unfinished sequence, for a
+    /// reader that gets the bytes of that sequence some other way.
+    pub fn dump_screen(&self) -> String {
+        let mut dump = String::new();
+        self.engine
+            .emit_dump(|function| parser::dump_function(&mut dump, &function));
+        dump
     }
 
     /// Serialize a checkpoint only if its entire UTF-8 paint fits the receiver.
@@ -321,8 +386,27 @@ impl Terminal {
         Some(dump)
     }
 
+    /// Whether the first row of the primary screen goes on from the row above
+    /// it, which a dump cannot say.
+    pub fn first_row_continues(&self) -> bool {
+        self.engine.first_row_continues()
+    }
+
+    /// Restores [`first_row_continues`](Self::first_row_continues) after the
+    /// rows above were written.
+    pub fn set_first_row_continues(&mut self, continues: bool) {
+        self.engine.set_first_row_continues(continues);
+    }
+
     pub fn cursor_key_app_mode(&self) -> bool {
         self.engine.cursor_keys_app_mode()
+    }
+
+    /// Whether clearing the whole primary screen moves its rows into history
+    /// first. On unless turned off; a client whose own terminal drops them
+    /// needs the same here, or a later resize pulls back rows it never had.
+    pub fn keep_erased_screen(&mut self, keep: bool) {
+        self.engine.keep_erased = keep;
     }
 
     /// Whether the parser is ready for the next printable glyph.
@@ -505,7 +589,10 @@ mod tests {
 
             for terminal in [&mut original, &mut restored] {
                 terminal.feed(format!("\x1b[?{mode}l"));
-                assert_eq!(terminal.screen().text(), ["abcd"]);
+                // The cursor's row is cut and the other one is reflowed, whose
+                // first half leaves the screen.
+                let rows = terminal.screen().visible_lines().map(|line| line.text());
+                assert_eq!(rows.collect::<Vec<_>>(), ["cd", "gh"]);
             }
 
             assert_dump_equivalent(&original, &restored);
@@ -559,6 +646,70 @@ mod tests {
                 restored.feed(input);
                 assert_eq!(original.cursor().position(), Some((1, 1)));
                 assert_dump_equivalent(&original, &restored);
+            }
+        }
+    }
+
+    #[test]
+    fn a_lower_limit_leaves_a_saved_cursor_that_counts_what_is_gone() {
+        for (counts, limits, row) in [
+            (true, &[][..], 1),
+            (true, &[2][..], 1),
+            (true, &[0, 5][..], 1),
+            // Alone, it counts what it keeps.
+            (false, &[2][..], 1),
+        ] {
+            let mut term = Terminal::new(8, 4).unwrap();
+            term.set_scrollback_limit(5);
+            if counts {
+                term.count_scrollback(100);
+            }
+            term.feed("\r\n".repeat(20));
+            term.feed("\x1b[2;3H\x1b7");
+            for limit in limits {
+                term.set_scrollback_limit(*limit);
+            }
+            term.feed("\x1b[4;1H\x1b8");
+            assert_eq!(term.cursor().position(), Some((2, row)), "{limits:?}");
+        }
+    }
+
+    #[test]
+    fn a_saved_cursor_keeps_its_row_while_a_higher_limit_fills_again() {
+        for more in [0, 10, 64, 200] {
+            let mut term = Terminal::new(8, 24).unwrap();
+            term.count_scrollback(100);
+            term.set_scrollback_limit(0);
+            // More rows are gone than count.
+            term.feed("\r\n".repeat(300));
+            term.set_scrollback_limit(64);
+            term.feed("\x1b[20;3H\x1b7\x1b[24;1H");
+            term.feed("\r\n".repeat(more));
+            term.feed("\x1b8");
+            assert_eq!(term.cursor().position(), Some((2, 19)), "{more} rows");
+            term.resize(8, 40);
+            let row = term.cursor().position();
+            term.feed("\x1b7\x1b[1;1H\x1b8");
+            assert_eq!(term.cursor().position(), row, "{more} rows");
+        }
+    }
+
+    #[test]
+    fn a_saved_cursor_moves_with_a_full_scrollback_when_the_screen_shrinks() {
+        for (counted, limit) in [(100, 64), (0, 64)] {
+            for kept in [0, 30, 60, 64, 90] {
+                let mut term = Terminal::new(8, 40).unwrap();
+                term.count_scrollback(counted);
+                term.set_scrollback_limit(0);
+                term.feed("\r\n".repeat(300));
+                term.set_scrollback_limit(limit);
+                term.feed("\r\n".repeat(kept));
+                term.feed("\x1b[20;3H\x1b7\x1b[40;1H");
+                term.resize(8, 30);
+                term.feed("\x1b8");
+                // Ten rows leave at the top. Without counted ones they stay in
+                // the scrollback until that is full, and the row is the same.
+                assert_eq!(term.cursor().position(), Some((2, 9)), "{counted} {kept}");
             }
         }
     }
@@ -801,6 +952,7 @@ mod tests {
                 restored = Terminal::new(cols, rows).unwrap();
                 restored.feed(original.dump());
                 assert_dump_equivalent(&original, &restored);
+                restored.engine.take_undumped(&original.engine);
             }
         }
     }
@@ -1179,7 +1331,7 @@ mod tests {
 
             for (index, parts) in [first, second].into_iter().enumerate() {
                 if index == 1 {
-                    let (batch, text) = terminal.resize_with(4, 8, (&mut shell, &mut transcript));
+                    let (batch, text) = terminal.resize_with(6, 8, (&mut shell, &mut transcript));
                     events.extend(batch);
                     lines.extend(text);
                 }
@@ -2126,5 +2278,523 @@ mod tests {
         );
 
         assert_eq!(sizes, [(8, 5), (4, 5)]);
+    }
+
+    #[test]
+    fn a_screen_dump_leaves_the_unfinished_sequence_out() {
+        let mut terminal = Terminal::new(12, 3).unwrap();
+        terminal.feed("\x1b[31mab\x1b[2;3Hc");
+        assert_eq!(terminal.dump_screen(), terminal.dump());
+
+        terminal.feed("\x1b[4;1");
+        let screen = terminal.dump_screen();
+        assert_eq!(terminal.dump(), format!("{screen}\u{9b}4;1"));
+
+        let mut copy = Terminal::new(12, 3).unwrap();
+        copy.feed(screen);
+        assert!(copy.parser_in_ground_state());
+        copy.engine.assert_dump_equivalent(&terminal.engine);
+    }
+
+    #[test]
+    fn margins_are_the_active_screens_first_and_last_rows() {
+        let mut terminal = Terminal::new(10, 6).unwrap();
+        assert_eq!(terminal.margins(), (0, 5));
+        terminal.feed("\x1b[2;4r");
+        assert_eq!(terminal.margins(), (1, 3));
+        terminal.feed("\x1b[r");
+        assert_eq!(terminal.margins(), (0, 5));
+        terminal.feed("\x1b[2;4r");
+        terminal.resize(10, 5);
+        assert_eq!(terminal.margins(), (0, 4));
+    }
+
+    #[test]
+    fn a_lower_scrollback_limit_evicts_through_the_next_observer() {
+        #[derive(Default)]
+        struct Evicted(Vec<String>);
+
+        impl Observer for Evicted {
+            type Output = Vec<String>;
+
+            fn evicted(&mut self, _: &mut Observation<'_>, line: &crate::Line) {
+                self.0.push(line.text().trim_end().to_owned());
+            }
+
+            fn end(&mut self, _: &mut Observation<'_>) -> Vec<String> {
+                std::mem::take(&mut self.0)
+            }
+        }
+
+        let filled = || {
+            let mut terminal = Terminal::with_scrollback(4, 2, Some(10)).unwrap();
+            terminal.feed("1\r\n2\r\n3\r\n4\r\n5\r\n6");
+            terminal.set_scrollback_limit(1);
+            // Nothing is lost before an observer can see it.
+            assert_eq!(terminal.screen().all_lines().count(), 6);
+            terminal
+        };
+        let expected = ["1", "2", "3"];
+
+        let mut terminal = filled();
+        assert_eq!(terminal.feed_with("", Evicted::default()), expected);
+        assert_eq!(terminal.screen().all_lines().count(), 3);
+        assert_eq!(filled().resize_with(4, 2, Evicted::default()), expected);
+        assert_eq!(
+            filled().execute_with(Function::Cr, Evicted::default()),
+            expected
+        );
+
+        // The new limit holds from here, also after a reset and when raised.
+        assert_eq!(terminal.feed_with("\r\n7", Evicted::default()), ["4"]);
+        terminal.set_scrollback_limit(3);
+        assert!(
+            terminal
+                .feed_with("\r\n8\r\n9", Evicted::default())
+                .is_empty()
+        );
+        terminal.feed("\x1bc1\r\n2\r\n3\r\n4\r\n5\r\n6");
+        assert_eq!(terminal.screen().all_lines().count(), 5);
+    }
+
+    /// Primary scrollback after each operation, and the rows evicted.
+    #[derive(Default)]
+    struct Scrollback(Vec<usize>, usize);
+
+    impl Observer for Scrollback {
+        type Output = (Vec<usize>, usize);
+
+        fn after(&mut self, context: &mut Observation<'_>, _: &Operation) {
+            self.0.push(context.terminal().scrollback_len());
+        }
+
+        fn evicted(&mut self, _: &mut Observation<'_>, _: &crate::Line) {
+            self.1 += 1;
+        }
+
+        fn end(&mut self, _: &mut Observation<'_>) -> Self::Output {
+            std::mem::take(self).into()
+        }
+    }
+
+    impl From<Scrollback> for (Vec<usize>, usize) {
+        fn from(Scrollback(lengths, evicted): Scrollback) -> Self {
+            (lengths, evicted)
+        }
+    }
+
+    #[test]
+    fn scrollback_length_counts_a_scroll_before_it_evicts() {
+        let mut terminal = Terminal::with_scrollback(4, 2, Some(2)).unwrap();
+        assert_eq!(terminal.scrollback_len(), 0);
+        // One line feed moves the cursor down, the others scroll.
+        let seen = terminal.feed_with("\n\n\n\n", Scrollback::default());
+        assert_eq!(seen, (vec![0, 1, 2, 3], 1));
+        assert_eq!(terminal.scrollback_len(), 2);
+
+        // The primary's, also while the alternate screen scrolls.
+        let seen = terminal.feed_with("\x1b[?1049h\n\n\n", Scrollback::default());
+        assert_eq!(seen, (vec![2; 4], 0));
+
+        terminal.feed("\x1b[?1049l");
+        terminal.resize(4, 3);
+        let rows = terminal.screen().all_lines().count();
+        assert_eq!(terminal.scrollback_len(), rows - 3);
+    }
+
+    #[test]
+    fn erasing_saved_lines_drops_the_scrollback_unseen() {
+        let mut terminal = Terminal::with_scrollback(4, 2, Some(9)).unwrap();
+        terminal.feed("a\r\nb\r\nc\r\nd");
+        let screen = terminal.dump();
+        assert_eq!(terminal.scrollback_len(), 2);
+        let old = terminal
+            .anchor_at(crate::Position {
+                screen: ScreenKind::Primary,
+                col: 0,
+                row: -1,
+            })
+            .unwrap();
+        let seen = terminal.feed_with("\x1b[3J", Scrollback::default());
+        assert_eq!(seen, (vec![0], 0));
+        assert_eq!(terminal.dump(), screen);
+        assert!(terminal.resolve(&old).is_none());
+        // The screen's own rows still go to scrollback afterwards.
+        assert_eq!(terminal.feed_with("\n", Scrollback::default()).0, [1]);
+        // Nothing to erase is fine too.
+        terminal.feed("\x1b[3J\x1b[3J");
+        assert_eq!(terminal.scrollback_len(), 0);
+    }
+
+    #[test]
+    fn erasing_saved_lines_on_the_alternate_screen_keeps_the_primarys() {
+        let mut terminal = Terminal::with_scrollback(4, 2, Some(9)).unwrap();
+        terminal.feed("a\r\nb\r\nc\x1b[?1049h");
+        let seen = terminal.feed_with("\x1b[3J", Scrollback::default());
+        assert_eq!(seen, (vec![1], 0));
+        terminal.feed("\x1b[?1049l");
+        assert_eq!(terminal.screen().text(), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn a_reset_drops_the_scrollback_unseen() {
+        for alternate in ["", "\x1b[?1049h"] {
+            let mut terminal = Terminal::with_scrollback(4, 2, Some(9)).unwrap();
+            terminal.feed(format!("a\r\nb\r\nc{alternate}"));
+            assert_eq!(terminal.scrollback_len(), 1);
+            let seen = terminal.feed_with("\x1bc", Scrollback::default());
+            assert_eq!(seen, (vec![0], 0));
+            assert_eq!(terminal.screen().text(), ["", ""]);
+        }
+    }
+
+    /// The screens are xterm.js's. The shared vectors in `tests/xterm` hold more.
+    #[test]
+    fn screens_match_xterm_js() {
+        let cases: &[(usize, &str, usize, &[&str], (usize, usize))] = &[
+            // LF ends the wrapped line it leaves, IND does not.
+            (4, "abcdef\x1b[H\x1bD\x1bDx", 8, &["abcdef", "x"], (1, 1)),
+            (4, "abcdef\x1b[H\n\nx", 8, &["abcd", "ef", "x"], (1, 2)),
+            // Insert mode also shifts for the glyph that wrapped.
+            (
+                4,
+                "1234\r\nxy\x1b[1;4H\x1b[4h4z",
+                4,
+                &["1234\\", "zxy"],
+                (1, 1),
+            ),
+            // Without autowrap a wide glyph that does not fit is dropped.
+            (4, "\x1b[?7labcd漢", 4, &["abcd"], (3, 0)),
+            (4, "\x1b[?7labc漢d", 4, &["abcd"], (4, 0)),
+            // New columns continue the default tab stops from the last one.
+            (10, "\x1b[3g", 30, &["        a       b"], (17, 0)),
+            (10, "\x1b[3g\x1b[5G\x1bH", 30, &["    a       b"], (13, 0)),
+            // Each screen has its own margins and tab stops.
+            (
+                8,
+                "\x1b[2;3r\x1b[?1049h\x1b[4;1Ha\nb",
+                8,
+                &["", "", "a", " b"],
+                (2, 3),
+            ),
+            (
+                8,
+                "\x1b[2;3r\x1b[?1049h\x1b[?1049l\x1b[3;1Ha\nb",
+                8,
+                &["", "a", " b"],
+                (2, 2),
+            ),
+            // Any sequence, known or not, ends what a mark or REP refers to.
+            (20, "a\x1b]2;t\x07\u{301}b", 20, &["a\u{301}b"], (3, 0)),
+            (20, "a\x1b[?2026$p\x1b[3b", 20, &["a"], (1, 0)),
+            // A mark on its own does not wrap.
+            (4, "abcd\x07\u{301}", 4, &["abcd"], (4, 0)),
+            // In origin mode DECALN and DECRC stay between the margins.
+            (
+                4,
+                "\x1b[2;4r\x1b[?6h\x1b#8",
+                4,
+                &["", "EEEE", "EEEE", "EEEE"],
+                (0, 1),
+            ),
+            (
+                4,
+                "\x1b[4;1H\x1b7\x1b[1;3r\x1b[?6h\x1b8X",
+                4,
+                &["", "", "X"],
+                (1, 2),
+            ),
+            // VPR passes the bottom margin.
+            (4, "\x1b[1;2r\x1b[2;1H\x1b[1eX", 4, &["", "", "X"], (1, 2)),
+            // The saved cursor has no modes.
+            (
+                8,
+                "\x1b[?7l\x1b7\x1b[?7h\x1b8\x1b[8Gab",
+                8,
+                &["       a\\", "b"],
+                (1, 1),
+            ),
+        ];
+
+        for &(cols, input, resized, rows, cursor) in cases {
+            let mut terminal = Terminal::new(cols, 4).unwrap();
+            terminal.keep_erased_screen(false);
+            terminal.feed(input);
+            if resized != cols {
+                terminal.resize(resized, 4);
+            }
+            if input.starts_with("\x1b[3g") {
+                terminal.feed("\r\ta\tb");
+            }
+
+            let screen = terminal.screen();
+            let shown = screen.visible_lines().map(|line| {
+                let end = if line.is_wrapped() { "\\" } else { "" };
+                format!("{}{end}", line.text().trim_end())
+            });
+            let mut shown: Vec<_> = shown.collect();
+            shown.truncate(rows.len());
+            assert_eq!(shown, rows, "{input:?}");
+            let at = terminal.cursor();
+            assert_eq!((at.col, at.row), cursor, "{input:?}");
+
+            let mut restored = Terminal::new(resized, 4).unwrap();
+            restored.feed(terminal.dump());
+            assert_dump_equivalent(&terminal, &restored);
+        }
+    }
+
+    #[test]
+    fn a_dump_restores_the_margins_and_tab_stops_of_both_screens() {
+        let mut original = Terminal::new(20, 6).unwrap();
+        original.feed("\x1b[3g\x1b[5G\x1bH\x1b[2;4r\x1b[?1049h\x1b[3;5r\x1b[3G\x1bH");
+        let mut restored = Terminal::new(20, 6).unwrap();
+        restored.feed(original.dump());
+        assert_dump_equivalent(&original, &restored);
+
+        for terminal in [&mut original, &mut restored] {
+            assert_eq!(terminal.margins(), (2, 4));
+            terminal.feed("\r\t");
+            assert_eq!(terminal.cursor().col, 2);
+            terminal.feed("\x1b[?1049l");
+            assert_eq!(terminal.margins(), (1, 3));
+            terminal.feed("\r\t");
+            assert_eq!(terminal.cursor().col, 4);
+        }
+        assert_dump_equivalent(&original, &restored);
+    }
+
+    #[test]
+    fn leaving_the_alternate_screen_after_a_resize_finds_the_prompt() {
+        for (cols, rows, row) in [(20, 14, 9), (20, 6, 5), (60, 14, 9), (12, 8, 7), (7, 10, 9)] {
+            let mut terminal = Terminal::with_scrollback(20, 10, Some(100)).unwrap();
+            terminal.feed(["line\r\n".repeat(9).as_str(), "$ vim\x1b[?1049h\x1b[H~"]);
+            terminal.resize(cols, rows);
+            terminal.feed("\x1b[?1049l");
+            let cursor = terminal.cursor();
+            assert_eq!((cursor.col, cursor.row), (5, row), "{cols}x{rows}");
+            let line = terminal.screen().line(row).unwrap().text();
+            assert_eq!(line.trim_end(), "$ vim");
+        }
+    }
+
+    #[test]
+    fn history_over_the_limit_leaves_before_the_rest_reflows() {
+        let mut terminal = Terminal::with_scrollback(4, 5, Some(1)).unwrap();
+        terminal.feed("x\r\ny\r\n0123abcd\r\n2");
+        // Joined first, the wrapped line would have made room for its start.
+        let mut transcript = Transcript::new();
+        let mut lines = terminal.resize_with(8, 1, &mut transcript);
+        assert_eq!(terminal.primary_screen().text(), ["abcd", "2"]);
+        lines.extend(transcript.finish(&terminal));
+        assert_eq!(lines, ["x", "y", "0123abcd", "2"]);
+    }
+
+    #[test]
+    fn a_saved_cursor_keeps_its_text_when_history_leaves() {
+        let mut terminal = Terminal::with_scrollback(20, 10, Some(10)).unwrap();
+        for row in 0..30 {
+            terminal.feed(format!("line {row}\r\n"));
+        }
+        terminal.feed("\x1b[4;3H\x1b7\x1b[10;1H$ ");
+        terminal.resize(20, 7);
+        terminal.feed("\x1b8X");
+        assert_eq!(terminal.cursor().row, 0);
+        assert_eq!(
+            terminal.screen().line(0).unwrap().text().trim_end(),
+            "liXe 24"
+        );
+    }
+
+    #[test]
+    fn scrollback_limits_can_change_back_and_have_no_upper_bound() {
+        let mut terminal = Terminal::with_scrollback(6, 2, Some(3)).unwrap();
+        terminal.feed("1\r\n2\r\n3\r\n4\r\n5\x1b[1;1H\x1b7");
+        terminal.set_scrollback_limit(0);
+        terminal.set_scrollback_limit(3);
+        // The first change already took the rows.
+        let seen = terminal.feed_with("\x1b8", Scrollback::default());
+        assert_eq!(seen, (vec![0], 3));
+        assert_eq!(terminal.cursor().row, 0);
+
+        terminal.set_scrollback_limit(usize::MAX);
+        terminal.resize(3, 1);
+        terminal.feed("\x1bcx");
+        assert_eq!(terminal.screen().text(), ["x"]);
+    }
+
+    #[test]
+    fn a_new_limit_finds_packed_rows_where_they_are() {
+        let packed = || {
+            let mut terminal = Terminal::with_scrollback(4, 1, Some(10)).unwrap();
+            terminal.limit_cells(1 << 20);
+            terminal.feed("a\r\nb\r\nc");
+            terminal.set_scrollback_limit(0);
+            terminal
+        };
+        let mut terminal = packed();
+        terminal.resize(8, 2);
+        assert_eq!(terminal.screen().text(), ["c", ""]);
+
+        // Rows on their way out become dense with the others and are reused.
+        let mut terminal = packed();
+        terminal.restore_dense_rows();
+        terminal.feed("\r\nd\r\ne");
+        assert_eq!(terminal.screen().text(), ["e"]);
+    }
+
+    #[test]
+    fn a_new_limit_leaves_the_views_in_step() {
+        let mut terminal = Terminal::with_scrollback(6, 2, Some(10)).unwrap();
+        terminal.feed("abcdefghij\r\n2\r\n3\r\n4");
+        terminal.set_scrollback_limit(1);
+        assert_eq!(terminal.scrollback_len(), 3);
+        assert_eq!(terminal.primary_screen().all_lines().count(), 5);
+        assert_eq!(
+            terminal.primary_screen().text(),
+            ["abcdefghij", "2", "3", "4"]
+        );
+        let first = crate::Position {
+            screen: ScreenKind::Primary,
+            row: -3,
+            col: 2,
+        };
+        let anchor = terminal.anchor_at(first).unwrap();
+        assert_eq!(terminal.resolve(&anchor), Some(first));
+    }
+
+    #[test]
+    fn new_line_mode_survives_a_reset_without_cells_left() {
+        for (before, after) in [("\x1b[20h", ""), ("", "\x1b[20h")] {
+            let mut terminal = Terminal::new(20, 4).unwrap();
+            terminal.limit_cells(1400);
+            terminal.feed(before);
+            for i in 0..80 {
+                terminal.feed(format!("\x1b[38;2;{i};1;2m{}", char::from(b'0' + i)));
+            }
+            assert!(!terminal.checkpoint_available());
+            terminal.feed(after);
+            terminal.resize(20, 5);
+            terminal.feed("\x1bcab\nX");
+            assert!(terminal.checkpoint_available());
+            assert_eq!(terminal.cursor().col, 1, "{before:?} {after:?}");
+        }
+    }
+
+    #[test]
+    fn packed_rows_join_like_dense_ones() {
+        let mut terminal = Terminal::new(10, 2).unwrap();
+        terminal.limit_cells(1 << 20);
+        let mut transcript = Transcript::new();
+        let mut lines = terminal.feed_with("abcdefghijklmno\r\nnext", &mut transcript);
+        assert_eq!(terminal.screen().line(0).unwrap().text_len(), 5);
+        lines.extend(transcript.finish(&terminal));
+        assert_eq!(lines, ["abcdefghijklmno", "next"]);
+    }
+
+    #[test]
+    fn a_dump_writes_rgb_colors_as_xterm_js_reads_them() {
+        let mut terminal = Terminal::new(4, 1).unwrap();
+        terminal.feed("\x1b[38;2;4;5;6;48:2::1:2:3mX");
+        let dump = terminal.dump();
+        assert!(dump.contains("38;2;4;5;6;48;2;1;2;3m"), "{dump:?}");
+    }
+
+    #[test]
+    fn a_line_is_written_as_text_and_pen_changes() {
+        let line = |cols, input: &str| {
+            let mut terminal = Terminal::new(cols, 2).unwrap();
+            terminal.feed(input);
+            let mut out = String::new();
+            let mut pen = crate::Pen::default();
+            terminal
+                .screen()
+                .line(0)
+                .unwrap()
+                .dump_into(&mut out, &mut pen);
+            (out, pen)
+        };
+
+        assert_eq!(line(8, "").0, "");
+        assert_eq!(line(8, "ab\x1b[2Cc").0, "ab  c");
+        assert_eq!(line(8, "漢e\u{301}\u{302}x").0, "漢e\u{301}\u{302}x");
+        // The pen is left as the last cell has it.
+        let (out, pen) = line(8, "a\x1b[31mb");
+        assert_eq!(out, "a\x1b[31mb");
+        assert_eq!(pen.foreground(), Some(crate::Color::Indexed(1)));
+        // Erased cells stay erased, or a narrower screen would wrap them. They
+        // have a background and nothing else.
+        assert_eq!(line(4, "a\x1b[41m\x1b[K").0, "a\x1b[41m\x1b[3X");
+        assert_eq!(line(8, "a\x1b[31;4;7m\x1b[K").0, "a");
+        assert_eq!(
+            line(8, "ab\x1b[2C\x1b[41m\x1b[2X\x1b[2C\x1b[42m\x1b[X").0,
+            "ab\x1b[2C\x1b[41m\x1b[2X\x1b[2C\x1b[42m\x1b[1X"
+        );
+        // The first glyph may have wrapped onto a row it filled.
+        assert_eq!(
+            line(8, "\x1b[41ma\x1b[mb").0,
+            "\x1b[41ma\x1b[49mb\x1b[0m\x1b[0K"
+        );
+        // A wide glyph that did not fit left the last cell of the row empty.
+        assert_eq!(line(4, "abc漢").0, "abc ");
+
+        // A second line starts from the pen the first one left.
+        let mut terminal = Terminal::new(4, 2).unwrap();
+        terminal.feed("\x1b[31ma\r\nb\x1b[mc");
+        let (mut out, mut pen) = (String::new(), crate::Pen::default());
+        for line in terminal.screen().visible_lines() {
+            line.dump_into(&mut out, &mut pen);
+        }
+        assert_eq!(out, "\x1b[31mab\x1b[39mc");
+    }
+
+    proptest! {
+        #[test]
+        fn prop_written_lines_show_the_same_cells(
+            input in prop::collection::vec(prop::sample::select(vec![
+                "a", "bc", "漢", "e\u{301}", " ", "\r\n", "\t", "\x1b[31m", "\x1b[42;1m",
+                "\x1b[m", "\x1b[K", "\x1b[2X", "\x1b[2D", "\x1b[2;2H", "\x1b[7m", "\x1b[@",
+            ]), 0..60),
+            (cols, narrow) in (2..9usize, 2..9usize),
+        ) {
+            let mut terminal = Terminal::with_scrollback(cols, 4, None).unwrap();
+            terminal.feed(input.concat());
+            let mut out = String::new();
+            let mut pen = crate::Pen::default();
+            let lines: Vec<_> = terminal.screen().all_lines().collect();
+            for (i, line) in lines.iter().enumerate() {
+                if line.text_len() == 0 && i > 0 && lines[i - 1].is_wrapped() {
+                    out.push_str("\x1b[m \r\x1b[X");
+                    pen = crate::Pen::default();
+                }
+                line.dump_into(&mut out, &mut pen);
+                if !line.is_wrapped() && i + 1 < lines.len() {
+                    out.push_str("\x1b[m\r\n");
+                    pen = crate::Pen::default();
+                }
+            }
+            let mut copy = Terminal::with_scrollback(cols, 4, None).unwrap();
+            copy.feed(out);
+            let show = |line: &crate::Line| {
+                let cells = line.cells().iter();
+                cells.map(|c| (c.chars().collect::<String>(), c.width(), *c.pen())).collect::<Vec<_>>()
+            };
+            let copied: Vec<_> = copy.screen().all_lines().collect();
+            prop_assert_eq!(copied.len(), lines.len());
+            for (a, b) in lines.iter().zip(copied) {
+                prop_assert_eq!(show(a), show(b));
+            }
+
+            // Padding a wrapped row turns an empty last cell into a space,
+            // which a wide glyph after it does not drop. Else both reflow alike.
+            if lines.iter().all(|line| !line.is_wrapped() || line.text_len() == cols) {
+                let rows = |terminal: &mut Terminal| {
+                    terminal.feed("\x1b[H");
+                    terminal.resize(narrow.min(cols), 4);
+                    terminal.screen().all_lines().map(|l| (l.text(), l.is_wrapped())).collect::<Vec<_>>()
+                };
+                prop_assert_eq!(rows(&mut terminal), rows(&mut copy));
+            }
+        }
     }
 }

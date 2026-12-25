@@ -32,10 +32,13 @@ import {
   type PromptKind,
   type SessionClient,
   SessionCommandError,
+  sessionKind,
   type SessionSpec,
   type SettingView,
   type TerminalSession,
+  type TerminalLooks,
 } from "@/ipc/index.ts";
+import type { AttachedState, ScreenAbove, SessionEvents, ShellStateView } from "@/ipc/sessions.ts";
 
 import { ACK_THRESHOLD_BYTES, AckBatcher } from "./ack-batcher.ts";
 import {
@@ -66,7 +69,7 @@ import {
 import { escapeTerm } from "./find.ts";
 import { type FindColours, type MakeRunner, TerminalFind } from "./find-session.ts";
 
-import { MarkCounter, ShellMarks } from "./shell-marks.ts";
+import { MarkCounter, type MarkSegment, ShellMarks } from "./shell-marks.ts";
 import type { FullOutputSpec } from "@/ipc/command-outputs.ts";
 import {
   historySuffix,
@@ -110,6 +113,7 @@ import {
 import { hardenParser } from "./repeat-guard.ts";
 import { TextareaPin } from "./textarea-pin.ts";
 import { webglBudget } from "./webgl-budget.ts";
+import { syncViewport } from "./viewport-sync.ts";
 import { optimizeWebKitScrollback } from "./webkit-scrollback.ts";
 import { type HighlightSource, Highlighter } from "./highlighter.ts";
 
@@ -298,7 +302,16 @@ const ACK_RETRY_MS = 100;
 export type TerminalStatus =
   | { kind: "starting" }
   | { kind: "running" }
-  | { kind: "cached"; since: number; link: LinkView | undefined; error: string | undefined }
+  | {
+      kind: "cached";
+      since: number;
+      link: LinkView | undefined;
+      error: string | undefined;
+      /** It was kept on its host, so it did not end with a connection. */
+      kept?: true;
+    }
+  /** Its program goes on, on a host that cannot be reached for now. */
+  | { kind: "away"; since: number; link: LinkView | undefined; error: string | undefined }
   | { kind: "exited"; code: number | null; lost?: true }
   | {
       kind: "failed";
@@ -330,6 +343,11 @@ function observeUserInput(terminal: Terminal, onInput: () => void): boolean {
   return true;
 }
 
+/** Only the view knows whether it has the focus, so it always says so itself. */
+function isFocusReport(data: string): boolean {
+  return data === "\u001b[I" || data === "\u001b[O";
+}
+
 function hasUserInputEvent(service: unknown): service is {
   onUserInput: (listener: () => void) => void;
 } {
@@ -341,10 +359,22 @@ function hasUserInputEvent(service: unknown): service is {
   );
 }
 
+/** The shell iTerm2's integration names itself as (OSC 1337), bounded. */
+function integratedShell(data: string): string | undefined {
+  return data.length <= 96
+    ? /^ShellIntegrationVersion=[0-9]+;shell=([a-zA-Z0-9_-]+)$/u.exec(data)?.[1]
+    : undefined;
+}
+
 /** Observe each rendered run before the next parser operation can edit it.
  * xterm 6 exposes only a batch-level onWriteParsed. Its buffer service
  * also reports wraps that WebKit viewport sync coalesces. */
-function observeHistory(terminal: Terminal, recorder: CommandRecorder, scroll: () => void): void {
+function observeHistory(
+  terminal: Terminal,
+  recorder: CommandRecorder,
+  scroll: () => void,
+  live: () => boolean,
+): void {
   const core: unknown = Reflect.get(terminal, "_core");
   const service: unknown = core && typeof core === "object" && Reflect.get(core, "_bufferService");
   if (
@@ -365,6 +395,11 @@ function observeHistory(terminal: Terminal, recorder: CommandRecorder, scroll: (
   ) {
     const print = handler.print.bind(handler);
     handler.print = (data: Uint32Array, start: number, end: number) => {
+      // A checkpoint is painted, not printed by a command.
+      if (!live()) {
+        print(data, start, end);
+        return;
+      }
       recorder.beforePrint();
       print(data, start, end);
       recorder.printed(end - start, terminal.cols);
@@ -388,7 +423,7 @@ const LOCAL: SessionSpec = { kind: "local", project: "home" };
 
 /** Quiet status bar notice shown when an OSC 52 clipboard request was denied. */
 interface ClipboardBlocked {
-  readonly sessionId: number;
+  readonly sessionId: string;
   readonly hostId: string | null;
   readonly access: ClipboardAccess;
   readonly count: number;
@@ -420,6 +455,41 @@ function plainModes(terminal: Terminal): string {
 }
 
 /**
+ * `raw`, typed while the terminal was reset to be painted, as it sends the
+ * same keys or paste in the modes it has now.
+ */
+function encodedFor(raw: string, modes: Terminal["modes"]): string {
+  // oxlint-disable-next-line no-control-regex -- a cursor key starts with one
+  const key = /^\u001b[[O]([A-DFH])$/u.exec(raw)?.[1];
+  if (key) return `\u001b${modes.applicationCursorKeysMode ? "O" : "["}${key}`;
+  const pasted = pastedText(raw);
+  if (pasted !== undefined) return asPaste(pasted, modes.bracketedPasteMode);
+  // Only Alt+Enter sends a line break and more: the rest was pasted, and must
+  // not run, whatever it starts with.
+  if (raw.length > 1 && /[\r\n]/u.test(raw) && raw !== "\u001b\r")
+    return defusePaste(asPaste(raw, modes.bracketedPasteMode));
+  return raw;
+}
+
+/** Characters of scrollback written at once: a few frames' work. */
+const ROWS_PIECE = 256 * 1024;
+/** The most scrollback that waits to be painted, in characters. */
+const MOST_ROWS = 32 * 1024 * 1024;
+
+/** The rows for a checkpoint that takes the place of `last`, painted or not. */
+function joinAbove(
+  last: { above: ScreenAbove | undefined; writing: boolean } | undefined,
+  next: ScreenAbove | undefined,
+): ScreenAbove | undefined {
+  if (!next || next.fresh || !last?.above || last.writing) return next;
+  const rows = last.above.rows + next.rows;
+  if (rows.length <= MOST_ROWS) return { fresh: last.above.fresh, rows };
+  // A host sends pictures faster than they are painted: the newest lines stay.
+  const cut = rows.length - MOST_ROWS;
+  return { fresh: last.above.fresh, rows: rows.slice(rows.indexOf("\n", cut) + 1 || cut) };
+}
+
+/**
  * The passive observer's view of the panes (ADR 0051), as the desktop's
  * `ObservedAgentsStore` gives it: which detector owns a session's pane, and
  * the run or badge the pane shows. Read only.
@@ -427,8 +497,8 @@ function plainModes(terminal: Terminal): string {
 interface PaneObserver {
   /** False once stopped: a rollback to the legacy path. */
   readonly active: boolean;
-  detector(sessionId: number): Promise<PaneDetectorView | null>;
-  pane(sessionId: number): ObservedPane | undefined;
+  detector(sessionId: string): Promise<PaneDetectorView | null>;
+  pane(sessionId: string): ObservedPane | undefined;
   subscribe(listener: () => void): () => void;
 }
 
@@ -443,7 +513,7 @@ export class TerminalController {
     | undefined;
   #phoneInput: { accepted: (() => void) | undefined } | undefined;
   #answeredQuestion:
-    | { session: number; agent: string; revision: string; status: "pending" | "accepted" }
+    | { session: string; agent: string; revision: string; status: "pending" | "accepted" }
     | undefined;
 
   /** Phone controls name a single recipient, including when broadcast is active. */
@@ -517,6 +587,11 @@ export class TerminalController {
   /** Resumes the saved conversation after this pane's own session has ended. */
   readonly resumeConversation: (() => void) | undefined;
   readonly #specChanged: (() => void) | undefined;
+
+  readonly #leftRunning: (() => void) | undefined;
+
+  /** Nobody could say whether the session it was made for runs. */
+  #unsure = false;
   readonly #specListeners = new Set<Listener>();
   /** Settles once this terminal's session is closed; at once when it had none. */
   closed: Promise<void> = Promise.resolve();
@@ -527,6 +602,8 @@ export class TerminalController {
   #inflight: Promise<unknown> | undefined;
   #stopLink: (() => void) | undefined;
   #link: LinkView | undefined;
+  /** Since when the host of a session that goes on there is out of reach. */
+  #awaySince: number | undefined;
   #linkError: string | undefined;
 
   readonly #fit = new FitAddon();
@@ -541,6 +618,8 @@ export class TerminalController {
   #accepting: PendingCompletion | undefined;
   #onAccept: AcceptListener | undefined;
   #onInput: ((data: string) => void) | undefined;
+
+  #onLater: (() => (data: string) => void) | undefined;
   /** Whether the pane is on screen; what happens then is seen. */
   #watched = true;
   /** When output or input last passed through this pane, by `Date.now()`. */
@@ -559,9 +638,13 @@ export class TerminalController {
   #sessionWritten = 0;
   #sessionParsed = 0;
   #finalOutput: { bytes: number; finish: () => void } | undefined;
+  /** An exit that came while the checkpoint before it is painted. */
+  #exitAfterReplay: (() => void) | undefined;
   #orderedGrid = false;
   #pendingGrids = 0;
   #screenGap = false;
+  /** The session's keeper answers the program; this terminal only shows it. */
+  #answered = false;
   #screenEpoch = 0;
   #checkpointUnavailable = false;
   #lastPhysicalGrid: GridSize | undefined;
@@ -571,11 +654,44 @@ export class TerminalController {
     | {
         size: GridSize;
         contents: string;
+        /** Scrollback that comes before it. */
+        above: ScreenAbove | undefined;
+        writing: boolean;
         prefix: Uint8Array;
+        /** Output the checkpoint includes: the session's bytes up to here. */
+        at: number;
         following: (Uint8Array | GridSize)[];
         bytes: number;
       }
     | undefined;
+  /** A session that runs already, for the next open to show instead of starting one. */
+  #adopt: string | undefined;
+  /** The session a new shell takes the place of, which may still run. */
+  #replaced: string | undefined;
+  /**
+   * That session is on its way with its screen. What is typed waits for both,
+   * so none of it is lost and none goes to another one.
+   */
+  #unshown = false;
+  /** Its first screen is there. */
+  #painted = false;
+  /** What the shell said before the checkpoint that is on its way. */
+  #attached: AttachedState | undefined;
+  /** Where the mark being read again was made; unset for a mark that arrives now. */
+  #replayed: { at: readonly [row: number, col: number] | null; ageMs: number } | undefined;
+  /**
+   * Marks of the shell's own screen that wait for a full-screen program to
+   * leave: xterm marks no line of a screen that is not shown.
+   */
+  #lateMarks: { shell: ShellStateView; placed: boolean } | undefined;
+  /** The checkpoint on its way only adds the scrollback: typing goes on. */
+  #adding = false;
+  /** What was typed while it was painted, here or from elsewhere, in order. */
+  #typedMeanwhile: { type: () => void; drop?: () => void }[] = [];
+  /** The session that ended here. The backend keeps its screen until this closes it. */
+  #ended: TerminalSession | undefined;
+  /** The offset after the last output received, in all the session printed. */
+  #receivedEnd = 0;
   #gridPending: (Uint8Array | GridSize)[] = [];
   #gridHead = 0;
   /**
@@ -599,7 +715,7 @@ export class TerminalController {
   #outputCounter = new MarkCounter();
   /** Each kept full output, by the open it came from and its command's number. */
   readonly #keptOutputs = new Map<string, FullOutputSpec>();
-  readonly #watchOutputs: ((session: number, size: GridSize) => void) | undefined;
+  readonly #watchOutputs: ((session: string, size: GridSize) => void) | undefined;
   readonly #openOutput: ((output: FullOutputSpec, title: string) => void) | undefined;
   /** The id of the block a jump chose. */
   #chosen: number | undefined;
@@ -672,7 +788,7 @@ export class TerminalController {
   #startupClipboard: string[] = [];
   #startupClipboardBytes = 0;
   #coalescedClipboard = 0;
-  #clipboardSkipped: { sessionId: number; count: number } | undefined;
+  #clipboardSkipped: { sessionId: string; count: number } | undefined;
   getClipboardSkipped = () => this.#clipboardSkipped;
 
   #clipboardWriterEpoch: number | undefined;
@@ -783,6 +899,11 @@ export class TerminalController {
       changeSavedFolder?: (path: string) => string | undefined;
       checkRestoreFolder?: () => Promise<void>;
       spec?: SessionSpec;
+      /**
+       * A session to show instead of opening `spec`. Only while the backend
+       * does not know it is `spec` opened.
+       */
+      adopt?: string;
       /** Opens a link the user Ctrl+clicked (Cmd+clicked on macOS). */
       openLink?: (url: string) => void;
       mac?: boolean;
@@ -798,7 +919,7 @@ export class TerminalController {
         | ((entry: RecordedCommand) => Promise<FullOutputSpec | null> | void)
         | undefined;
       /** Asks the backend to keep this session's commands' full output. */
-      watchOutputs?: (session: number, size: GridSize) => void;
+      watchOutputs?: (session: string, size: GridSize) => void;
       /** Shows a command's full output. */
       openOutput?: (output: FullOutputSpec, title: string) => void;
       /** The highlight rules for this pane's host, or the defaults. */
@@ -812,6 +933,8 @@ export class TerminalController {
        * pane changes with it, though no tab or pane did.
        */
       specChanged?: () => void;
+      /** Called after its tab closed when its session could not be ended: nobody could say whether it runs. */
+      leftRunning?: () => void;
       /** Files hosts send with `sz`, or take with `rz`. */
       zmodem?: ZmodemHub;
       /** The Terminal settings for this pane's host; the shipped values without it. */
@@ -836,6 +959,7 @@ export class TerminalController {
     this.#zmodem = options.zmodem;
     this.#stopZmodem = options.zmodem?.subscribe(() => this.#notify());
     this.#spec = options.spec ?? LOCAL;
+    this.#adopt = options.adopt;
     this.#paneObserver = options.observer;
     if (this.#spec.kind === "local") this.#foreground = this.#legacyWatch();
     this.#savedLinkHost = this.#spec.kind === "host" ? this.#spec.hostId : undefined;
@@ -849,6 +973,7 @@ export class TerminalController {
     this.#watchOutputs = options.watchOutputs;
     this.#openOutput = options.openOutput;
     this.#specChanged = options.specChanged;
+    this.#leftRunning = options.leftRunning;
     this.#openLink = options.openLink;
     this.#suggestions = options.suggestions;
     this.#paths = options.paths;
@@ -957,6 +1082,7 @@ export class TerminalController {
       ignoreEndedSession,
     );
     this.terminal.onTitleChange((title) => {
+      if (this.#checkpointWriting) return;
       // Remote programs set the title; keep it short and printable.
       this.#title = sanitizeTitle(title);
       this.#notify();
@@ -1012,18 +1138,27 @@ export class TerminalController {
         })
       : undefined;
     if (this.#recorder)
-      observeHistory(this.terminal, this.#recorder, () =>
-        this.#recorder?.scroll(this.#config.scrollback),
+      observeHistory(
+        this.terminal,
+        this.#recorder,
+        () => this.#recorder?.scroll(this.#config.scrollback),
+        () => !this.#checkpointWriting,
       );
     // Shell integration (OSC 133): where prompts, commands, and output start,
     // and how each command ended. Other handlers still see the sequence.
-    const mark = () => this.terminal.registerMarker(0);
-    const cursorX = () => this.terminal.buffer.active.cursorX;
+    const mark = () => {
+      const at = this.#markCell();
+      return at && this.terminal.registerMarker(at.row - this.#cursorRow());
+    };
+    const cursorX = () => this.#markCell()?.col ?? 0;
     this.#marks = new ShellMarks(mark, cursorX);
     this.#blocks = new BlockTracker({
-      mark: (edge) => markBlockCell(this.terminal, edge),
+      mark: (edge) => {
+        const at = this.#markCell();
+        return at && markBlockCell(this.terminal, edge, at);
+      },
       cursorX,
-      now: () => Date.now(),
+      now: () => Date.now() - (this.#replayed?.ageMs ?? 0),
       commandText: (command, x, until) =>
         this.#bufferText(command.line, x, until ? until.line : command.line + 1),
     });
@@ -1089,6 +1224,8 @@ export class TerminalController {
     });
     // Blocks and completions are offered on the normal screen only.
     this.terminal.buffer.onBufferChange(() => {
+      if (this.terminal.buffer.active.type === "normal" && !this.#checkpointWriting)
+        this.#readLateMarks();
       if (this.terminal.buffer.active.type === "normal") this.#blocks.reflow("resize");
       this.#notify();
     });
@@ -1100,6 +1237,8 @@ export class TerminalController {
     this.setKeyHandler(() => false);
     // Its place is a cell, which a resize moves.
     this.terminal.onResize(() => {
+      // The rows they name moved while the screen they are on was hidden.
+      if (this.#lateMarks && !this.#checkpointWriting) this.#lateMarks.placed = false;
       if (this.terminal.buffer.active.type === "normal") this.#blocks.reflow("resize");
       this.#closeCompletion();
       if (this.#suggestions) void this.#refreshGhost();
@@ -1114,31 +1253,21 @@ export class TerminalController {
     // iTerm2 shell integration identifies itself separately from its OSC 133
     // prompt marks. Remember only a bounded shell name for this session.
     this.terminal.parser.registerOscHandler(1337, (data) => {
-      if (data.startsWith("ShellIntegrationVersion=")) {
-        this.#integratedShell =
-          data.length <= 96
-            ? /^ShellIntegrationVersion=[0-9]+;shell=([a-zA-Z0-9_-]+)$/u.exec(data)?.[1]
-            : undefined;
-      }
+      if (!this.#checkpointWriting && data.startsWith("ShellIntegrationVersion="))
+        this.#integratedShell = integratedShell(data);
       return false;
     });
-    const localTaskFolder = (dir: DirectoryReport | undefined) =>
-      dir &&
-      (dir.authority === "" ||
-        dir.authority === "localhost" ||
-        dir.authority === this.#initialDirectoryHost)
-        ? dir.path
-        : undefined;
     this.terminal.parser.registerOscHandler(7, (data) => {
       if (this.#config.shellIntegration && this.#parsingCurrentOutput()) {
-        this.#nextDirectory = this.#directoryReportsAllowed ? directoryReport(data) : undefined;
+        this.#folderReported(data);
         if (this.#directoryReportsAllowed)
-          this.#taskPorts.prompt(localTaskFolder(this.#nextDirectory));
-        this.#promptDirectory = undefined;
+          this.#taskPorts.prompt(this.#taskFolder(this.#nextDirectory));
       }
       return false;
     });
     this.terminal.parser.registerOscHandler(133, (data) => {
+      if (this.#checkpointWriting) return false;
+      this.#readLateMarks(false);
       // Counted whatever the settings, from the session's first byte, as the
       // backend counts them; output from an earlier session is not this one's.
       const segment = this.#parsingCurrentOutput() ? this.#outputCounter.handle(data) : undefined;
@@ -1149,43 +1278,15 @@ export class TerminalController {
           const screen = this.terminal.buffer.active;
           const folder =
             screen.type === "normal" && screen.cursorX === 0
-              ? localTaskFolder(this.#promptDirectory)
+              ? this.#taskFolder(this.#promptDirectory)
               : undefined;
           this.#taskPorts.start(folder, folder ? options.taskPortChecker(folder) : undefined, mark);
         } else if (/^D(?:;|$)/u.test(data)) {
           this.#taskPorts.end(data, this.terminal.buffer.active);
         }
-        const previous = this.#marks.promptMarker;
-        this.#marks.handle(data);
-        if (/^[CD](?:;|$)/u.test(data)) {
-          this.#directoryReportsAllowed = data.startsWith("D");
-          this.#nextDirectory = undefined;
-          this.#promptDirectory = undefined;
-        } else if (/^A(?:;|$)/u.test(data)) {
-          this.#directoryReportsAllowed = true;
-        } else if (this.#marks.promptMarker && this.#marks.promptMarker !== previous) {
-          this.#directoryReportsAllowed = false;
-          this.#promptDirectory = this.#nextDirectory;
-          if (this.#nextDirectory) this.#shellFolder = this.#nextDirectory;
-          // The login shell may report its machine name even for a local pane
-          // or an SSH alias. Learn that spelling only from the first marked prompt
-          // before user input, never from a later shell or a nested SSH command.
-          if (
-            this.#firstDirectoryPrompt &&
-            (this.spec.kind === "local" || this.spec.kind === "host") &&
-            this.#typingRevision === this.#directoryStartInput
-          )
-            this.#initialDirectoryHost = this.#nextDirectory?.authority;
-          this.#taskPorts.prompt(localTaskFolder(this.#promptDirectory));
-          this.#firstDirectoryPrompt = false;
-          this.#nextDirectory = undefined;
-        }
-        if (SHELL_KINDS.has(this.#spec.kind)) {
-          const outputKey =
-            segment?.kind === "begin" ? `${this.#openEpoch}:${segment.ordinal}` : undefined;
-          this.#blocks.handle(data, this.#promptDirectory?.path, outputKey);
-          this.#notify();
-        }
+        if (this.#shellMarked(data, segment))
+          this.#taskPorts.prompt(this.#taskFolder(this.#promptDirectory));
+        if (SHELL_KINDS.has(this.#spec.kind)) this.#notify();
       }
       this.#recorder?.shellMark(data, segment);
       // A new prompt waits for input; a command that ended with a
@@ -1198,7 +1299,7 @@ export class TerminalController {
     });
     this.terminal.onBell(() => {
       const { bell } = this.#config;
-      if (bell === "off") return;
+      if (bell === "off" || this.#checkpointWriting) return;
       this.#mark("waiting");
       if (bell === "sound") this.#ring?.();
     });
@@ -1216,6 +1317,12 @@ export class TerminalController {
       userInput = true;
     });
     this.terminal.onData((raw) => {
+      // The program asked its question before the checkpoint: whatever the
+      // terminal answers while it paints one is not an answer to anything.
+      if (this.#checkpointWriting && !userInput) return;
+      if (this.#answered && tracksUserInput && !userInput && !isFocusReport(raw)) return;
+      // Asked for by the program that was lost, not by the one that starts.
+      if (this.#afterLoss && isFocusReport(raw)) return;
       this.#lastInteractionAt = Date.now();
       const fromUser = userInput;
       userInput = false;
@@ -1233,6 +1340,17 @@ export class TerminalController {
         )
           this.#input.push({ kind: "text", data: raw });
         return;
+      }
+      if ((this.#adding || this.#unshown) && fromUser) {
+        if (raw !== "\u0003") {
+          // What they do depends on the screen, which is whole in a moment.
+          const [phone, pointer] = [this.#phoneInput, this.#fromPointer];
+          const heard = this.#onLater?.();
+          this.#typedMeanwhile.push({ type: () => this.#typeAgain(raw, phone, pointer, heard) });
+          return;
+        }
+        // Ctrl+C goes ahead of what waits, as before a paste question.
+        this.#dropWaiting();
       }
       // While files come, keys would go into the protocol; the backend
       // refuses them too. Ctrl+C stops the transfer.
@@ -1267,13 +1385,116 @@ export class TerminalController {
         });
     });
     this.terminal.onBinary((data) => {
-      if (!this.inputLocked) {
+      if (!this.inputLocked && !this.#checkpointWriting) {
         this.#used = true;
         const send = () => this.#input.push({ kind: "bytes", data: binaryStringToBytes(data) });
         if (this.#accepting) this.#accepting.follow.push(send);
         else send();
       }
     });
+  }
+
+  /** The cell a mark names: the cursor's, or where the mark read again was made. */
+  #markCell(): { row: number; col: number } | undefined {
+    if (!this.#replayed)
+      return { row: this.#cursorRow(), col: this.terminal.buffer.active.cursorX };
+    const { at } = this.#replayed;
+    return at ? { row: this.terminal.buffer.active.baseY + at[0], col: at[1] } : undefined;
+  }
+
+  #cursorRow(): number {
+    const buffer = this.terminal.buffer.active;
+    return buffer.baseY + buffer.cursorY;
+  }
+
+  /** The folder of a prompt on this computer, as task ports are checked in. */
+  #taskFolder(dir: DirectoryReport | undefined): string | undefined {
+    return dir &&
+      (dir.authority === "" ||
+        dir.authority === "localhost" ||
+        dir.authority === this.#initialDirectoryHost)
+      ? dir.path
+      : undefined;
+  }
+
+  /** The shell reported its folder (OSC 7). */
+  #folderReported(data: string): void {
+    this.#nextDirectory = this.#directoryReportsAllowed ? directoryReport(data) : undefined;
+    this.#promptDirectory = undefined;
+  }
+
+  /**
+   * One OSC 133 mark of this session: where its prompts, folders and command
+   * blocks are. `true` when it placed a prompt. Says nothing to anyone, so
+   * marks from before a checkpoint are read again through it too.
+   */
+  #shellMarked(data: string, segment: MarkSegment | undefined): boolean {
+    const previous = this.#marks.promptMarker;
+    this.#marks.handle(data);
+    let prompted = false;
+    if (/^[CD](?:;|$)/u.test(data)) {
+      this.#directoryReportsAllowed = data.startsWith("D");
+      this.#nextDirectory = undefined;
+      this.#promptDirectory = undefined;
+    } else if (/^A(?:;|$)/u.test(data)) {
+      this.#directoryReportsAllowed = true;
+    } else if (this.#marks.promptMarker && this.#marks.promptMarker !== previous) {
+      prompted = true;
+      this.#directoryReportsAllowed = false;
+      this.#promptDirectory = this.#nextDirectory;
+      if (this.#nextDirectory) this.#shellFolder = this.#nextDirectory;
+      // The login shell may report its machine name even for a local pane
+      // or an SSH alias. Learn that spelling only from the first marked prompt
+      // before user input, never from a later shell or a nested SSH command.
+      if (
+        this.#firstDirectoryPrompt &&
+        (this.spec.kind === "local" || this.spec.kind === "host") &&
+        this.#typingRevision === this.#directoryStartInput
+      )
+        this.#initialDirectoryHost = this.#nextDirectory?.authority;
+      this.#firstDirectoryPrompt = false;
+      this.#nextDirectory = undefined;
+    }
+    if (SHELL_KINDS.has(this.#spec.kind)) {
+      const outputKey =
+        segment?.kind === "begin" ? `${this.#openEpoch}:${segment.ordinal}` : undefined;
+      this.#blocks.handle(data, this.#promptDirectory?.path, outputKey);
+    }
+    return prompted;
+  }
+
+  /**
+   * Reads the marks from before the checkpoint again, now that the shell's
+   * screen is shown. `placed` false: their cells are not known any more, only
+   * what they say. Reaches the blocks, the prompt and the folder, never a
+   * notification or a rule. O(marks).
+   */
+  #readLateMarks(placed = true): void {
+    const late = this.#lateMarks;
+    if (!late) return;
+    this.#lateMarks = undefined;
+    const { shell } = late;
+    let input: { marker: IMarker | undefined; x: number } | undefined;
+    try {
+      for (const { data, folder, at, ageMs } of shell.marks) {
+        this.#replayed = { at: placed && late.placed ? at : null, ageMs };
+        const segment = this.#outputCounter.handle(data);
+        if (!this.#config.shellIntegration) continue;
+        if (folder !== null) this.#folderReported(folder);
+        this.#shellMarked(data, segment);
+      }
+      if (!this.#config.shellIntegration) return;
+      if (shell.folder !== null) this.#folderReported(shell.folder);
+      const start = this.#marks.input;
+      if (start) {
+        const { active } = this.terminal.buffer;
+        const marker = this.terminal.registerMarker(start.line - active.baseY - active.cursorY);
+        input = { marker, x: start.x };
+      }
+    } finally {
+      this.#replayed = undefined;
+    }
+    if (shell.prompted) this.#recorder?.resume(input);
   }
 
   /** What happened here while it was off screen. For `useSyncExternalStore`. */
@@ -1359,8 +1580,16 @@ export class TerminalController {
     this.#notify();
   }
 
+  /** The saved host whose link the bar of a waiting terminal is about. */
+  get #waitingHost(): string | undefined {
+    if (this.#savedLinkHost !== undefined) return this.#savedLinkHost;
+    // An agent's tab follows the link only while its session waits for it.
+    if (this.#awaySince === undefined || this.#spec.kind !== "plain-agent") return undefined;
+    return this.#spec.hostId ?? undefined;
+  }
+
   #watchLink(): void {
-    const host = this.#savedLinkHost;
+    const host = this.#waitingHost;
     if (!host || this.#stopLink || !this.#hostLinks) return;
     this.#stopLink = this.#hostLinks.subscribe(
       host,
@@ -1379,16 +1608,28 @@ export class TerminalController {
   }
 
   #refreshCached(): void {
-    if (this.#disposed || this.#status.kind !== "cached") return;
-    this.#setStatus({ ...this.#status, link: this.#link, error: this.#linkError });
+    const status = this.#status;
+    if (this.#disposed || (status.kind !== "cached" && status.kind !== "away")) return;
+    this.#setStatus({ ...status, link: this.#link, error: this.#linkError });
+  }
+
+  /** Whether the bar about the supervised host shows. */
+  get #waitsForHost(): boolean {
+    return this.#status.kind === "cached" || this.#status.kind === "away";
   }
 
   /** Reconnects the supervised host now. */
   reconnectNow(): void {
-    if (this.#status.kind !== "cached" || !this.#savedLinkHost || !this.#hostLinks) return;
+    const host = this.#waitingHost;
+    if (!this.#waitsForHost || !host || !this.#hostLinks) return;
     void this.#hostLinks
-      .reconnect(this.#savedLinkHost, (prompt, withdrawn) => this.#ask(prompt, withdrawn))
+      .reconnect(host, (prompt, withdrawn) => this.#ask(prompt, withdrawn))
       .catch((error: unknown) => this.#linkFailed(error));
+  }
+
+  /** Its program goes on when the app ends, and the next start finds it. */
+  get outlivesApp(): boolean {
+    return this.#answered && (this.#status.kind === "running" || this.#status.kind === "away");
   }
 
   /** What this terminal opens: the spec it was made with, or the key of the session it made. */
@@ -1489,10 +1730,9 @@ export class TerminalController {
 
   /** Cancels the supervised host's current reconnect. */
   stopReconnecting(): void {
-    if (this.#status.kind !== "cached" || !this.#savedLinkHost || !this.#hostLinks) return;
-    void this.#hostLinks
-      .cancel(this.#savedLinkHost)
-      .catch((error: unknown) => this.#linkFailed(error));
+    const host = this.#waitingHost;
+    if (!this.#waitsForHost || !host || !this.#hostLinks) return;
+    void this.#hostLinks.cancel(host).catch((error: unknown) => this.#linkFailed(error));
   }
 
   /** Whether the pane can accept user input now. */
@@ -1506,16 +1746,25 @@ export class TerminalController {
 
   get #screenLocked(): boolean {
     return (
-      this.#screenGap ||
+      (this.#screenGap && !this.#adding && !this.#unshown) ||
       this.#desktopControl?.local === false ||
-      this.#afterLoss ||
-      this.#status.kind === "cached"
+      // What is typed for a new shell on this computer waits for it.
+      (this.#afterLoss && this.#spec.kind !== "local") ||
+      this.#waitsForHost
     );
   }
 
-  /** Hears what the user types here, for broadcast input. */
-  setInputListener(listener: ((data: string) => void) | undefined, accept?: AcceptListener): void {
+  /**
+   * Hears what the user types here, for broadcast input. `later` is asked for a
+   * key that waits, and hears it once it is typed.
+   */
+  setInputListener(
+    listener: ((data: string) => void) | undefined,
+    accept?: AcceptListener,
+    later?: () => (data: string) => void,
+  ): void {
     this.#onAccept = accept;
+    this.#onLater = later;
     this.#onInput = listener;
   }
 
@@ -2230,11 +2479,35 @@ export class TerminalController {
    * this pane's shell asked, whatever the other one did.
    */
   typeShared(data: string): void {
-    const pasted = pastedText(data);
-    this.#typeInput(
-      pasted === undefined ? data : asPaste(pasted, this.terminal.modes.bracketedPasteMode),
-      { checkPaste: true },
-    );
+    this.#whenWhole(data, () => {
+      const pasted = pastedText(data);
+      this.#typeInput(
+        pasted === undefined ? data : asPaste(pasted, this.terminal.modes.bracketedPasteMode),
+        { checkPaste: true },
+      );
+    });
+  }
+
+  /**
+   * Runs `type`, which types `data`, behind the keys that wait while
+   * a session or its scrollback is on its way.
+   */
+  #whenWhole(data: string, type: () => void): void {
+    if (!(this.#adding || this.#unshown) || this.inputLocked || TERMINAL_REPLY.test(data)) {
+      type();
+      return;
+    }
+    const operation = this.#automatic;
+    if (!operation) {
+      this.#typedMeanwhile.push({ type });
+      return;
+    }
+    if (operation.claimed) return;
+    operation.claimed = true;
+    this.#typedMeanwhile.push({
+      type: () => this.withAutomaticInput(operation.admission, type),
+      drop: () => operation.admission.finish(false),
+    });
   }
 
   /**
@@ -2313,9 +2586,15 @@ export class TerminalController {
   interrupt(): void {
     if (this.inputLocked || this.#automatic?.claimed || (this.#automatic && !this.#input.idle))
       return;
+    if (this.#unshown) {
+      this.#dropWaiting();
+      this.#whenWhole("\u0003", () => this.interrupt());
+      return;
+    }
     if (!this.#automatic) this.#accepting = undefined;
     const delivery = this.#claimDelivery();
     this.#used = true;
+    this.#dropWaiting();
     this.#clearPasteQueue();
     this.#deliver("\u0003", delivery);
   }
@@ -2335,11 +2614,13 @@ export class TerminalController {
       broadcast?: boolean;
     },
   ): void {
-    this.#typeInput(data, {
-      checkPaste: options?.paste === true,
-      ...(options?.pasteConfirmed ? { pasteConfirmed: true } : {}),
-      ...(options?.broadcast ? { broadcast: true } : {}),
-    });
+    this.#whenWhole(data, () =>
+      this.#typeInput(data, {
+        checkPaste: options?.paste === true,
+        ...(options?.pasteConfirmed ? { pasteConfirmed: true } : {}),
+        ...(options?.broadcast ? { broadcast: true } : {}),
+      }),
+    );
   }
 
   #typeInput(
@@ -2495,7 +2776,9 @@ export class TerminalController {
   /** Queued terminal output can still parse after a replacement session opens. */
   #parsingCurrentOutput(): boolean {
     const parsing = this.#outputEpochs[0];
-    return !this.#disposed && (!parsing || parsing.epoch === this.#openEpoch);
+    return (
+      !this.#disposed && !this.#checkpointWriting && (!parsing || parsing.epoch === this.#openEpoch)
+    );
   }
 
   #handleOsc52(raw: string): void {
@@ -2535,7 +2818,7 @@ export class TerminalController {
     if (sessionId !== undefined) void this.#drainClipboard(sessionId);
   }
 
-  async #drainClipboard(sessionId: number): Promise<void> {
+  async #drainClipboard(sessionId: string): Promise<void> {
     const epoch = this.#openEpoch;
     if (this.#clipboardWriterEpoch === epoch || !this.#clipboardGate) return;
     this.#clipboardWriterEpoch = epoch;
@@ -2596,8 +2879,16 @@ export class TerminalController {
     return this.#session?.benchmarkChannel;
   }
 
+  /**
+   * The session a page that takes this one's place should show here: the one
+   * running, the one that ended on this screen, or one yet to be shown.
+   */
+  get keptSession(): string | undefined {
+    return this.#session?.id ?? this.#ended?.id ?? this.#adopt ?? this.#replaced;
+  }
+
   /** The backend's id for the session running now, if one is. */
-  get sessionId(): number | undefined {
+  get sessionId(): string | undefined {
     return this.#session?.id;
   }
 
@@ -2681,7 +2972,7 @@ export class TerminalController {
     }
     this.#filled?.dispose();
     this.#filled = this.#markRow(prompt.row);
-    this.#filledKey = prompt.key;
+    this.#filledText = prompt.text;
     this.#fill = undefined;
     this.#notify();
     // A real password prompt shows nothing of what is typed (or `*`s). A
@@ -2712,7 +3003,7 @@ export class TerminalController {
   #offered: string | undefined;
   /** The prompt last filled, by a marker on its row: not offered again. */
   #filled: IMarker | undefined;
-  #filledKey: string | undefined;
+  #filledText: string | undefined;
   #offerTimer: ReturnType<typeof setTimeout> | undefined;
 
   #markRow(row: number): IMarker | undefined {
@@ -2759,7 +3050,7 @@ export class TerminalController {
       filled !== undefined &&
       !filled.isDisposed &&
       filled.line === tail.row &&
-      this.#filledKey === tail.key
+      this.#filledText === tail.text
     ) {
       return undefined;
     }
@@ -2790,7 +3081,7 @@ export class TerminalController {
       // The cursor left the filled prompt: a later one, however alike, is new.
       this.#filled.dispose();
       this.#filled = undefined;
-      this.#filledKey = undefined;
+      this.#filledText = undefined;
     }
     const key = prompt?.key;
     if (key === this.#offered) return;
@@ -2859,7 +3150,12 @@ export class TerminalController {
   getStatus = (): TerminalStatus => this.#status;
 
   getDesktopControl = () => this.#desktopControl;
-  getScreenGap = () => this.#screenGap;
+  /**
+   * The first checkpoint of a session shown again closes no gap, but without
+   * one the person must be able to go on from a blank screen.
+   */
+  getScreenGap = () =>
+    this.#screenGap && !this.#adding && (!this.#attached || this.#checkpointUnavailable);
   getCheckpointUnavailable = () => this.#checkpointUnavailable;
 
   resumeLiveOutput(): void {
@@ -2868,12 +3164,15 @@ export class TerminalController {
       this.#lastPhysicalGrid ?? { cols: this.terminal.cols, rows: this.terminal.rows },
       "",
       [],
+      this.#receivedEnd,
     );
   }
 
-  #loseScreen(request = true): void {
+  /** `adds`: only the scrollback comes, and what the user sees is right. */
+  #loseScreen(request = true, adds = false): void {
     if (this.#disposed) return;
     this.#checkpointPrefix = undefined;
+    if (!adds && (!this.#screenGap || this.#adding)) this.#stopInput();
     if (this.#screenGap) {
       if (this.#screenReplay) {
         this.#ackDiscarded(this.#screenReplay.bytes);
@@ -2894,15 +3193,57 @@ export class TerminalController {
     this.#ackDiscarded(discarded);
     this.#gridPending = [];
     this.#gridHead = 0;
-    this.#clearPasteQueue();
-    this.#accepting = undefined;
+    this.#adding = adds;
     this.#clearGhost();
     this.#closeCompletion();
-    this.#input.clear();
-    void this.invalidateInput();
-    this.terminal.options.disableStdin = true;
     this.#notify();
     if (request) this.#requestScreen();
+  }
+
+  /** Nobody can know what keys would do on a screen that is not right. */
+  #stopInput(): void {
+    this.#adding = false;
+    if (!this.#unshown) this.#dropWaiting();
+    this.#clearPasteQueue();
+    this.#accepting = undefined;
+    this.#input.clear();
+    void this.invalidateInput();
+    this.terminal.options.disableStdin = !this.#unshown;
+  }
+
+  /** Nothing is on its way any more that typed text could wait for. */
+  #stopWaiting(): void {
+    if (!this.#unshown) return;
+    this.#unshown = false;
+    this.#dropWaiting();
+  }
+
+  /** Types what waited for the screen, as it was typed. */
+  #typeWaiting(): void {
+    for (const { type } of this.#typedMeanwhile.splice(0)) type();
+  }
+
+  #typeAgain(
+    raw: string,
+    phone: { accepted: (() => void) | undefined } | undefined,
+    pointer: boolean,
+    heard: ((data: string) => void) | undefined,
+  ): void {
+    const listener = this.#onInput;
+    if (heard) this.#onInput = heard;
+    this.#phoneInput = phone;
+    this.#fromPointer = pointer;
+    try {
+      this.terminal.input(encodedFor(raw, this.terminal.modes), true);
+    } finally {
+      this.#onInput = listener;
+      this.#phoneInput = undefined;
+      this.#fromPointer = false;
+    }
+  }
+
+  #dropWaiting(): void {
+    for (const { drop } of this.#typedMeanwhile.splice(0)) drop?.();
   }
 
   #requestScreen(): void {
@@ -2913,6 +3254,10 @@ export class TerminalController {
           return;
         if (error instanceof SessionCommandError && error.code === "unavailable") {
           this.#checkpointUnavailable = true;
+          if (this.#adding || this.#unshown) {
+            this.#stopWaiting();
+            this.#stopInput();
+          }
           this.#notify();
         } else {
           ignoreEndedSession(error);
@@ -2921,16 +3266,27 @@ export class TerminalController {
     }
   }
 
-  #receiveCheckpoint(size: GridSize, contents: string, prefix: number[]): void {
+  #receiveCheckpoint(
+    size: GridSize,
+    contents: string,
+    prefix: number[],
+    at: number,
+    above?: ScreenAbove,
+  ): void {
     this.#checkpointUnavailable = false;
     this.#lastPhysicalGrid = size;
     // A newly attached view receives its checkpoint before its first live byte.
-    if (!this.#screenGap) this.#loseScreen(false);
+    const adds = !!above?.shell;
+    if (!this.#screenGap) this.#loseScreen(false, adds);
+    else if (this.#adding && !adds) this.#stopInput();
     if (this.#screenReplay) this.#ackDiscarded(this.#screenReplay.bytes);
     this.#screenReplay = {
       size,
       contents,
+      above: joinAbove(this.#screenReplay, above),
+      writing: false,
       prefix: Uint8Array.from(prefix),
+      at,
       following: [],
       bytes: 0,
     };
@@ -2941,8 +3297,21 @@ export class TerminalController {
     const replay = this.#screenReplay;
     if (!replay || this.#checkpointWriting || this.#outputEpochs.length) return;
     this.#checkpointWriting = true;
+    replay.writing = true;
+    const shell = replay.above?.shell;
+    if (shell) {
+      // This screen once more, now with its scrollback: its marks too.
+      this.#outputCounter = new MarkCounter(shell.numbered);
+      this.#directoryReportsAllowed = true;
+    } else {
+      // The marks before it are on lines the checkpoint replaces. The shell's
+      // own say where they are now, if they came with it.
+      for (const { data } of this.#lateMarks?.shell.marks ?? []) this.#outputCounter.handle(data);
+    }
+    this.#lateMarks = undefined;
     this.#forgetBlocks();
-    this.terminal.reset();
+    // Rows that go on from what is here leave the scrollback as it is.
+    if (replay.above?.fresh !== false) this.terminal.reset();
     this.terminal.resize(replay.size.cols, replay.size.rows);
     this.#watchSize = replay.size;
     this.#orderedGrid = true;
@@ -2950,6 +3319,10 @@ export class TerminalController {
     // an escape sequence restored by this checkpoint.
     this.#lastSubmittedEpoch = this.#openEpoch;
     this.terminal.write(Uint8Array.of(0x18));
+    // xterm.js lets the page go on between two writes only.
+    const rows = replay.above?.rows ?? "";
+    for (let at = 0; at < rows.length; at += ROWS_PIECE)
+      this.terminal.write(rows.slice(at, at + ROWS_PIECE));
     this.terminal.write(replay.contents, () => {
       this.#checkpointWriting = false;
       if (this.#disposed) return;
@@ -2960,13 +3333,82 @@ export class TerminalController {
       this.#screenReplay = undefined;
       this.#checkpointPrefix = replay.prefix.length ? replay.prefix : undefined;
       this.#screenGap = false;
+      this.#adding = false;
+      this.#painted = true;
+      // Nothing takes the text before the open is over.
+      if (this.#session) this.#unshown = false;
+      // The offset the backend compares a password fill with.
+      this.#parsedBytes = replay.at;
+      this.#replayPainted(replay);
       for (const frame of replay.following) {
         if (!(frame instanceof Uint8Array)) this.#pendingGrids++;
         this.#write(frame);
       }
       this.terminal.options.disableStdin = this.#screenLocked;
       this.#notify();
+      if (!this.#unshown) this.#typeWaiting();
+      // The pane may have another size than the page the session came from. It
+      // is measured once the notice about the old screen is gone.
+      if (this.#host) this.#scheduleFit();
+      else this.#resizeSession();
+      this.#settleExit();
     });
+  }
+
+  #settleExit(): void {
+    const exit = this.#exitAfterReplay;
+    this.#exitAfterReplay = undefined;
+    exit?.();
+  }
+
+  /**
+   * The checkpoint is on the screen. What it shows happened before: no rule
+   * reads it, and a password prompt in it is not offered again.
+   */
+  #replayPainted(replay: { at: number; above: ScreenAbove | undefined }): void {
+    this.#watcher?.skip();
+    clearTimeout(this.#offerTimer);
+    this.#offered = undefined;
+    this.#filled?.dispose();
+    this.#filled = undefined;
+    this.#filledText = undefined;
+    if (this.terminal.buffer.active.type === "normal") {
+      const tail = this.#cursorTail();
+      if (isPasswordPrompt(tail.text)) {
+        this.#filled = this.#markRow(tail.row);
+        this.#filledText = tail.text;
+      }
+    }
+    const attached = this.#attached;
+    this.#attached = undefined;
+    // Those that came with the checkpoint itself are on its screen for sure.
+    const told = replay.above?.shell;
+    if (told) this.#lateMarks = { shell: told, placed: true };
+    else if (attached)
+      this.#lateMarks = { shell: attached.shell, placed: replay.at === attached.at };
+    else return;
+    if (this.terminal.buffer.active.type === "normal") this.#readLateMarks();
+  }
+
+  /** What the session said before this view came, apart from its screen. */
+  #receiveAttached(state: AttachedState): void {
+    const { shell } = state;
+    this.#attached = state;
+    // Someone may have typed in it before.
+    this.#used = true;
+    this.#sentSize = state.size;
+    this.#receivedEnd = state.at;
+    this.#parsedBytes = state.at;
+    this.#inputEpoch = Math.max(this.#inputEpoch, state.inputEpoch);
+    this.#outputCounter = new MarkCounter(shell.numbered);
+    this.#title = shell.title === null ? "" : sanitizeTitle(shell.title);
+    this.#integratedShell = shell.program === null ? undefined : integratedShell(shell.program);
+    // How the shell spells this machine's name is learnt from its first
+    // prompt only, which went by unless the backend kept what it said.
+    this.#firstDirectoryPrompt = false;
+    this.#initialDirectoryHost =
+      shell.firstFolder === null ? undefined : directoryReport(shell.firstFolder)?.authority;
+    this.#notify();
   }
 
   // xterm 6 drops some scalars when a saved continuation byte is 0x80.
@@ -3439,6 +3881,9 @@ export class TerminalController {
     )
       return undefined;
     this.#folderTrial = { spec: { ...this.#spec, folder }, confirmed };
+    // The folder is for a new shell, not for the one that may still run.
+    this.#replaced = this.#adopt;
+    this.#adopt = undefined;
     this.retry();
     return undefined;
   }
@@ -3468,9 +3913,59 @@ export class TerminalController {
     if (options?.focus !== false) this.focus();
   }
 
+  /**
+   * Whether this pane is left without its shell on this computer: the session
+   * was lost, or could not be found and may still run.
+   */
+  get offersNewShell(): boolean {
+    if (this.#spec.kind !== "local") return false;
+    const status = this.#status;
+    return (status.kind === "exited" && status.lost === true) || this.mayStillRun;
+  }
+
+  /** Nobody could tell whether the session of this pane runs. A retry asks again. */
+  get mayStillRun(): boolean {
+    return this.#status.kind === "failed" && this.#adopt !== undefined;
+  }
+
+  /** A new session is on its way, whose id this terminal does not know yet. */
+  get creating(): boolean {
+    return this.#opening && this.#adopt === undefined;
+  }
+
+  /** A session it was made for is yet to be shown, or to be found at all. */
+  get seeking(): boolean {
+    return this.#status.kind === "starting" && this.#adopt !== undefined;
+  }
+
+  /**
+   * Opens a new shell in the folder and the place of the one that was lost,
+   * below what it showed. Only the person asks for it.
+   */
+  startNewShell(): void {
+    if (this.#disposed || this.#opening || !this.offersNewShell) return;
+    this.terminal.write(`${plainModes(this.terminal)}\r\n\u001b[2m[new shell]\u001b[0m\r\n`);
+    this.#clearPasteQueue();
+    this.#clipboardBlocked = undefined;
+    this.#closeCompletion();
+    this.#input.clear();
+    this.#replaced = this.mayStillRun ? this.#adopt : undefined;
+    this.#adopt = undefined;
+    this.#afterLoss = true;
+    this.#setStatus({ kind: "starting" });
+    this.#open();
+    this.focus();
+  }
+
   /** The project picker confirmed a new path. Let the opener resolve it from the project. */
   retryInProjectFolder(): void {
+    if (this.#disposed || this.#status.kind !== "failed" || this.#opening) return;
     this.#folderTrial = undefined;
+    if (this.#status.projectFolder) {
+      // The folder is for a new shell, not for the one that may still run.
+      this.#replaced = this.#adopt;
+      this.#adopt = undefined;
+    }
     this.retry();
   }
 
@@ -3681,6 +4176,7 @@ export class TerminalController {
       host.append(this.terminal.element);
     } else {
       this.terminal.open(host);
+      syncViewport(this.terminal);
       if (isWebKitGtk(globalThis.navigator?.userAgent ?? "")) {
         optimizeWebKitScrollback(this.terminal);
       }
@@ -3695,7 +4191,14 @@ export class TerminalController {
     this.#acquireWebgl();
     this.#highlighter?.wake();
     this.#fitGrid();
-    this.#resizeSession();
+    // The app's frame may still be laid out in this task and give its side
+    // panels their room. A session that runs must not hear of the size before
+    // that: its program would draw twice, and some clear what was above.
+    queueMicrotask(() => {
+      if (this.#disposed || this.#host !== host) return;
+      this.#fitGrid();
+      this.#resizeSession();
+    });
     this.#observer = new ResizeObserver(() => this.#scheduleFit());
     this.#observer.observe(host);
     if (!this.#started) {
@@ -3721,7 +4224,11 @@ export class TerminalController {
 
   /** An ordinary shell, serial connection or agent process stays alive after its tab leaves the view. */
   get keepsProcessOnSwitch(): boolean {
-    return this.#started && ["starting", "running", "cached"].includes(this.getStatus().kind);
+    return (
+      this.#started &&
+      (this.mayStillRun ||
+        ["starting", "running", "cached", "away"].includes(this.getStatus().kind))
+    );
   }
 
   /** Removes the terminal from its host. The session keeps running. */
@@ -3784,12 +4291,28 @@ export class TerminalController {
     this.#output.close();
     for (const pending of this.#prompts.splice(0)) pending.resolve(CANCEL);
     if (this.#session) this.#zmodem?.dismiss(this.#session.id);
-    const closing = this.#session?.close().catch(ignoreEndedSession);
+    const closing = (this.#session ?? this.#ended)?.close().catch(ignoreEndedSession);
+    this.#ended = undefined;
     // Everything this terminal still owes the session limit: the close it
     // waited for before it opened, an open in flight that will be closed, and
     // its own session's close. A replacement waits for all of them, so a
     // chain of switches never reserves before the oldest permit is back.
-    this.closed = Promise.all([this.#heldUntil, this.#inflight, closing]).then(() => undefined);
+    // A session it was made for and has yet to show ends with its tab as well.
+    // One that only may still run does not: nobody was asked, and the next
+    // page opens a tab for it.
+    const adopt = this.mayStillRun ? undefined : this.#adopt;
+    const ending =
+      adopt === undefined
+        ? undefined
+        : Promise.resolve(this.#inflight).then(() =>
+            this.#sessions.end?.(adopt).catch((error: unknown) => {
+              if (this.#unsure) this.#leftRunning?.();
+              ignoreEndedSession(error);
+            }),
+          );
+    this.closed = Promise.all([this.#heldUntil, this.#inflight, closing, ending]).then(
+      () => undefined,
+    );
     this.#session = undefined;
     this.#settleOpened?.(undefined);
     this.terminal.dispose();
@@ -3823,6 +4346,12 @@ export class TerminalController {
   #open(): void {
     const abort = new AbortController();
     this.#openingAbort = abort;
+    // The screen it left makes way for the next session.
+    void this.#ended?.close().catch(ignoreEndedSession);
+    this.#ended = undefined;
+    this.#attached = undefined;
+    this.#lateMarks = undefined;
+    this.#receivedEnd = 0;
     const release = () => {
       if (this.#openingAbort === abort) this.#openingAbort = undefined;
     };
@@ -3847,6 +4376,7 @@ export class TerminalController {
     this.#orderedGrid = false;
     this.#pendingGrids = 0;
     this.#screenGap = false;
+    this.#answered = false;
     this.#checkpointPrefix = undefined;
     this.#screenReplay = undefined;
     this.#gridPending = [];
@@ -3870,6 +4400,8 @@ export class TerminalController {
     this.#sessionWritten = 0;
     this.#sessionParsed = 0;
     this.#finalOutput = undefined;
+    this.#exitAfterReplay = undefined;
+    this.#awaySince = undefined;
     // A pane that took the place of another waits for that one's session to
     // close first, so the two never hold the session limit at once.
     const gate = this.#openGate;
@@ -3879,14 +4411,29 @@ export class TerminalController {
       trial || (this.#spec.kind === "local" && this.#spec.folder !== undefined)
         ? undefined
         : this.#checkRestoreFolder;
+    const adopt = this.#adopt;
+    this.#stopWaiting();
+    this.#unshown = adopt !== undefined;
+    this.#painted = false;
+    /** A new session, not one that ran already. */
+    let starts = adopt === undefined;
     const sessions: Pick<SessionClient, "open"> =
-      gate || checkFolder
+      gate || checkFolder || adopt !== undefined
         ? {
             open: async (...args) => {
               await gate;
               // Gone while it waited: nothing is opened, so nothing is left
               // to close for the pane that took this one's place.
               if (!current()) throw new Error("the pane was replaced before it opened");
+              if (adopt !== undefined) {
+                const running = await this.#attachTo(adopt, args[2]);
+                if (running) return running;
+                if (!current()) throw new Error("the pane was replaced before it opened");
+                starts = true;
+                // It was typed for this pane's shell, which is a new one.
+                this.#unshown = false;
+                this.#typeWaiting();
+              }
               await checkFolder?.();
               if (!current()) throw new Error("the pane was replaced before it opened");
               return this.#sessions.open(...args);
@@ -3901,8 +4448,21 @@ export class TerminalController {
         onScreenGap: () => {
           if (current() && !ended) this.#loseScreen();
         },
-        onScreenSnapshot: (size, contents, prefix) => {
-          if (current() && !ended) this.#receiveCheckpoint(size, contents, prefix);
+        onAnswered: () => {
+          if (!current()) return;
+          this.#answered = true;
+          if (starts && this.#afterLoss) this.#beginBelow();
+        },
+        onAway: (away) => {
+          if (current() && !ended) this.#receiveAway(away);
+        },
+        onAttached: (state) => {
+          if (current()) this.#receiveAttached(state);
+        },
+        onScreenSnapshot: (size, contents, prefix, at, above) => {
+          if (!current() || ended) return;
+          if (at !== undefined) this.#receivedEnd = at;
+          this.#receiveCheckpoint(size, contents, prefix, this.#receivedEnd, above);
         },
         onGrid: (size) => {
           if (!current() || ended) return;
@@ -3921,8 +4481,15 @@ export class TerminalController {
         onControl: (local, revision, size) => {
           if (current() && !ended) this.#receiveControl(local, revision, size);
         },
-        onOutput: (data, messageIndex) => {
+        onOutput: (data, messageIndex, at) => {
           if (current()) {
+            if (at !== undefined) {
+              // Output was dropped before this: it was never this view's to parse.
+              if (at > this.#receivedEnd && !this.#screenGap)
+                this.#parsedBytes += at - this.#receivedEnd;
+              this.#receivedEnd = at;
+            }
+            this.#receivedEnd += data.byteLength;
             if (import.meta.env.VITE_TAUMINUS_BENCH === "1" && data.byteLength)
               this.benchmarkOutput?.received(data, messageIndex);
             this.#write(data);
@@ -3931,6 +4498,7 @@ export class TerminalController {
         onExit: (code, lost, outputBytes) => {
           if (ended || !current()) return;
           ended = true;
+          this.#ended = this.#session;
           this.#session = undefined;
           this.#foreground?.reset();
           this.#clipboardSkipped = undefined;
@@ -3945,30 +4513,42 @@ export class TerminalController {
               this.#lost();
             } else {
               this.#afterLoss = false;
+              // Lost on this computer: no process keeps it any more.
+              const here =
+                this.spec.kind === "local" ||
+                (this.#spec.kind === "plain-agent" && this.#spec.hostId === null);
               if (
-                !lost &&
+                (!lost || here) &&
                 this.#spec.kind === "plain-agent" &&
                 (this.#spec.hostId === null || code !== null)
               ) {
                 this.#setSpec({ ...this.#spec, exited: true });
                 this.#specChanged?.();
               }
-              const hostLinkLost = lost && this.spec.kind === "mosh";
-              this.#setStatus({ kind: "exited", code, ...(hostLinkLost ? { lost: true } : {}) });
+              const showsLoss = lost && (here || this.spec.kind === "mosh");
+              this.#setStatus({ kind: "exited", code, ...(showsLoss ? { lost: true } : {}) });
             }
           };
-          const finalBytes = outputBytes ?? this.#sessionWritten;
-          if (
-            this.#recorder &&
-            (this.spec.kind === "local" ||
-              this.spec.kind === "host" ||
-              this.spec.kind === "telnet") &&
-            this.#sessionParsed < finalBytes
-          ) {
-            // Separate IPC channels can deliver exit before the last batch.
-            // Keep the recorder and its screen until xterm parses that batch.
-            this.#finalOutput = { bytes: finalBytes, finish };
-          } else finish();
+          const settle = () => {
+            const finalBytes = outputBytes ?? this.#sessionWritten;
+            if (
+              this.#recorder &&
+              (this.spec.kind === "local" ||
+                this.spec.kind === "host" ||
+                this.spec.kind === "telnet") &&
+              this.#sessionParsed < finalBytes
+            ) {
+              // Separate IPC channels can deliver exit before the last batch.
+              // Keep the recorder and its screen until xterm parses that batch.
+              this.#finalOutput = { bytes: finalBytes, finish };
+            } else finish();
+          };
+          // The modes to end and the screen to keep are the checkpoint's.
+          if (this.#screenReplay) this.#exitAfterReplay = settle;
+          else {
+            this.#stopWaiting();
+            settle();
+          }
         },
       })
       .then(async (opened) => {
@@ -3979,6 +4559,7 @@ export class TerminalController {
           return opened.close().catch(ignoreEndedSession);
         }
         this.#opening = false;
+        this.#adopt = undefined;
         if (this.#spec.kind === "plain-agent" && opened.agentKey) {
           const { label, hostId, hostLabel, exited, project, folder, taskCheckout } = this.#spec;
           const conversation = opened.conversation ?? this.#spec.conversation;
@@ -4002,17 +4583,28 @@ export class TerminalController {
           this.#startupClipboardBytes = 0;
           this.#coalescedClipboard = 0;
           // The exit callback already handled this session.
+          this.#ended = opened;
+          this.#specChanged?.();
           this.#settleOpened?.(undefined);
           return undefined;
         }
-        if (trial) {
-          this.#folderTrial = undefined;
+        if (trial) this.#folderTrial = undefined;
+        // The old session was found after all: it is in its own folder.
+        if (trial && opened.id !== adopt) {
           this.#setSpec(trial.spec);
           trial.confirmed();
           this.#specChanged?.();
         }
         this.#session = opened;
+        this.#replaced = undefined;
         this.#claim(opened);
+        if (opened.id === adopt) {
+          // It looks only after Enter, and an agent may run already.
+          this.#poke();
+        } else {
+          // The workspace keeps the session's id, for the page after this one.
+          this.#specChanged?.();
+        }
         if (this.#screenGap && !this.#screenReplay) this.#requestScreen();
         if (OUTPUT_KINDS.has(this.#spec.kind)) {
           const size = this.#sentSize ?? { cols: this.terminal.cols, rows: this.terminal.rows };
@@ -4022,10 +4614,17 @@ export class TerminalController {
         this.#settleOpened?.(opened);
         this.#watchLink();
         if (this.#afterLoss) {
-          this.terminal.write("\u001b[2m[connected again]\u001b[0m\r\n");
+          // One that is kept said so before its prompt came, as did a new
+          // shell on this computer.
+          if (this.#spec.kind !== "local" && !this.#answered)
+            this.terminal.write("\u001b[2m[connected again]\u001b[0m\r\n");
           this.#afterLoss = false;
         }
-        this.#setStatus({ kind: "running" });
+        this.#setStatus(this.#runningStatus());
+        if (this.#unshown && this.#painted && !this.#screenGap) {
+          this.#unshown = false;
+          this.#typeWaiting();
+        }
         this.#flushAcknowledgements();
         // The grid may have changed while the session was opening.
         this.#resizeSession();
@@ -4035,15 +4634,25 @@ export class TerminalController {
         release();
         if (!current()) return undefined;
         this.#opening = false;
+        this.#stopWaiting();
         this.#startupClipboard = [];
         this.#startupClipboardBytes = 0;
         this.#coalescedClipboard = 0;
         this.#settleOpened?.(undefined);
         // Questions the connect left unanswered no longer matter.
         for (const pending of this.#prompts.splice(0)) pending.resolve(CANCEL);
+        if (error instanceof AgentGone && this.#spec.kind === "plain-agent") {
+          this.#setSpec({ ...this.#spec, exited: true });
+          this.#specChanged?.();
+          this.#setStatus({ kind: "exited", code: null, lost: true });
+          return undefined;
+        }
         const code = error instanceof SessionCommandError ? error.code : undefined;
         const errorClass = error instanceof SessionCommandError ? error.errorClass : undefined;
         const message = errorMessage(error);
+        // No new shell came: the pane can still look for the one before.
+        this.#adopt ??= this.#replaced;
+        this.#replaced = undefined;
         this.#setStatus({
           kind: "failed",
           message,
@@ -4063,9 +4672,71 @@ export class TerminalController {
       });
   }
 
+  /**
+   * Shows the running session `id`, or answers `undefined` once the backend
+   * says there is none. Any other failure keeps the id: a retry asks for it
+   * again, and never starts a second process in its place.
+   */
+  async #attachTo(id: string, events: SessionEvents): Promise<TerminalSession | undefined> {
+    this.#unsure = false;
+    try {
+      if (this.#sessions.attach)
+        return await this.#sessions.attach(id, events, sessionKind(this.#spec));
+    } catch (error) {
+      if (!(error instanceof SessionCommandError && error.code === "not_found")) {
+        this.#unsure = true;
+        throw error;
+      }
+    }
+    if (this.#adopt === id) this.#adopt = undefined;
+    // Nothing starts an agent again but the person, and not from here.
+    if (this.#spec.kind === "plain-agent" && !this.#agentRequest) throw new AgentGone();
+    return undefined;
+  }
+
+  /**
+   * Shows the session this terminal was made for without waiting for a view:
+   * its size is known, and its title, its state and its rules matter in a
+   * tab that is not on screen too.
+   */
+  adopt(): void {
+    if (this.#disposed || this.#started || this.#adopt === undefined) return;
+    this.#started = true;
+    this.#open();
+  }
+
+  /** A session that goes on, as its host can be reached or not. */
+  #runningStatus(): TerminalStatus {
+    return this.#awaySince === undefined
+      ? { kind: "running" }
+      : { kind: "away", since: this.#awaySince, link: this.#link, error: this.#linkError };
+  }
+
+  /**
+   * Moves what the lost session showed into the scrollback, before the first
+   * output of the new one. Its holder answers where the cursor is, and counts
+   * the rows from an empty screen.
+   */
+  #beginBelow(): void {
+    const said = this.#spec.kind === "local" ? "" : "\u001b[2m[connected again]\u001b[0m\r\n";
+    // From row n, this many line feeds scroll the n rows above it away.
+    const feeds = "\n".repeat(this.terminal.rows - 1);
+    this.terminal.write(`${said}${feeds}\u001b[H\u001b[J`);
+  }
+
+  /** Nothing of the session ends: it stands still until its host is back. */
+  #receiveAway(away: boolean): void {
+    this.#awaySince = away ? (this.#awaySince ?? Date.now()) : undefined;
+    if (away) this.#watchLink();
+    // While it opens, the open reply sets the status.
+    if (this.#status.kind === "running" || this.#status.kind === "away")
+      this.#setStatus(this.#runningStatus());
+  }
+
   /** Keep the screen and close terminal modes and pending work from the old stream. */
   #lost(): void {
-    this.terminal.write(`${plainModes(this.terminal)}\r\n\u001b[2m[connection lost]\u001b[0m\r\n`);
+    const what = this.#answered ? "session" : "connection";
+    this.terminal.write(`${plainModes(this.terminal)}\r\n\u001b[2m[${what} lost]\u001b[0m\r\n`);
     this.#clearPasteQueue();
     this.#clipboardBlocked = undefined;
     this.#closeCompletion();
@@ -4073,14 +4744,29 @@ export class TerminalController {
     const now = Date.now();
     if (this.#savedLinkHost) {
       this.#watchLink();
-      this.#setStatus({ kind: "cached", since: now, link: this.#link, error: this.#linkError });
+      this.#setStatus({
+        kind: "cached",
+        since: now,
+        link: this.#link,
+        error: this.#linkError,
+        ...(this.#answered ? { kept: true as const } : {}),
+      });
+      return;
+    }
+    if (this.#spec.kind === "plain-agent" && !this.#agentRequest) {
+      // Shown again after a reload: its request went with the page before,
+      // so there is no new agent to start from it, only a conversation.
+      this.#afterLoss = false;
+      this.#setStatus({ kind: "exited", code: null, lost: true });
       return;
     }
     this.#afterLoss = true;
     if (this.#spec.kind === "plain-agent") {
       this.#setStatus({
         kind: "failed",
-        message: `The connection to ${this.#spec.hostLabel} was lost. The agent may still be running there; Tauminus cannot confirm that it ended.`,
+        message: this.#answered
+          ? `The agent's session can no longer be found on ${this.#spec.hostLabel}.`
+          : `The connection to ${this.#spec.hostLabel} was lost. The agent may still be running there; Tauminus cannot confirm that it ended.`,
         code: "connect_failed",
         afterLoss: true,
         agentLost: true,
@@ -4200,8 +4886,14 @@ export class TerminalController {
         if (frame instanceof Uint8Array) replay.bytes += frame.byteLength;
         if (replay.following.length > 512 || replay.bytes > 512 * 1024) {
           this.#screenReplay = undefined;
+          if (this.#adding) {
+            // Output is missing now.
+            this.#stopInput();
+            this.#notify();
+          }
           this.#ackDiscarded(replay.bytes);
           this.#requestScreen();
+          this.#settleExit();
         }
       } else if (frame instanceof Uint8Array) this.#ackDiscarded(frame.byteLength);
       return;
@@ -4316,6 +5008,12 @@ export class TerminalController {
         this.#webglLoading = false;
         this.#webglRetired = true;
         console.warn("WebGL renderer unavailable; using the DOM renderer", error);
+      })
+      .finally(() => {
+        // The size was not told while the renderer, and its cells, could change.
+        if (this.#disposed || !this.#host) return;
+        this.#fitGrid();
+        this.#resizeSession();
       });
   }
 
@@ -4350,7 +5048,12 @@ export class TerminalController {
     this.#webglRetired = true;
     const webgl = this.#webgl;
     this.#webgl = undefined;
-    webgl?.dispose();
+    if (!webgl) return;
+    webgl.dispose();
+    if (this.#disposed || !this.#host) return;
+    // Its cells had another width: the last columns would be out of sight.
+    this.#fitGrid();
+    this.#resizeSession();
   }
 
   /** Resize events arrive in bursts while a window is dragged; apply one per frame. */
@@ -4385,12 +5088,16 @@ export class TerminalController {
 
   /** Tells the session the grid size, once per change. */
   #resizeSession(proposed?: GridSize): void {
-    if (this.#screenGap) return;
+    // The cells of the renderer that is on its way have another width. A program
+    // that is told both sizes draws twice, and some clear what was above.
+    if (this.#screenGap || this.#webglLoading) return;
     const session = this.#session;
     const { cols, rows } =
       this.#orderedGrid && this.#host
         ? (proposed ?? this.#fit.proposeDimensions() ?? this.terminal)
         : this.terminal;
+    // A pane that is not shown has none.
+    if (!Number.isFinite(cols) || !Number.isFinite(rows)) return;
     if (
       !session ||
       this.#desktopControl?.local === false ||
@@ -4412,8 +5119,8 @@ export class TerminalController {
     }
     this.terminal.options.disableStdin = this.#screenLocked;
     // A recording ends with the session it records.
+    if (status.kind !== "running" && status.kind !== "away") this.#recording = undefined;
     if (status.kind !== "running") {
-      this.#recording = undefined;
       this.#fill = undefined;
       this.#offered = undefined;
       clearTimeout(this.#offerTimer);
@@ -4431,17 +5138,23 @@ export class TerminalController {
   }
 }
 
+/** The session of an agent is known to be gone, and its pane starts no other. */
+class AgentGone extends Error {}
+
 /**
  * A shell mark names a cell. xterm tracks the first row of a wrapped
  * line through reflow, but the row containing the mark can disappear.
  * Keep both that distance in cells and a marker on the cell's current
  * row. The latter survives when only the start of a prompt is trimmed.
  */
-function markBlockCell(term: Terminal, edge: "start" | "end"): LineMarker | undefined {
+function markBlockCell(
+  term: Terminal,
+  edge: "start" | "end",
+  { row, col: x }: { row: number; col: number },
+): LineMarker | undefined {
   const buffer = term.buffer.active;
-  const row = buffer.baseY + buffer.cursorY;
-  const x = buffer.cursorX;
-  const initial = term.registerMarker(0);
+  const bottom = buffer.baseY + buffer.cursorY;
+  const initial = term.registerMarker(row - bottom);
   if (!initial || (x === 0 && !buffer.getLine(row)?.isWrapped)) return initial;
   // A wide glyph can leave the final cell unused when it wraps.
   const width = (at: number) => {
@@ -4461,7 +5174,7 @@ function markBlockCell(term: Terminal, edge: "start" | "end"): LineMarker | unde
     first -= 1;
     offset += width(first);
   }
-  const start = first === row ? initial : term.registerMarker(first - row);
+  const start = first === row ? initial : term.registerMarker(first - bottom);
   if (!start) return initial;
   let origin = start;
   let physical = initial;
@@ -4527,18 +5240,27 @@ function markBlockCell(term: Terminal, edge: "start" | "end"): LineMarker | unde
         followWrap();
     });
   }
+  const endsAt = (next: number) => {
+    const cells = cellsUntil(physical.line, next);
+    if (cells === undefined || cells < column) return;
+    const after = term.registerMarker(next - (buffer.baseY + buffer.cursorY));
+    if (after) tail = { after, cells: cells - column };
+  };
   const feed = term.onLineFeed(() => {
     if (term.buffer.active.type !== "normal") return;
     feed.dispose();
     // A hard break in the same write arrives before onWriteParsed.
     followWrap();
-    if (physical.isDisposed) return;
-    const next = buffer.baseY + buffer.cursorY;
-    const cells = cellsUntil(physical.line, next);
-    if (cells === undefined || cells < column) return;
-    const after = term.registerMarker(0);
-    if (after) tail = { after, cells: cells - column };
+    if (!physical.isDisposed) endsAt(buffer.baseY + buffer.cursorY);
   });
+  // A mark on a line above the cursor's, from a checkpoint: its line has
+  // ended, and the next line feed ends another.
+  let below = row + 1;
+  while (below <= bottom && buffer.getLine(below)?.isWrapped) below += 1;
+  if (below <= bottom) {
+    feed.dispose();
+    endsAt(below);
+  }
   const reflow = () => {
     if (origin.isDisposed) {
       if (cols !== term.cols && tail) {
@@ -4647,6 +5369,17 @@ export function themeFrom(element: HTMLElement): ITheme {
     if (color) theme[key] = color;
   }
   return theme;
+}
+
+/** The same colours for a program that asks for them. */
+export function looksFrom(element: HTMLElement): TerminalLooks {
+  const theme = themeFrom(element);
+  return {
+    foreground: theme.foreground ?? null,
+    background: theme.background ?? null,
+    cursor: theme.cursor ?? null,
+    palette: ANSI_KEYS.map((key) => theme[key] ?? ""),
+  };
 }
 
 /** The 16 ANSI colors, each read from --terminal-<name> (brightRed is --terminal-bright-red). */

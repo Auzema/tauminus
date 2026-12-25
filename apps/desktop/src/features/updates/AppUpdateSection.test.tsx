@@ -105,6 +105,7 @@ describe("AppUpdateSection", () => {
 
     const impact: QuitImpact = {
       localTabs: 2,
+      kept: [{ paneId: "p1", title: "build", fullAccess: false }],
       unsavedFiles: [],
       activeForwards: 1,
       activeTransfers: 3,

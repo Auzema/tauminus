@@ -25,7 +25,7 @@ import { TerminalView } from "./TerminalView.tsx";
 class FakeSessions implements SessionClient {
   opened: { spec: SessionSpec; size: GridSize; events: SessionEvents }[] = [];
   session = {
-    id: 1,
+    id: "1",
     write: vi.fn<TerminalSession["write"]>(async () => {}),
     writeBytes: vi.fn<TerminalSession["writeBytes"]>(async () => {}),
     resize: vi.fn<TerminalSession["resize"]>(async () => {}),

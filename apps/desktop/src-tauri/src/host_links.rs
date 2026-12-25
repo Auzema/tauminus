@@ -12,7 +12,7 @@ use tauminus_app::host_links::{
 };
 use tauminus_app::ports::BoxFuture;
 use tauminus_app::vault::{Vault, VaultError};
-use tauminus_app::{Connections, HostBook, Login, LoginError};
+use tauminus_app::{Connections, HostBook, Login, LoginError, SessionManager, SessionSummary};
 use tauminus_domain::reconnect::Failure;
 use tauminus_domain::{
     ConnectionErrorClass, Freshness, HostConnection, HostId, HostStatus, Inventory, Protocol,
@@ -640,10 +640,21 @@ pub(crate) async fn link_cancel(
 pub(crate) async fn link_disable(
     hosts: State<'_, Hosts>,
     links: State<'_, Arc<SavedLinks>>,
+    sessions: State<'_, Arc<SessionManager>>,
     id: String,
     disabled: bool,
 ) -> Result<(), CommandError> {
-    control_link(&hosts, &links, &id, |links, id| links.disable(id, disabled)).await
+    control_link(&hosts, &links, &id, |links, id| links.disable(id, disabled)).await?;
+    // A session kept there waits for the way back, and nothing else opens it.
+    let waits = |one: SessionSummary| {
+        one.outlives
+            && one.end.is_none()
+            && (one.meta.saved_host()).is_some_and(|host| host.as_str() == id)
+    };
+    if !disabled && sessions.list().into_iter().any(waits) {
+        control_link(&hosts, &links, &id, HostLinks::start).await?;
+    }
+    Ok(())
 }
 
 #[tauri::command]

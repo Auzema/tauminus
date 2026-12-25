@@ -2193,18 +2193,108 @@ async fn unread_output_does_not_lose_a_live_shell() {
     );
 }
 
+/// The way to a session holder on the host (ADR 0053).
+#[tokio::test]
+async fn a_socket_on_the_host_is_reached_or_says_why_not() {
+    use tauminus_app::ports::SocketError;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let Some(sshd_bin) = sshd_binary() else {
+        return;
+    };
+    let client = Client::new("");
+    let (_sshd, connection) = forwarding_login(&client, &sshd_bin, &[]).await;
+    let path = client.scratch.path("s");
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    // Echoes, then ends its side.
+    let echo = tokio::spawn(async move {
+        let (mut peer, _) = listener.accept().await.unwrap();
+        let (mut read, mut write) = peer.split();
+        let mut all = vec![0; 3_000_000];
+        read.read_exact(&mut all).await.unwrap();
+        write.write_all(&all).await.unwrap();
+    });
+    let path = path.to_str().unwrap();
+    let stream = connection.open_socket(path).await.unwrap();
+    let (mut read, mut write) = tokio::io::split(stream);
+    let sent: Vec<u8> = (0..3_000_000_u32).map(|n| n.to_le_bytes()[1]).collect();
+    write.write_all(&sent).await.unwrap();
+    let mut back = Vec::new();
+    read.read_to_end(&mut back).await.unwrap();
+    assert!(back == sent, "{} bytes came back", back.len());
+    echo.await.unwrap();
+
+    let nobody = client.scratch.path("nobody");
+    let error = connection.open_socket(nobody.to_str().unwrap()).await;
+    assert!(matches!(error.err(), Some(SocketError::Refused)));
+    drop((read, write));
+
+    let (_sshd, closed) =
+        forwarding_login(&client, &sshd_bin, &["AllowStreamLocalForwarding no"]).await;
+    let error = closed.open_socket(path).await;
+    assert!(matches!(error.err(), Some(SocketError::Refused)));
+    // Then a command stands in for it.
+    let mut pipe = closed.open_pipe("cat").await.unwrap();
+    pipe.write_all(b"\0\xffbytes").await.unwrap();
+    let mut back = [0; 7];
+    pipe.read_exact(&mut back).await.unwrap();
+    assert_eq!(&back, b"\0\xffbytes");
+}
+
+/// One session that nobody reads must not stop the others.
+#[tokio::test]
+async fn a_socket_nobody_reads_is_cut_off_and_stops_nothing_else() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let Some(sshd_bin) = sshd_binary() else {
+        return;
+    };
+    let client = Client::new("");
+    let (_sshd, connection) = forwarding_login(&client, &sshd_bin, &[]).await;
+    let path = client.scratch.path("s");
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    let flood = tokio::spawn(async move {
+        let (mut peer, _) = listener.accept().await.unwrap();
+        while peer.write_all(&[7; 5]).await.is_ok() {}
+    });
+    let mut unread = connection
+        .open_socket(path.to_str().unwrap())
+        .await
+        .unwrap();
+    let mut other = connection.open_pipe("cat").await.unwrap();
+    tokio::time::timeout(Duration::from_secs(20), async {
+        for _ in 0..200 {
+            other.write_all(b"x").await.unwrap();
+            other.read_exact(&mut [0]).await.unwrap();
+        }
+        flood.await.unwrap();
+    })
+    .await
+    .expect("the other channel goes on, and the flood ends");
+    let mut rest = Vec::new();
+    unread.read_to_end(&mut rest).await.unwrap();
+    assert!(rest.len() <= 4 * 1024 * 1024);
+}
+
 /// A login to a scratch sshd that forwards Unix sockets and serves SFTP.
 async fn forwarding_login(
     client: &Client,
     sshd_bin: &std::path::Path,
+    extra: &[&str],
 ) -> (Sshd, Arc<dyn tauminus_app::ports::SshConnection>) {
-    let key = client.user_key("id", "");
+    let key = client.scratch.path("id");
+    let key = if key.exists() {
+        key
+    } else {
+        client.user_key("id", "")
+    };
+    let subsystem = ["Subsystem sftp internal-sftp"];
     let sshd = Sshd::start(
         sshd_bin,
         &[&client.scratch.path("id.pub")],
         None,
         SshdOptions {
-            extra: vec!["Subsystem sftp internal-sftp".into()],
+            extra: (subsystem.iter().chain(extra))
+                .map(ToString::to_string)
+                .collect(),
             ..SshdOptions::default()
         },
     );
@@ -2231,7 +2321,7 @@ async fn sftp_snapshot_metadata_tells_missing_from_present_without_following_lin
         return;
     };
     let client = Client::new("");
-    let (_sshd, connection) = forwarding_login(&client, &sshd_bin).await;
+    let (_sshd, connection) = forwarding_login(&client, &sshd_bin, &[]).await;
     let sftp = connection.open_sftp().await.unwrap();
     let uid = std::fs::metadata(client.scratch.path("id")).unwrap().uid();
     let remote = |name: &str| client.scratch.path(name).to_str().unwrap().to_owned();
@@ -2306,7 +2396,7 @@ async fn a_staged_directory_finishes_on_a_new_connection_after_a_child_upload_is
         return;
     };
     let client = Client::new("");
-    let (sshd, connection) = forwarding_login(&client, &sshd_bin).await;
+    let (sshd, connection) = forwarding_login(&client, &sshd_bin, &[]).await;
     let sftp = connection.open_sftp().await.unwrap();
     let landing = client.scratch.path("shared-landing");
     std::fs::create_dir(&landing).unwrap();

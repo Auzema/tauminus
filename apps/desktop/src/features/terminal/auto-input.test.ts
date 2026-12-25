@@ -36,7 +36,7 @@ const target = (
   writeUserSend?: TerminalSession["writeUserSend"],
 ) => ({
   title: "build",
-  sessionId: 42,
+  sessionId: "42",
   atSecretPrompt: false,
   getStatus: () => ({ kind: "running" }),
   withAutomaticInput(admission: AutomaticAdmission, deliver: () => void) {
@@ -59,9 +59,9 @@ const target = (
 describe("Automatic input", () => {
   it("orders explicit and automatic sends by acceptance and uses each transport's gate", async () => {
     const first = deferred<InputDecision<AgentInputConfirmationView>>();
-    const probe = vi.fn<(session: number) => typeof first.promise>(() => first.promise);
+    const probe = vi.fn<(session: string) => typeof first.promise>(() => first.promise);
     const sequence: string[] = [];
-    const guards = [{ session: 42, epoch: 1, seen: null }];
+    const guards = [{ session: "42", epoch: 1, seen: null }];
     const automatic = vi.fn<NonNullable<TerminalSession["writeAutomatic"]>>(async () => allowed);
     const user = vi.fn<NonNullable<TerminalSession["writeUserSend"]>>(async () => allowed);
     const pane = target(automatic, user);
@@ -73,7 +73,7 @@ describe("Automatic input", () => {
     expect(await paste).toEqual({ ok: true });
     expect(await broadcast).toBe(true);
     expect(sequence).toEqual(["notes", "keys"]);
-    expect(probe).toHaveBeenCalledExactlyOnceWith(42);
+    expect(probe).toHaveBeenCalledExactlyOnceWith("42");
     expect(user).toHaveBeenCalledExactlyOnceWith("text", guards);
     expect(automatic).toHaveBeenCalledExactlyOnceWith("text", null, []);
   });
@@ -81,7 +81,7 @@ describe("Automatic input", () => {
   it("reports the same authentication refusal when either send reaches a secret prompt", async () => {
     const pane = target();
     pane.atSecretPrompt = true;
-    const check = vi.fn<(session: number) => typeof allowed>(() => allowed);
+    const check = vi.fn<(session: string) => typeof allowed>(() => allowed);
     const store = new AutomaticInput(check);
     const deliver = vi.fn<() => void>();
     expect(await store.send(pane, "Broadcast keys", deliver)).toBe(false);
@@ -119,7 +119,7 @@ describe("Automatic input", () => {
       true,
       false,
     ]);
-    expect(check).toHaveBeenCalledExactlyOnceWith(42, null);
+    expect(check).toHaveBeenCalledExactlyOnceWith("42", null);
     expect(write).toHaveBeenCalledExactlyOnceWith("text", token, []);
     expect(deliver).toHaveBeenCalledOnce();
   });
@@ -141,7 +141,7 @@ describe("Automatic input", () => {
     const send = vi.fn<() => void>();
     const result = store.send(pane, "Run snippet", send, undefined, true);
     if (transition === "secret") pane.atSecretPrompt = true;
-    if (transition === "replace") pane.sessionId++;
+    if (transition === "replace") pane.sessionId += "-next";
     if (transition === "dispose") store.dispose();
     pending.resolve(allowed);
     expect(await result).toBe(false);
@@ -258,7 +258,7 @@ describe("Automatic input", () => {
     );
     const store = new AutomaticInput(async () => allowed);
     const deliver = vi.fn<() => void>();
-    const guards = [{ session: 7, epoch: 2, seen: 120 }];
+    const guards = [{ session: "7", epoch: 2, seen: 120 }];
     expect(
       await store.send(
         target(write),
@@ -286,7 +286,7 @@ describe("Automatic input", () => {
       let ok = true;
       const write = vi.fn<NonNullable<TerminalSession["writeAutomatic"]>>(async () => {
         if (transition === "secret") pane.atSecretPrompt = true;
-        if (transition === "replace") pane.sessionId++;
+        if (transition === "replace") pane.sessionId += "-next";
         if (transition === "invalid") ok = false;
         return busy;
       });

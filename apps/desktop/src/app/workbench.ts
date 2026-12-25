@@ -20,7 +20,7 @@ import {
 } from "@/ipc/index.ts";
 import { type Keymap, type Platform, detectPlatform } from "@/features/keymap/keymap.ts";
 import { loadKeymap } from "@/features/keymap/editing.ts";
-import type { TerminalController } from "@/features/terminal/controller.ts";
+import { looksFrom, type TerminalController } from "@/features/terminal/controller.ts";
 import { ZmodemHub } from "@/features/terminal/zmodem.ts";
 import { TabNames } from "@/features/workspace/tab-names.ts";
 import { paneIds } from "@/features/workspace/layout.ts";
@@ -207,7 +207,7 @@ export class Workbench {
       options.settings,
       options.root,
       () => {
-        this.workspace.forEachTerminal((terminal) => terminal.refreshTheme());
+        this.#restyleTerminals(options);
         this.avatars.setEnabled(this.settings.showAvatars);
         this.windowLifecycle.syncWindowBehaviors();
       },
@@ -244,13 +244,14 @@ export class Workbench {
     if (scheme) {
       const onScheme = () => {
         if (this.settings.theme === "system") {
-          this.workspace.forEachTerminal((terminal) => terminal.refreshTheme());
+          this.#restyleTerminals(options);
         }
       };
       scheme.addEventListener("change", onScheme);
       this.#stopScheme = () => scheme.removeEventListener("change", onScheme);
     }
     this.workspace = createWorkspace(this, options);
+    this.#tellLooks(options);
     this.observedRuns = new ObservedRuns(
       options.observedAgents ?? this.observedAgents ?? NO_OBSERVED_AGENTS,
       this.workspace,
@@ -404,6 +405,19 @@ export class Workbench {
   /** The key bindings in effect. A view reads them with `useKeymap` so it shows a change. */
   get keymap(): Keymap {
     return this.#state.keymap;
+  }
+
+  /** Draws every terminal in the colours the page has now. */
+  #restyleTerminals(options: WorkbenchOptions): void {
+    this.workspace.forEachTerminal((terminal) => terminal.refreshTheme());
+    this.#tellLooks(options);
+  }
+
+  /** A program may ask for the colours while no page is there to answer. */
+  #tellLooks(options: WorkbenchOptions): void {
+    options.terminalLooks?.(looksFrom(options.root)).catch((error: unknown) => {
+      console.warn("the terminals keep the colours they had", error);
+    });
   }
 
   /** The saved bindings changed: build the keymap again. O(a + b). */

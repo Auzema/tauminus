@@ -25,7 +25,7 @@ fn passive(capacity: usize) -> (Arc<ObservationHub>, Feed, FeedQueues) {
 }
 
 fn session(raw: u64) -> SessionId {
-    SessionId::new(raw)
+    SessionId::new(raw.into())
 }
 
 /// A pane the observer owns, its tracking taken off the queue.

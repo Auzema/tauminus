@@ -6,26 +6,46 @@ use crate::ssh::Endpoint;
 use std::fmt;
 use std::path::PathBuf;
 
-/// Identifies one terminal session for the lifetime of the process.
+/// Identifies one terminal session, in this run of the app and in any other.
 ///
-/// Ids are never reused within a process, so a late message for a closed
-/// session cannot reach a newer one.
+/// Ids are random and never reused, so a saved workspace can name its
+/// sessions: an id from an earlier run finds that session or none, and a
+/// late message for a closed session cannot reach a newer one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct SessionId(u64);
+pub struct SessionId(u128);
 
 impl SessionId {
-    pub const fn new(raw: u64) -> Self {
+    /// Hex digits of an id as text.
+    const DIGITS: usize = 32;
+
+    pub const fn new(raw: u128) -> Self {
         Self(raw)
     }
 
-    pub const fn get(self) -> u64 {
+    pub const fn get(self) -> u128 {
         self.0
+    }
+
+    /// Reads the text [`Self::hex`] writes, and nothing else: one session
+    /// has one spelling.
+    pub fn parse(text: &str) -> Option<Self> {
+        let canonical = text.len() == Self::DIGITS
+            && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        canonical
+            .then(|| u128::from_str_radix(text, 16).ok())
+            .flatten()
+            .map(Self)
+    }
+
+    /// 32 lowercase hex digits.
+    pub fn hex(self) -> String {
+        format!("{:032x}", self.0)
     }
 }
 
 impl fmt::Display for SessionId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "session-{}", self.0)
+        write!(f, "session-{:032x}", self.0)
     }
 }
 
@@ -47,6 +67,9 @@ pub struct SessionMeta {
     /// The saved host the session logs in to, when it was opened from one:
     /// what may be typed into it from the vault depends on it.
     pub host: Option<SavedHost>,
+    /// The saved host it was opened from where the app logs in to none, as
+    /// over Telnet. It names the host only: the vault types nothing for it.
+    pub opened_from: Option<HostId>,
     /// Bytes reach the pump as the host sent them, and go back so: a file
     /// transfer can run over it (ADR 0025). SSH on a UTF-8 host; not Mosh,
     /// whose client draws a screen, nor Telnet, or a host whose
@@ -76,10 +99,19 @@ impl SessionMeta {
         Self {
             kind: SessionKind::Local,
             host: None,
+            opened_from: None,
             transfers: false,
             agent: false,
             software_flow: false,
         }
+    }
+
+    /// The saved host it was opened from, whether or not the app logged in.
+    pub fn saved_host(&self) -> Option<&HostId> {
+        self.host
+            .as_ref()
+            .map(|host| &host.id)
+            .or(self.opened_from.as_ref())
     }
 
     /// A session of `kind` that is not a saved host's.
@@ -87,6 +119,7 @@ impl SessionMeta {
         Self {
             kind,
             host: None,
+            opened_from: None,
             transfers: false,
             agent: false,
             software_flow: false,
@@ -138,12 +171,29 @@ mod tests {
 
     #[test]
     fn session_id_display_is_stable_for_logs() {
-        assert_eq!(SessionId::new(42).to_string(), "session-42");
+        assert_eq!(
+            SessionId::new(42).to_string(),
+            "session-0000000000000000000000000000002a"
+        );
     }
 
     #[test]
-    fn session_id_round_trips_raw_value() {
-        assert_eq!(SessionId::new(u64::MAX).get(), u64::MAX);
+    fn session_id_text_round_trips_and_has_one_spelling() {
+        for raw in [0, 42, u128::MAX] {
+            let id = SessionId::new(raw);
+            assert_eq!(SessionId::parse(&id.hex()), Some(id));
+        }
+        let hex = SessionId::new(0xabc).hex();
+        for other in [
+            "",
+            "7",
+            "+0000000000000000000000000000abc",
+            &hex.to_uppercase(),
+            &hex[1..],
+            &format!("0{hex}"),
+        ] {
+            assert_eq!(SessionId::parse(other), None, "{other:?}");
+        }
     }
 
     #[test]

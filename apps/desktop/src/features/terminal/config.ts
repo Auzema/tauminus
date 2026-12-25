@@ -78,6 +78,9 @@ export const TERMINAL_READS = [
   "terminal.shellIntegration",
 ] as const;
 
+/** Of the same group, but read by the backend when it starts a session. */
+export const SESSION_READS = ["terminal.keptHistoryMiB"] as const;
+
 /** Where the terminal limits are, as the backend registry has them. */
 const SIZE_RANGE = { min: 10, max: 20 } as const;
 const SCROLLBACK_RANGE = { min: 1_000, max: 100_000 } as const;

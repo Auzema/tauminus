@@ -23,7 +23,7 @@ use tauminus_app::ports::{
     Answer, OutputSink, PartFile, Prompter, ReceiveFolder, SinkClosed, SshConnector,
     TransferAnswer, TransferEvent, TransferHost, TransferKind,
 };
-use tauminus_app::{SessionConfig, SessionManager};
+use tauminus_app::{FIRST_VIEW, SessionConfig, SessionManager};
 use tauminus_domain::{
     AuthMethod, AuthOptions, Endpoint, HostName, Route, SessionId, SessionKind, SessionMeta,
     SshTarget, TerminalSize, UserName, Wants,
@@ -90,7 +90,7 @@ impl Screen {
 }
 
 impl OutputSink for Screen {
-    fn send_output(&self, batch: Vec<u8>) -> Result<(), SinkClosed> {
+    fn send_output(&self, _: u64, batch: Vec<u8>) -> Result<(), SinkClosed> {
         self.0.lock().unwrap().extend_from_slice(&batch);
         Ok(())
     }
@@ -453,7 +453,7 @@ async fn rz_killed_mid_send_runs_none_of_the_file_on_the_host() {
             let mut acked = 0;
             loop {
                 let shown = screen.0.lock().unwrap().len();
-                let _ = sessions.acknowledge(id, shown - acked);
+                let _ = sessions.acknowledge(id, FIRST_VIEW, shown - acked);
                 acked = shown;
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
@@ -537,7 +537,7 @@ async fn in_bash_rz_killed_mid_send_leaves_no_line_for_enter() {
             let mut acked = 0;
             loop {
                 let shown = screen.0.lock().unwrap().len();
-                let _ = sessions.acknowledge(id, shown - acked);
+                let _ = sessions.acknowledge(id, FIRST_VIEW, shown - acked);
                 acked = shown;
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }

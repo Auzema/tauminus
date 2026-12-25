@@ -3,7 +3,9 @@
 
 //! Telnet sessions over IPC: a saved Telnet host, opened in a pane.
 
-use tauminus_app::TelnetSessions;
+use std::sync::Arc;
+
+use tauminus_app::{SessionManager, TelnetSessions};
 use tauminus_domain::HostId;
 use tauri::State;
 use tauri::ipc::Channel;
@@ -24,14 +26,15 @@ use crate::ipc::{
 )]
 pub(crate) async fn telnet_connect(
     telnet: State<'_, TelnetSessions>,
+    sessions: State<'_, Arc<SessionManager>>,
     hosts: State<'_, Hosts>,
     gate: State<'_, crate::sync::Gate>,
-    outputs: State<'_, crate::command_outputs::Outputs>,
     id: String,
     size: GridSize,
     on_output: Channel<TerminalFrame>,
     on_exit: Channel<SessionExit>,
 ) -> Result<SessionHandle, CommandError> {
+    let page = sessions.page();
     let id = HostId::parse(&id)
         .map_err(|e| CommandError::new(ErrorCode::InvalidArgument, e.to_string()))?;
     let target = hosts
@@ -40,10 +43,7 @@ pub(crate) async fn telnet_connect(
         .await
         .map_err(|e| CommandError::new(ErrorCode::NotFound, e.to_string()))?;
     gate.check(&hosts, &id).await?;
-    let sink = ChannelSink::new(on_output, on_exit);
-    let session = telnet.open(&target, size.try_into()?, sink).await?;
-    // Its session does not carry the host; keeping full output follows
-    // the host's history rules all the same.
-    outputs.telnet_opened(session, id);
-    SessionHandle::try_from(session)
+    let sink = ChannelSink::new(on_output, on_exit, page);
+    let session = telnet.open(id, &target, size.try_into()?, sink).await?;
+    Ok(session.into())
 }

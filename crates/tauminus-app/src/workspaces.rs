@@ -82,6 +82,10 @@ pub enum WorkspacesError {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LoadedWorkspace {
     pub doc: WorkspaceDoc,
+    /// This run of the app saved it: what it has was open a moment ago.
+    pub current: bool,
+    /// It was loaded before in this run of the app, so the page came again.
+    pub again: bool,
     /// Saved hosts the panes name that are no longer saved. Their panes
     /// open nothing; the view shows them in an error state.
     pub missing_hosts: Vec<String>,
@@ -168,9 +172,19 @@ pub struct LegacyReport {
     pub kept: Option<String>,
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each tells one thing that happened or not"
+)]
 struct Saver {
     pending: Option<WorkspaceSet>,
     running: bool,
+    /// Something was saved in this run of the app.
+    saved: bool,
+    /// The current workspace was loaded in it.
+    loaded: bool,
+    /// The app ends: what the page saves from now on is no choice of the user.
+    closed: bool,
 }
 
 /// A stored tab that did not load, as read, so a save keeps it.
@@ -234,6 +248,9 @@ impl Workspaces {
                 saver: StdMutex::new(Saver {
                     pending: None,
                     running: false,
+                    saved: false,
+                    loaded: false,
+                    closed: false,
                 }),
                 kept: StdMutex::new(Vec::new()),
                 writer: Mutex::new(()),
@@ -256,7 +273,11 @@ impl Workspaces {
         crate::state::check_set(&set)?;
         let start = {
             let mut saver = self.inner.saver();
+            if saver.closed {
+                return Ok(());
+            }
             saver.pending = Some(set);
+            saver.saved = true;
             !std::mem::replace(&mut saver.running, true)
         };
         if start {
@@ -275,6 +296,16 @@ impl Workspaces {
         self.inner.write_pending().await
     }
 
+    /// Writes the copy waiting for its turn and takes no other: a tab that
+    /// closes because its session ends with the app belongs to the workspace.
+    ///
+    /// # Errors
+    /// As [`flush`](Self::flush).
+    pub async fn close(&self) -> Result<(), WorkspacesError> {
+        self.inner.saver().closed = true;
+        self.flush().await
+    }
+
     /// The current workspace, checked. An empty one when nothing was saved.
     /// A copy waiting to be written is written first.
     ///
@@ -285,6 +316,10 @@ impl Workspaces {
     /// it is; the view must not save over it).
     pub async fn load(&self) -> Result<LoadedWorkspace, WorkspacesError> {
         self.flush().await?;
+        let (current, again) = {
+            let mut saver = self.inner.saver();
+            (saver.saved, std::mem::replace(&mut saver.loaded, true))
+        };
         let record = self
             .inner
             .state
@@ -294,9 +329,15 @@ impl Workspaces {
             .find(|w| w.id == CURRENT_WORKSPACE);
         let Some(record) = record else {
             self.inner.kept().clear();
-            return Ok(LoadedWorkspace::default());
+            return Ok(LoadedWorkspace {
+                current,
+                again,
+                ..LoadedWorkspace::default()
+            });
         };
-        self.read_record(record).await
+        let mut loaded = self.read_record(record).await?;
+        (loaded.current, loaded.again) = (current, again);
+        Ok(loaded)
     }
 
     /// Lists named snapshots, including workspaces imported from older versions.
@@ -467,6 +508,8 @@ impl Workspaces {
             *self.inner.kept() = kept;
         }
         Ok(LoadedWorkspace {
+            current: false,
+            again: false,
             doc,
             missing_hosts,
             unreadable_tabs,

@@ -103,7 +103,7 @@ const write = (
 
 /** These fixtures supply their own host output, so a recorded key must not echo. */
 function recordingSessions() {
-  const writes = new Map<number, string[]>();
+  const writes = new Map<string, string[]>();
   const sessions: SessionClient = {
     async open(spec, size, events) {
       const stream = await fakeSessions.open(spec, size, events);
@@ -128,11 +128,11 @@ const ghost = () => document.querySelector(".terminal-history-suggestion")?.text
  * decided on reported a newer input epoch first.
  */
 function heldWrites(invalidate?: (apply: () => void) => void | Promise<void>) {
-  const writes = new Map<number, string[]>();
-  const calls = new Map<number, number>();
-  const guarded = new Map<number, (readonly AgentInputGuardView[])[]>();
-  const epochs = new Map<number, number>();
-  const held = new Map<number, { answer: (take?: boolean) => void }>();
+  const writes = new Map<string, string[]>();
+  const calls = new Map<string, number>();
+  const guarded = new Map<string, (readonly AgentInputGuardView[])[]>();
+  const epochs = new Map<string, number>();
+  const held = new Map<string, { answer: (take?: boolean) => void }>();
   const sessions: SessionClient = {
     async open(spec, size, events) {
       const stream = await fakeSessions.open(spec, size, events);
@@ -404,7 +404,7 @@ describe("broadcast at authentication prompts", () => {
       const held = new Promise<void>((resolve) => {
         release = resolve;
       });
-      const writes = new Map<number, string[]>();
+      const writes = new Map<string, string[]>();
       const sessions: SessionClient = {
         async open(spec, size, events) {
           const stream = await fakeSessions.open(spec, size, events);
@@ -459,7 +459,7 @@ describe("broadcast at authentication prompts", () => {
       const held = new Promise<void>((resolve) => {
         release = resolve;
       });
-      let sourceId: number | undefined;
+      let sourceId: string | undefined;
       let drop: (() => void) | undefined;
       const writes: string[] = [];
       let awaitingReply = false;
@@ -624,7 +624,7 @@ describe("broadcast at authentication prompts", () => {
     const held = new Promise<void>((resolve) => {
       refuse = resolve;
     });
-    const writes = new Map<number, string[]>();
+    const writes = new Map<string, string[]>();
     const sessions: SessionClient = {
       async open(spec, size, events) {
         const stream = await fakeSessions.open(spec, size, events);

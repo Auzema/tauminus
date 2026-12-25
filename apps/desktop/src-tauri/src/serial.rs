@@ -3,9 +3,11 @@
 
 //! Serial ports over IPC: what is attached, and a session on one.
 
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use tauminus_app::SerialSessions;
+use tauminus_app::{SerialSessions, SessionManager};
 use tauminus_domain::{BAUD_RATES, Encoding, Parity, SerialFlow, SerialSettings, StopBits};
 use tauri::State;
 use tauri::ipc::Channel;
@@ -116,18 +118,19 @@ pub(crate) async fn serial_ports(
 #[specta::specta]
 pub(crate) async fn serial_open(
     serial: State<'_, SerialSessions>,
+    sessions: State<'_, Arc<SessionManager>>,
     spec: SerialSpec,
     on_output: Channel<TerminalFrame>,
     on_exit: Channel<SessionExit>,
 ) -> Result<SessionHandle, CommandError> {
     let settings = settings(&spec)?;
     let serial = serial.inner().clone();
-    let sink = ChannelSink::new(on_output, on_exit);
+    let sink = ChannelSink::new(on_output, on_exit, sessions.page());
     // Opening a port blocks on the driver.
     let id = tauri::async_runtime::spawn_blocking(move || serial.open(&settings, sink))
         .await
         .map_err(|e| CommandError::new(ErrorCode::Internal, e.to_string()))??;
-    SessionHandle::try_from(id)
+    Ok(id.into())
 }
 
 #[cfg(test)]

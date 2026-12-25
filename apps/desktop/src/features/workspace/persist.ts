@@ -63,17 +63,26 @@ function treeOf(
   root: LayoutNode,
   launch: (pane: PaneId) => PaneLaunchSpec,
   nameOf: (pane: PaneId) => string | undefined,
+  sessionOf: (pane: PaneId) => string | undefined,
   focusedPane: PaneId,
   named?: NamedSplits,
 ): { tree: PaneTreeSpec; focused: boolean } {
   if (root.kind === "pane") {
     const name = nameOf(root.id);
+    const session = sessionOf(root.id);
     return {
-      tree: { kind: "pane", launch: launch(root.id), ...(name ? { name } : {}) },
+      tree: {
+        kind: "pane",
+        launch: launch(root.id),
+        ...(name ? { name } : {}),
+        ...(session !== undefined ? { session } : {}),
+      },
       focused: root.id === focusedPane,
     };
   }
-  const kept = root.children.map((child) => treeOf(child, launch, nameOf, focusedPane, named));
+  const kept = root.children.map((child) =>
+    treeOf(child, launch, nameOf, sessionOf, focusedPane, named),
+  );
   const focusedChild = kept.findIndex((child) => child.focused);
   const tree: PaneTreeSpec = {
     kind: "split",
@@ -88,13 +97,16 @@ function treeOf(
 
 /**
  * The open tabs as the backend keeps them, each with its placement. No
- * project's selection is kept yet. O(P) for P panes.
+ * project's selection is kept yet. `sessionOf` names the session a pane
+ * shows, for a page that opens these tabs while it still runs; a copy meant
+ * for later has none. O(P) for P panes.
  */
 export function workspaceSpecOf(
   snapshot: WorkspaceSnapshot,
   specOf: (pane: PaneId) => SessionSpec | undefined,
   nameOf: (pane: PaneId) => string | undefined = () => undefined,
   named?: NamedSplits,
+  sessionOf: (pane: PaneId) => string | undefined = () => undefined,
 ): WorkspaceSpec {
   const tabs = snapshot.tabs;
   const active = snapshot.tabs.find((tab) => tab.id === snapshot.activeTabId);
@@ -126,7 +138,14 @@ export function workspaceSpecOf(
                     editorPath: tab.diff.editorPath ?? null,
                   },
                 }
-              : treeOf(tab.root, (pane) => launchOf(specOf(pane)), nameOf, tab.focused, named).tree,
+              : treeOf(
+                  tab.root,
+                  (pane) => launchOf(specOf(pane)),
+                  nameOf,
+                  sessionOf,
+                  tab.focused,
+                  named,
+                ).tree,
       };
     }),
     activeTab: tabs.some((tab) => tab.id === activeTab) ? (activeTab ?? null) : null,
@@ -134,13 +153,23 @@ export function workspaceSpecOf(
   };
 }
 
+/** What a kept pane opens, and the running session it shows instead when there is one. */
+interface OpenedPane {
+  readonly spec: SessionSpec;
+  readonly session?: string;
+}
+
 /** A kept tab as a template to open, each pane through `open`. O(n). */
 export function templateOf(
   tree: PaneTreeSpec,
-  open: (launch: PaneLaunchSpec) => SessionSpec,
+  open: (launch: PaneLaunchSpec, session: string | undefined) => OpenedPane,
 ): Template<SessionSpec> {
   if (tree.kind === "pane") {
-    return { kind: "pane", spec: open(tree.launch), ...(tree.name ? { name: tree.name } : {}) };
+    return {
+      kind: "pane",
+      ...open(tree.launch, tree.session ?? undefined),
+      ...(tree.name ? { name: tree.name } : {}),
+    };
   }
   return {
     kind: "split",

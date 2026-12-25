@@ -195,7 +195,7 @@ struct View {
 }
 
 impl OutputSink for View {
-    fn send_output(&self, batch: Vec<u8>) -> Result<(), SinkClosed> {
+    fn send_output(&self, _: u64, batch: Vec<u8>) -> Result<(), SinkClosed> {
         self.bytes.fetch_add(batch.len(), Ordering::Relaxed);
         Ok(())
     }

@@ -11,6 +11,7 @@ import type { SettingValue, SettingView } from "@/ipc/index.ts";
 import {
   DEFAULT_TERMINAL_CONFIG,
   type TerminalConfig,
+  SESSION_READS,
   TERMINAL_READS,
   fontStack,
   planConfig,
@@ -79,8 +80,8 @@ describe("readTerminalConfig", () => {
 
   it("has a registered reader for every definition of the group, and no other", () => {
     const defined = BUILTIN_DEFINITIONS.filter((d) => d.group === "terminal").map((d) => d.id);
-    expect([...TERMINAL_READS].toSorted()).toEqual(defined.toSorted());
-    expect(READERS.map(([id]) => id).toSorted()).toEqual(defined.toSorted());
+    expect([...TERMINAL_READS, ...SESSION_READS].toSorted()).toEqual(defined.toSorted());
+    expect(READERS.map(([id]) => id).toSorted()).toEqual([...TERMINAL_READS].toSorted());
   });
 
   it.each(READERS)("%s reaches the config", async (id, value, field) => {

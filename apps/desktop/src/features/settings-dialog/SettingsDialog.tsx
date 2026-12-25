@@ -59,6 +59,7 @@ import {
 import { changedCount } from "@/features/keymap/editing.ts";
 import type { HostDependenciesClient } from "@/ipc/index.ts";
 import type { QuitImpact } from "@/features/lifecycle/quit-impact.ts";
+import { KeptTerminalsSection } from "@/features/updates/KeptTerminalsSection.tsx";
 import { HostDependenciesSection } from "@/features/updates/HostDependenciesSection.tsx";
 import { AppUpdateSection } from "@/features/updates/AppUpdateSection.tsx";
 import type { UpdatesStore } from "@/features/updates/updates-store.ts";
@@ -1008,6 +1009,13 @@ export function SettingsDialog({
             impact={restartImpact}
             onWatchImpact={onWatchRestartImpact}
             notify={notify}
+          />
+        ) : null}
+        {group === "updates" && !gone && historyShell ? (
+          <KeptTerminalsSection
+            key={`terminals ${hostId ?? ""}`}
+            client={historyShell.tabs.sessionClient}
+            host={hostId ?? null}
           />
         ) : null}
         {group === "updates" && !gone && dependencies ? (

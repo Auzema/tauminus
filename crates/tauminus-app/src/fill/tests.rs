@@ -45,7 +45,7 @@ impl HostStore for MemoryHosts {
 struct Quiet;
 
 impl OutputSink for Quiet {
-    fn send_output(&self, _batch: Vec<u8>) -> Result<(), SinkClosed> {
+    fn send_output(&self, _: u64, _batch: Vec<u8>) -> Result<(), SinkClosed> {
         Ok(())
     }
 
@@ -175,6 +175,7 @@ impl World {
                 )
                 .unwrap(),
             }),
+            opened_from: None,
             transfers: false,
             agent: false,
             software_flow: false,
@@ -502,4 +503,32 @@ async fn a_host_held_for_review_never_asks_the_password_manager() {
     assert_eq!(*manager.0.lock().unwrap(), 0);
     settle().await;
     assert!(typed.lock().unwrap().is_empty());
+}
+
+/// Nobody knows when it would arrive, or what asks by then.
+#[tokio::test]
+async fn nothing_is_typed_while_the_host_is_out_of_reach() {
+    let world = world(Some("s3cret")).await;
+    let (id, events, typed) = session(&world.sessions, world.saved(SessionKind::Ssh));
+    let prompt = "[sudo] password for deploy: ";
+    let seen = show(&world, id, &events, prompt).await;
+    let away = async |away| {
+        events.send(TerminalEvent::Away(away)).await.unwrap();
+        while world.sessions.away(id).unwrap() != away {
+            settle().await;
+        }
+    };
+    away(true).await;
+    assert!(matches!(
+        world.fill.type_password(id, seen).await,
+        Err(FillError::Away)
+    ));
+    away(false).await;
+    world.fill.type_password(id, seen).await.unwrap();
+    // One that was on its way when the link broke may not have arrived.
+    away(true).await;
+    away(false).await;
+    world.fill.type_password(id, seen).await.unwrap();
+    settle().await;
+    assert_eq!(typed.lock().unwrap().as_slice(), ["s3cret", "s3cret"]);
 }

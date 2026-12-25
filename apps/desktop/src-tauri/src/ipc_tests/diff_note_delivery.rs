@@ -27,7 +27,7 @@ struct Pane {
 
 impl Pane {
     fn close_and_check_empty(&self, app: &App<MockRuntime>) {
-        call(app, "session_close", json!({"id": self.id.get()})).unwrap();
+        call(app, "session_close", json!({"id": self.id.hex()})).unwrap();
         assert!(matches!(
             self.received.recv_timeout(Duration::from_secs(5)),
             Err(mpsc::RecvTimeoutError::Disconnected)
@@ -114,7 +114,7 @@ fn only_the_selected_agent_pane_receives_the_prepared_line_note() {
         let verdict = call(
             &app,
             "agent_gate_user_send",
-            json!({"session": pane.id.get()}),
+            json!({"session": pane.id.hex()}),
         )
         .unwrap();
         assert_eq!(verdict, allowed);
@@ -130,7 +130,7 @@ fn only_the_selected_agent_pane_receives_the_prepared_line_note() {
     );
     let text = prepared["payload"].as_str().unwrap();
     let paste = format!("\x1b[200~{text}\x1b[201~");
-    let session = selected.id.get();
+    let session = selected.id.hex();
     let send = |epoch: u32| {
         call(
             &app,
@@ -217,7 +217,7 @@ fn task_committed_line_paste_reaches_only_its_checkout_writer() {
             .unwrap();
         let id = row.attached.unwrap();
         assert_eq!(row.project.as_ref().unwrap().as_str(), project);
-        assert_eq!(result["session"], id.get());
+        assert_eq!(result["session"], id.hex());
         let started = std::time::Instant::now();
         while !cwd.join("received").exists() {
             assert!(
@@ -241,7 +241,7 @@ fn task_committed_line_paste_reaches_only_its_checkout_writer() {
                 },
             )
             .unwrap();
-        (id.get(), cwd.join("received"))
+        (id.hex(), cwd.join("received"))
     };
     let parent = open(&folder, None);
     let make = |name: &str| {
@@ -302,7 +302,7 @@ fn task_committed_line_paste_reaches_only_its_checkout_writer() {
         added["newLine"],
         added["text"].as_str().unwrap()
     );
-    let id = selected.0;
+    let id = selected.0.as_str();
     call(&app, "agent_input_changed", json!({"session":id,"epoch":2})).unwrap();
     let write = |epoch| {
         call(&app,"agent_write_user_send",json!({"session":id,"data":payload,"guards":[{"session":id,"epoch":epoch,"seen":null}]})).unwrap()

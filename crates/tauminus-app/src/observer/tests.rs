@@ -20,7 +20,7 @@ use crate::ports::{
 };
 
 fn sid(n: u64) -> SessionId {
-    SessionId::new(n)
+    SessionId::new(n.into())
 }
 
 fn drain(stream: &mut ObservationStream) -> Vec<StreamItem> {

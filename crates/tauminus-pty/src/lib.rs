@@ -24,10 +24,12 @@
 mod bundled_helper;
 mod file_stamp;
 mod foreground;
+#[cfg(unix)]
+pub mod held;
 mod integration;
 mod local_fs;
 #[cfg(unix)]
-pub use bundled_helper::verified_bundled_helper;
+pub use bundled_helper::{installed_helper, verified_bundled_helper};
 mod local_host;
 mod process;
 pub mod share_links;
@@ -110,6 +112,15 @@ impl IntegratedPtyLauncher {
             integration: Arc::new(integration),
         }
     }
+
+    /// What runs for `shell`, set up as it asks.
+    fn command(&self, shell: &LocalShell) -> CommandBuilder {
+        let integrated = shell
+            .integration
+            .then(|| self.integration.apply(shell))
+            .flatten();
+        command_for(integrated.as_ref().unwrap_or(shell))
+    }
 }
 
 impl PtyLauncher for IntegratedPtyLauncher {
@@ -118,15 +129,7 @@ impl PtyLauncher for IntegratedPtyLauncher {
         shell: &LocalShell,
         size: TerminalSize,
     ) -> Result<TerminalStream, LaunchError> {
-        let integrated = shell
-            .integration
-            .then(|| self.integration.apply(shell))
-            .flatten();
-        spawn(
-            command_for(integrated.as_ref().unwrap_or(shell)),
-            shell,
-            size,
-        )
+        spawn(self.command(shell), shell, size)
     }
 }
 
@@ -347,7 +350,6 @@ impl Terminator for PtyTerminator {
 /// identity would need a reader inside the distro, which the observer never
 /// starts, so a WSL pane has no root and stays on the legacy path with
 /// [`UnsupportedReason::Remote`].
-#[cfg(any(windows, target_os = "linux", test))]
 fn observable(shell: &LocalShell) -> bool {
     if !shell.typed {
         return false;

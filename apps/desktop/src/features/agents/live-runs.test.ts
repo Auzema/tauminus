@@ -19,7 +19,7 @@ import {
 function row(patch: Partial<ObservedAgentView> = {}): ObservedAgentView {
   return {
     observationId: "o1",
-    sessionId: 1,
+    sessionId: "1",
     generation: 1,
     cliId: "claude-code",
     activity: "unknown",
@@ -38,18 +38,18 @@ function pane(patch: Partial<PaneBinding> & Pick<PaneBinding, "pane">): PaneBind
 
 describe("observedRuns", () => {
   it("binds a run to the live pane that holds its session, never by CLI or title", () => {
-    const panes = [pane({ pane: "a", sessionId: 1 }), pane({ pane: "b", sessionId: 2 })];
-    const runs = observedRuns([row({ observationId: "o2", sessionId: 2 })], panes);
+    const panes = [pane({ pane: "a", sessionId: "1" }), pane({ pane: "b", sessionId: "2" })];
+    const runs = observedRuns([row({ observationId: "o2", sessionId: "2" })], panes);
     expect(runs.map((run) => run.pane)).toEqual(["b"]);
   });
 
   it("keeps two panes with the same CLI apart", () => {
     const panes = [
-      pane({ pane: "a", sessionId: 1 }),
-      pane({ pane: "b", tabId: "t2", sessionId: 2 }),
+      pane({ pane: "a", sessionId: "1" }),
+      pane({ pane: "b", tabId: "t2", sessionId: "2" }),
     ];
     const runs = observedRuns(
-      [row({ observationId: "o1", sessionId: 1 }), row({ observationId: "o2", sessionId: 2 })],
+      [row({ observationId: "o1", sessionId: "1" }), row({ observationId: "o2", sessionId: "2" })],
       panes,
     );
     expect(runs.map((run) => [run.row.observationId, run.tabId, run.pane])).toEqual([
@@ -59,18 +59,18 @@ describe("observedRuns", () => {
   });
 
   it("leaves a pane the managed path owns to its managed row", () => {
-    const panes = [pane({ pane: "a", sessionId: 1, managed: true })];
+    const panes = [pane({ pane: "a", sessionId: "1", managed: true })];
     expect(observedRuns([row()], panes)).toEqual([]);
   });
 
   it("drops a row whose session no live pane holds", () => {
-    expect(observedRuns([row()], [pane({ pane: "a", sessionId: 1, live: false })])).toEqual([]);
-    expect(observedRuns([row()], [pane({ pane: "a", sessionId: 9 })])).toEqual([]);
+    expect(observedRuns([row()], [pane({ pane: "a", sessionId: "1", live: false })])).toEqual([]);
+    expect(observedRuns([row()], [pane({ pane: "a", sessionId: "9" })])).toEqual([]);
     expect(observedRuns([row()], [])).toEqual([]);
   });
 
   it("shows one run per pane: the newer generation, then the newer revision", () => {
-    const panes = [pane({ pane: "a", sessionId: 1 })];
+    const panes = [pane({ pane: "a", sessionId: "1" })];
     const old = row({ observationId: "o1", generation: 1, revision: 5 });
     const replacement = row({ observationId: "o2", generation: 2, revision: 1 });
     expect(observedRuns([replacement, old], panes).map((run) => run.row)).toEqual([replacement]);
@@ -80,9 +80,9 @@ describe("observedRuns", () => {
   });
 
   it("lists runs in pane order whatever order the rows come in", () => {
-    const panes = [pane({ pane: "a", sessionId: 1 }), pane({ pane: "b", sessionId: 2 })];
+    const panes = [pane({ pane: "a", sessionId: "1" }), pane({ pane: "b", sessionId: "2" })];
     const runs = observedRuns(
-      [row({ observationId: "o2", sessionId: 2 }), row({ observationId: "o1", sessionId: 1 })],
+      [row({ observationId: "o2", sessionId: "2" }), row({ observationId: "o1", sessionId: "1" })],
       panes,
     );
     expect(runs.map((run) => run.pane)).toEqual(["a", "b"]);
@@ -90,17 +90,17 @@ describe("observedRuns", () => {
 });
 
 describe("resolveObserved", () => {
-  const panes = [pane({ pane: "a", sessionId: 1 }), pane({ pane: "b", sessionId: 2 })];
+  const panes = [pane({ pane: "a", sessionId: "1" }), pane({ pane: "b", sessionId: "2" })];
 
   it("finds the run where its session is now", () => {
     const ref = refOf(row());
-    const moved = observedRuns([row({ sessionId: 2 })], panes);
+    const moved = observedRuns([row({ sessionId: "2" })], panes);
     expect(resolveObserved(ref, moved)?.pane).toBe("b");
   });
 
   it("follows a rebind to a later generation under the same id", () => {
     const ref = refOf(row());
-    const runs = observedRuns([row({ sessionId: 2, generation: 2, revision: 3 })], panes);
+    const runs = observedRuns([row({ sessionId: "2", generation: 2, revision: 3 })], panes);
     expect(resolveObserved(ref, runs)?.pane).toBe("b");
   });
 
@@ -153,7 +153,9 @@ describe("observedDetail", () => {
 });
 
 describe("the recorded observer streams", () => {
-  const panes = [1, 2, 3, 4, 5].map((id) => pane({ pane: `p${id}`, sessionId: id }));
+  const panes = [1, 2, 3, 4, 5].map((id) =>
+    pane({ pane: `p${id}`, sessionId: String(id).padStart(32, "0") }),
+  );
 
   it("replacement: the old run's indicator goes, the new run shows", () => {
     const source = new FakeObservedAgents();
@@ -200,7 +202,7 @@ describe("the recorded observer streams", () => {
     const source = new FakeObservedAgents();
     source.replay("stale");
     const held = source.getRows();
-    source.apply({ kind: "upsert", seq: 9, row: row({ sessionId: 2, revision: 2 }) });
+    source.apply({ kind: "upsert", seq: 9, row: row({ sessionId: "2", revision: 2 }) });
     expect(source.getRows()).toBe(held);
   });
 });

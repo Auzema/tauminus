@@ -15,11 +15,17 @@ import { fakeForwards } from "@/ipc/fake-forwards.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
 import type { FilesClient } from "@/ipc/files.ts";
-import type { ForwardState, HostsClient } from "@/ipc/index.ts";
+import type { ForwardState, HostsClient, LiveSessionView, SessionEvents } from "@/ipc/index.ts";
 import "@/app/styles.css";
 
 const PATIENT = { timeout: 5000 };
 const waitFor = (check: () => unknown) => vi.waitFor(check, PATIENT);
+
+/** What `hostImpact` is given when no transfer and no kept terminal was read. */
+const NOTHING_READ = [
+  { kind: "ready", transfers: [] },
+  { kind: "ready", sessions: [] },
+] as const;
 
 const shells: Workbench[] = [];
 afterEach(() => {
@@ -47,11 +53,27 @@ function listening(host: string, rule: string): ForwardState {
   };
 }
 
-async function setup(options: { tunnel?: boolean } = {}) {
+/** A terminal that `hostId` keeps running. */
+function keptOn(hostId: string, id: string): LiveSessionView {
+  return {
+    id,
+    kind: "ssh",
+    hostId,
+    outlives: true,
+    runsAgent: false,
+    agent: null,
+    end: null,
+    seen: false,
+  };
+}
+
+async function setup(
+  options: { tunnel?: boolean; address?: string; list?: () => Promise<LiveSessionView[]> } = {},
+) {
   const hosts = fakeHosts();
   await hosts.saveHost({
     label: "work",
-    address: "work.test",
+    address: options.address ?? "work.test",
     forwards: [
       {
         id: "pg",
@@ -89,8 +111,16 @@ async function setup(options: { tunnel?: boolean } = {}) {
       return files.change(id, change);
     },
   };
+  const events: SessionEvents[] = [];
   const app = new Workbench({
-    sessions: fakeSessions,
+    sessions: {
+      ...fakeSessions,
+      open: (spec, size, on) => {
+        if (spec.kind === "host") events.push(on);
+        return fakeSessions.open(spec, size, on);
+      },
+      ...(options.list && { list: options.list }),
+    },
     hosts: saved,
     vault: fakeVault(),
     files: watched,
@@ -117,6 +147,8 @@ async function setup(options: { tunnel?: boolean } = {}) {
     host,
     files: watched,
     touched,
+    /** What each terminal on a host listens with. */
+    events,
     hosts: {
       /** The next delete fails with `message` and leaves the host saved. */
       failNextDelete(message: string) {
@@ -152,7 +184,7 @@ describe("the question before a host is deleted", () => {
   it.each([false, true])(
     "deletes only the matching pane of a shared tab (host project: %s)",
     async (anchored) => {
-      const { app, host } = await setup();
+      const { app, host } = await setup({ address: "reconnect.test" });
       const other = app.hosts.getSnapshot().view.hosts.find((item) => item.label === "other")!;
       if (!host.target || !other.target) throw new Error("missing SSH target");
       app.workspace.newTab(
@@ -173,13 +205,9 @@ describe("the question before a host is deleted", () => {
       const shared = app.workspace.activeTab!;
       const survivor = shared.focused;
       await waitFor(() =>
-        expect(
-          app.hostActions.hostImpact(host.id, { kind: "ready", transfers: [] }).sessions,
-        ).toEqual(["work"]),
+        expect(app.hostActions.hostImpact(host.id, ...NOTHING_READ).sessions).toEqual(["work"]),
       );
-      expect(app.hostActions.hostImpact(host.id, { kind: "ready", transfers: [] }).tabs).toEqual(
-        [],
-      );
+      expect(app.hostActions.hostImpact(host.id, ...NOTHING_READ).tabs).toEqual([]);
       app.hostActions.askDeleteHost(host.id);
       const dialog = question();
       const list = dialog.getByRole("list", { name: "Open on work" });
@@ -196,7 +224,7 @@ describe("the question before a host is deleted", () => {
   );
 
   it("lists what is open by count and name, and puts Cancel first", async () => {
-    const { app, host, files } = await setup({ tunnel: true });
+    const { app, host, files } = await setup({ tunnel: true, address: "reconnect.test" });
     expect(app.tabs.connectHost(host).ok).toBe(true);
     const session = await files.open(host.id, () => Promise.resolve({ kind: "cancel" }));
     await files.download(session.id, "/home/ops/app.log", "/home/me", true);
@@ -216,7 +244,7 @@ describe("the question before a host is deleted", () => {
   });
 
   it("says its open sessions end, and that the remote process is unverified", async () => {
-    const { app, host } = await setup();
+    const { app, host } = await setup({ address: "reconnect.test" });
     app.tabs.connectHost(host);
     app.hostActions.askDeleteHost(host.id);
     const dialog = question();
@@ -227,6 +255,83 @@ describe("the question before a host is deleted", () => {
     expect(dialog.getByText(/detach|keep/iu).elements()).toHaveLength(0);
     await expect.element(dialog.getByRole("button", { name: "Cancel" })).toBeVisible();
     await expect.element(dialog.getByRole("button", { name: "Delete host" })).toBeVisible();
+  });
+
+  it("says of a terminal kept on the host that it is ended there", async () => {
+    const { app, host, events } = await setup({ address: "reconnect.test" });
+    app.tabs.connectHost(host);
+    const paneId = paneIds(app.workspace.activeTab!.root)[0]!;
+    await waitFor(() => expect(app.workspace.terminal(paneId)?.getStatus().kind).toBe("running"));
+    expect(app.tabs.closingPane(paneId)).toMatchObject({ live: true, kept: false });
+    events[0]!.onAnswered!();
+    expect(app.tabs.closingPane(paneId)).toMatchObject({ live: true, kept: true, away: false });
+    app.hostActions.askDeleteHost(host.id);
+    const dialog = question();
+    await expect
+      .element(
+        dialog.getByText(
+          /Terminals kept on work are ended after .* go on there and Tauminus no longer knows them\./u,
+        ),
+      )
+      .toBeVisible();
+    expect(dialog.getByText(/unverified/u).elements()).toHaveLength(0);
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+
+    events[0]!.onAway!(true);
+    expect(app.tabs.closingPane(paneId)).toMatchObject({ live: true, kept: true, away: true });
+  });
+
+  it("lists a terminal kept on the host that has no tab", async () => {
+    let answer!: (list: LiveSessionView[]) => void;
+    const list = () => new Promise<LiveSessionView[]>((resolve) => (answer = resolve));
+    const { app, host } = await setup({ list });
+    app.hostActions.askDeleteHost(host.id);
+    const dialog = question();
+    const nothing = dialog.getByText(/No open sessions/u);
+    await expect.element(dialog.getByText("Checking for kept terminals…")).toBeVisible();
+    await expect.element(dialog.getByRole("button", { name: "Delete host" })).toBeDisabled();
+    expect(nothing.elements()).toHaveLength(0);
+    answer([keptOn(host.id, "a"), keptOn("another", "b")]);
+    const open = dialog.getByRole("list", { name: "Open on work" });
+    await expect.element(open.getByText("1 session", { exact: true })).toBeVisible();
+    await expect.element(open.getByText("Kept terminal", { exact: true })).toBeVisible();
+    await expect.element(dialog.getByText(/Terminals kept on work are ended after/u)).toBeVisible();
+    await expect.element(dialog.getByRole("button", { name: "Delete host" })).toBeEnabled();
+    expect(nothing.elements()).toHaveLength(0);
+  });
+
+  it("says when the kept terminals could not be checked, and still deletes", async () => {
+    const { app, host } = await setup({ list: () => Promise.reject(new Error("no answer")) });
+    app.hostActions.askDeleteHost(host.id);
+    const dialog = question();
+    await expect
+      .element(dialog.getByText(/Could not check for terminals kept on work: no answer\./u))
+      .toBeVisible();
+    await expect.element(dialog.getByText(/still ends them if it can be reached/u)).toBeVisible();
+    expect(dialog.getByText(/No open sessions/u).elements()).toHaveLength(0);
+    await dialog.getByRole("button", { name: "Delete host" }).click();
+    await waitFor(() => expect(savedLabels(app)).toEqual(["other"]));
+  });
+
+  it("counts a kept terminal with a tab once, and not at all once that tab closed", async () => {
+    let listed: LiveSessionView[] = [];
+    const { app, host, events } = await setup({
+      address: "reconnect.test",
+      list: async () => listed,
+    });
+    app.tabs.connectHost(host);
+    const tab = app.workspace.activeTab!;
+    const paneId = paneIds(tab.root)[0]!;
+    await waitFor(() => expect(app.workspace.terminal(paneId)?.getStatus().kind).toBe("running"));
+    events[0]!.onAnswered!();
+    listed = [keptOn(host.id, app.workspace.terminal(paneId)!.keptSession!)];
+    app.hostActions.askDeleteHost(host.id);
+    const dialog = question();
+    await expect.element(dialog.getByRole("button", { name: "Delete host" })).toBeEnabled();
+    await expect.element(dialog.getByText("1 session", { exact: true })).toBeVisible();
+    expect(dialog.getByText(/Kept terminal/u).elements()).toHaveLength(0);
+    app.workspace.closeTab(tab.id);
+    await expect.element(dialog.getByText(/No open sessions/u)).toBeVisible();
   });
 
   it("deletes with one button when nothing is open on the host", async () => {
@@ -269,9 +374,7 @@ async function withTerminal() {
   const made = await setup();
   expect(made.app.tabs.connectHost(made.host).ok).toBe(true);
   await waitFor(() =>
-    expect(
-      made.app.hostActions.hostImpact(made.host.id, { kind: "ready", transfers: [] }).sessions,
-    ).toHaveLength(1),
+    expect(made.app.hostActions.hostImpact(made.host.id, ...NOTHING_READ).sessions).toHaveLength(1),
   );
   return made;
 }

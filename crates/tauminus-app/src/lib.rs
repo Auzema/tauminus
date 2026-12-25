@@ -24,6 +24,8 @@ mod fill;
 mod forwards;
 mod git_changes;
 pub mod guard_broker;
+pub mod held;
+pub mod held_host;
 #[cfg(any(test, feature = "testing"))]
 pub mod helper_host;
 pub mod history;
@@ -77,7 +79,9 @@ pub use git_changes::{
     CommittedPreview, GitChanges, GitError, MAX_COMMITTED_FILES, ProjectScopeFence, PushResult,
     ScopeFenceGuard,
 };
-pub use host_access::{BookLogins, HostLoginError, LoginSource, PlainStaging, Routed, SshHosts};
+pub use host_access::{
+    BookLogins, HostLoginError, KeptAgent, LoginSource, PlainStaging, Routed, SshHosts,
+};
 pub use hosts::{
     ConfigState, Duplicated, FileImportRow, ForwardEdit, HostBook, HostBookError, IMPORT_GROUP,
     ImportReport, Reading, config_states_in,
@@ -100,8 +104,9 @@ pub use projects::{
 };
 pub use serial::SerialSessions;
 pub use session::{
-    DeviceAccess, DeviceAuthorizer, DeviceSession, DeviceSessionError, RECENT_OUTPUT, ScreenFrame,
-    ScreenSnapshot, SessionConfig, SessionError, SessionLease, SessionManager, SessionSlot,
+    AttachedView, DeviceAccess, DeviceAuthorizer, DeviceSession, DeviceSessionError, FIRST_VIEW,
+    RECENT_OUTPUT, ScreenAbove, ScreenFrame, ScreenSnapshot, SessionConfig, SessionEnd,
+    SessionError, SessionLease, SessionManager, SessionSlot, SessionSummary, ShellMark, ShellState,
     TapKind, TapMaker,
 };
 pub use snippets::{Skipped, SnippetBook, SnippetBookError, startup_text};

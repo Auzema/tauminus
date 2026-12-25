@@ -493,7 +493,7 @@ describe("This computer and the Home project", () => {
     await vi.waitFor(() => expect(local.getStatus().kind).toBe("running"));
     local.type("drop\r");
     await vi.waitFor(() => expect(local.getStatus().kind).toBe("exited"));
-    expect(view.container.textContent).toContain("Process exited");
+    expect(view.container.textContent).toContain("This session was lost");
     expect(
       [...view.container.querySelectorAll("button")].filter((b) =>
         /reconnect|retry|try again/iu.test(b.textContent ?? ""),

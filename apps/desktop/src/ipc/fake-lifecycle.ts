@@ -33,6 +33,8 @@ export class FakeLifecycle implements LifecycleClient {
   trayIconVisible: boolean;
   readonly trayMenu: readonly ("Show" | "Quit")[] = ["Show", "Quit"];
   quitConfirmedCount = 0;
+  /** What the last confirmed quit said of the terminals that go on. */
+  ended: readonly string[] = [];
   quitRequestedCount = 0;
 
   readonly #closeSetting: () => "tray" | "quit";
@@ -105,7 +107,8 @@ export class FakeLifecycle implements LifecycleClient {
     this.#emit({ kind: "quitRequested" });
   }
 
-  async confirmQuit(): Promise<void> {
+  async confirmQuit(end: readonly string[] = []): Promise<void> {
+    this.ended = end;
     this.#hideProbeGeneration += 1;
     this.#pendingHideProbe = undefined;
     this.quitConfirmedCount += 1;

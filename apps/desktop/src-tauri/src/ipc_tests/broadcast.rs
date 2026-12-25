@@ -11,12 +11,12 @@ use tauminus_domain::{SessionKind, SessionMeta};
 use tauri::Manager as _;
 use tauri::ipc::{Channel, InvokeResponseBody};
 
-use super::{SecretFlowCanaries, app, attach_terminal, call, save_password_identity};
+use super::{SecretFlowCanaries, app, attach_terminal, call, output_of, save_password_identity};
 
 fn shared_input(
     app: &tauri::App<tauri::test::MockRuntime>,
-    source: u64,
-    peer: u64,
+    source: &str,
+    peer: &str,
     data: &str,
     epoch: u32,
 ) -> serde_json::Value {
@@ -44,7 +44,7 @@ fn shared_input(
     }
 }
 
-fn input_changed(app: &tauri::App<tauri::test::MockRuntime>, id: u64, epoch: u32) {
+fn input_changed(app: &tauri::App<tauri::test::MockRuntime>, id: &str, epoch: u32) {
     call(
         app,
         "agent_input_changed",
@@ -53,7 +53,7 @@ fn input_changed(app: &tauri::App<tauri::test::MockRuntime>, id: u64, epoch: u32
     .unwrap();
 }
 
-fn write_focused(app: &tauri::App<tauri::test::MockRuntime>, source: u64, data: &str) {
+fn write_focused(app: &tauri::App<tauri::test::MockRuntime>, source: &str, data: &str) {
     let reply = call(app, "session_write", json!({"id": source, "data": data})).unwrap();
     assert!(reply.is_null());
 }
@@ -83,7 +83,7 @@ fn broadcast_writers_receive_public_input_and_only_the_focused_writer_gets_sign_
                     let InvokeResponseBody::Raw(bytes) = body else {
                         panic!("expected terminal bytes");
                     };
-                    send.send(bytes).unwrap();
+                    send.send(output_of(&bytes)).unwrap();
                     Ok(())
                 }),
             )
@@ -103,7 +103,7 @@ fn broadcast_writers_receive_public_input_and_only_the_focused_writer_gets_sign_
             }
             inputs
         });
-        (id.get(), events, screen, received)
+        (id.hex(), events, screen, received)
     };
     let (source, events, screen, source_inputs) = open();
     let (peer, _peer_events, _peer_screen, peer_inputs) = open();
@@ -119,33 +119,33 @@ fn broadcast_writers_receive_public_input_and_only_the_focused_writer_gets_sign_
         canaries.check("broadcast terminal output", &shown);
         assert!(shown == bytes, "unexpected terminal output");
     };
-    for id in [source, peer] {
+    for id in [&source, &peer] {
         input_changed(&app, id, 1);
     }
-    write_focused(&app, source, BEFORE);
+    write_focused(&app, &source, BEFORE);
     assert_eq!(
-        shared_input(&app, source, peer, BEFORE, 1),
+        shared_input(&app, &source, &peer, BEFORE, 1),
         json!({"kind":"allowed"})
     );
 
     show(b"Password: ");
-    input_changed(&app, source, 2);
-    write_focused(&app, source, TYPED);
+    input_changed(&app, &source, 2);
+    write_focused(&app, &source, TYPED);
     assert_eq!(
-        shared_input(&app, source, peer, "public gate control\r", 2),
+        shared_input(&app, &source, &peer, "public gate control\r", 2),
         json!({
             "kind": "skipped", "busy": false, "confirmation": null,
             "reason": "the terminal is asking for a password or another secret"
         })
     );
     show(b"\r\n$ ");
-    input_changed(&app, source, 3);
-    write_focused(&app, source, AFTER);
+    input_changed(&app, &source, 3);
+    write_focused(&app, &source, AFTER);
     assert_eq!(
-        shared_input(&app, source, peer, AFTER, 3),
+        shared_input(&app, &source, &peer, AFTER, 3),
         json!({"kind":"allowed"})
     );
-    for id in [source, peer] {
+    for id in [&source, &peer] {
         call(&app, "session_close", json!({"id":id})).unwrap();
     }
     let (source, peer) = tauri::async_runtime::block_on(async {

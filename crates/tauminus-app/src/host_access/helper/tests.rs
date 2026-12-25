@@ -51,6 +51,29 @@ async fn a_helper_in_its_place_with_this_apps_version_is_verified_once() {
     assert_eq!(version_runs(&hosts), 1, "the verdict was kept");
 }
 
+/// A session goes on with the release that started it. After an update of the
+/// app that is the only one on the host, and it is checked like the newest.
+#[tokio::test]
+async fn an_older_release_is_found_where_it_was_installed() {
+    let hosts = helper_hosts("web").await;
+    let path = hosts.host.install_release("0.0.1");
+    let links: &dyn HostLinks = &*hosts.hosts;
+    assert_eq!(
+        links.helper(&hosts.id, None).await,
+        Err(NoHelper::Absent),
+        "it is not the one this app installs"
+    );
+    let older = links.older_helper(&hosts.id, None, "0.0.1").await;
+    assert_eq!(older, Ok(path.clone()));
+    let other = links.older_helper(&hosts.id, None, "0.0.2").await;
+    assert_eq!(other, Err(NoHelper::Absent));
+
+    let open = |meta: &mut RemoteMetadata| meta.mode = Some(0o100_777);
+    hosts.host.change_path(&path, open);
+    let writable = links.older_helper(&hosts.id, None, "0.0.1").await;
+    assert_eq!(writable, Err(NoHelper::Unusable));
+}
+
 /// A look that began before the host's verdict was forgotten (an install ended
 /// there while the helper was being run) answers its caller and keeps nothing:
 /// the next look asks the host again.

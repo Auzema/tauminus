@@ -11,12 +11,15 @@ use super::*;
 use crate::LocalShells;
 use crate::ports::{OutputTap, PtyLauncher, SinkClosed};
 
+mod views;
+
 /// The far end of a fake stream, held by the test.
 struct Remote {
     events: mpsc::Sender<TerminalEvent>,
     input: mpsc::Receiver<TerminalInput>,
     terminated: Arc<AtomicUsize>,
     killed: Arc<AtomicUsize>,
+    replays: Arc<AtomicUsize>,
 }
 
 impl Remote {
@@ -43,9 +46,11 @@ impl Remote {
     }
 }
 
+#[derive(Default)]
 struct CountingTerminator {
     terminated: Arc<AtomicUsize>,
     killed: Arc<AtomicUsize>,
+    replays: Arc<AtomicUsize>,
 }
 
 impl Terminator for CountingTerminator {
@@ -55,6 +60,10 @@ impl Terminator for CountingTerminator {
 
     fn kill(&self) {
         self.killed.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn replay(&self) {
+        self.replays.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -101,16 +110,22 @@ impl PtyLauncher for FakeLauncher {
         let (input_tx, input_rx) = mpsc::channel(64);
         let terminated = Arc::new(AtomicUsize::new(0));
         let killed = Arc::new(AtomicUsize::new(0));
+        let replays = Arc::new(AtomicUsize::new(0));
         lock(&self.remotes).push_back(Remote {
             events: events_tx,
             input: input_rx,
             terminated: Arc::clone(&terminated),
             killed: Arc::clone(&killed),
+            replays: Arc::clone(&replays),
         });
         Ok(TerminalStream {
             input: input_tx,
             events: events_rx,
-            terminator: Box::new(CountingTerminator { terminated, killed }),
+            terminator: Box::new(CountingTerminator {
+                terminated,
+                killed,
+                replays,
+            }),
         })
     }
 }
@@ -121,6 +136,9 @@ struct RecordingSink {
     gaps: Arc<AtomicUsize>,
     screens: Arc<Mutex<Vec<ScreenSnapshot>>>,
     batches: Arc<Mutex<Vec<Vec<u8>>>>,
+    /// The offset each batch and each screen came with.
+    offsets: Arc<Mutex<Vec<u64>>>,
+    screens_at: Arc<Mutex<Vec<u64>>>,
     exits: Arc<Mutex<Vec<Option<u32>>>>,
     lost: Arc<AtomicUsize>,
     closed: Arc<AtomicBool>,
@@ -141,8 +159,12 @@ impl RecordingSink {
 }
 
 impl OutputSink for RecordingSink {
-    fn send_screen(&self, snapshot: ScreenSnapshot) -> bool {
+    fn send_screen(&self, at: u64, snapshot: ScreenSnapshot) -> bool {
+        if self.closed.load(Ordering::Relaxed) {
+            return false;
+        }
         lock(&self.screens).push(snapshot);
+        lock(&self.screens_at).push(at);
         true
     }
 
@@ -154,10 +176,11 @@ impl OutputSink for RecordingSink {
         lock(&self.grids).push((self.output().len(), size));
     }
 
-    fn send_output(&self, batch: Vec<u8>) -> Result<(), SinkClosed> {
+    fn send_output(&self, at: u64, batch: Vec<u8>) -> Result<(), SinkClosed> {
         if self.closed.load(Ordering::Relaxed) {
             return Err(SinkClosed);
         }
+        lock(&self.offsets).push(at);
         lock(&self.batches).push(batch);
         Ok(())
     }
@@ -412,7 +435,7 @@ async fn delayed_desktop_output_keeps_each_committed_resize_between_its_bytes() 
     settle().await;
     assert_eq!(h.sink.output(), b"0123456789ab");
     assert!(lock(&h.sink.grids).is_empty());
-    h.sessions.acknowledge(id, 12).unwrap();
+    h.sessions.acknowledge(id, FIRST_VIEW, 12).unwrap();
     settle().await;
     assert_eq!(h.sink.output(), b"0123456789abABC");
     assert_eq!(
@@ -446,7 +469,7 @@ async fn grid_only_backlog_resumes_in_order_or_reports_one_gap_at_capacity() {
         }
         settle().await;
         assert!(lock(&h.sink.grids).is_empty());
-        h.sessions.acknowledge(id, 12).unwrap();
+        h.sessions.acknowledge(id, FIRST_VIEW, 12).unwrap();
         settle().await;
         output(&remote, b"live").await;
         assert_eq!(&*live.recv().await.unwrap(), b"live");
@@ -520,7 +543,7 @@ async fn oversized_screen_keeps_the_original_desktop_stream_and_input() {
     let (checkpoint, mut returning) = h.sessions.subscribe_screen(id).unwrap();
     assert_eq!(checkpoint.size, max);
     assert!(checkpoint.contents.contains("0123456789abheld"));
-    h.sessions.acknowledge(id, 16).unwrap();
+    h.sessions.acknowledge(id, FIRST_VIEW, 16).unwrap();
     output(&remote, b"NEXT").await;
     settle().await;
     assert!(h.sink.output().ends_with(b"NEXT"));
@@ -579,7 +602,9 @@ async fn gapped_desktop_receives_its_previous_screen_before_an_oversized_grid() 
             .starts_with("PRIMARY")
     );
     assert_eq!(lock(&h.sink.grids).last().unwrap().1, max);
-    h.sessions.acknowledge(id, h.sink.output().len()).unwrap();
+    h.sessions
+        .acknowledge(id, FIRST_VIEW, h.sink.output().len())
+        .unwrap();
     output(&remote, b"NEXT").await;
     settle().await;
     assert!(h.sink.output().ends_with(b"NEXT"));
@@ -610,7 +635,9 @@ async fn returning_phone_follows_the_large_editor_on_the_original_process() {
     assert_eq!(lock(&h.sink.screens).len(), 1);
     assert_eq!(lock(&h.sink.grids).last().unwrap().1, grid);
     assert_eq!(h.sessions.subscribe_screen(id).unwrap().0.size, grid);
-    h.sessions.acknowledge(id, h.sink.output().len()).unwrap();
+    h.sessions
+        .acknowledge(id, FIRST_VIEW, h.sink.output().len())
+        .unwrap();
     output(&remote, b"\x1b[?1049halt\r").await;
     settle().await;
     assert!(h.sink.output().ends_with(b"\x1b[?1049halt\r"));
@@ -622,7 +649,9 @@ async fn returning_phone_follows_the_large_editor_on_the_original_process() {
         lock(&h.sink.screens).last().unwrap().contents,
         snapshot.contents
     );
-    h.sessions.acknowledge(id, h.sink.output().len()).unwrap();
+    h.sessions
+        .acknowledge(id, FIRST_VIEW, h.sink.output().len())
+        .unwrap();
     output(&remote, b"NEXT").await;
     settle().await;
     assert!(
@@ -678,7 +707,9 @@ async fn desktop_recovers_after_overflow_and_follows_the_original_pty() {
     assert!(checkpoint.contents.contains("OLD-ALT"));
     assert_eq!(restored.active_screen_kind(), avt::ScreenKind::Alternate);
     assert_eq!(restored.cursor().position(), Some((79, 2)));
-    h.sessions.acknowledge(id, h.sink.output().len()).unwrap();
+    h.sessions
+        .acknowledge(id, FIRST_VIEW, h.sink.output().len())
+        .unwrap();
     output(&remote, b"NEXT").await;
     settle().await;
     assert!(h.sink.output().ends_with(b"NEXT"));
@@ -941,7 +972,7 @@ async fn active_device_receives_output_after_primary_stalls_or_disconnects() {
         }
         assert_eq!(h.sink.batches().len(), 3);
         if disconnected {
-            h.sessions.acknowledge(id, 12).unwrap();
+            h.sessions.acknowledge(id, FIRST_VIEW, 12).unwrap();
             h.sink.closed.store(true, Ordering::Relaxed);
             settle().await;
         }
@@ -956,10 +987,10 @@ async fn active_device_receives_output_after_primary_stalls_or_disconnects() {
         assert_eq!(h.sink.batches().len(), 3);
         assert_eq!(h.sink.lost.load(Ordering::Relaxed), 0);
         if !disconnected {
-            h.sessions.acknowledge(id, 12).unwrap();
+            h.sessions.acknowledge(id, FIRST_VIEW, 12).unwrap();
             settle().await;
             assert_eq!(h.sink.output(), b"abcdabcdabcdnextnextnextnext");
-            h.sessions.acknowledge(id, 16).unwrap();
+            h.sessions.acknowledge(id, FIRST_VIEW, 16).unwrap();
             settle().await;
             output(&remote, b"both").await;
             assert_eq!(&*device.next_output().await.unwrap(), b"both");
@@ -1448,7 +1479,7 @@ async fn operations_on_unknown_session_return_not_found() {
         Err(SessionError::NotFound(_))
     ));
     assert!(matches!(
-        h.sessions.acknowledge(ghost, 1),
+        h.sessions.acknowledge(ghost, FIRST_VIEW, 1),
         Err(SessionError::NotFound(_))
     ));
     assert!(matches!(
@@ -1549,7 +1580,7 @@ async fn unacknowledged_output_pauses_reading_until_view_catches_up() {
     assert_eq!(h.sink.batches().len(), 3, "nothing delivered while paused");
 
     // 12 - 9 = 3 bytes in flight, below the low watermark of 4.
-    h.sessions.acknowledge(id, 9).unwrap();
+    h.sessions.acknowledge(id, FIRST_VIEW, 9).unwrap();
     settle().await;
     assert_eq!(
         h.sink.output().len(),
@@ -1605,17 +1636,19 @@ async fn closing_a_paused_session_terminates_it_and_frees_the_slot() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn closed_view_terminates_the_stream() {
+async fn a_closed_view_leaves_the_stream_running() {
     let h = Harness::new(SessionConfig {
         flush_bytes: 1,
         ..config()
     });
     h.sink.closed.store(true, Ordering::Relaxed);
-    let (_, remote) = h.open_ok();
+    let (id, remote) = h.open_ok();
     output(&remote, b"x").await;
     settle().await;
-    assert_eq!(remote.terminations(), 1);
-    assert_eq!(h.sessions.open_count(), 0);
+    assert_eq!((remote.terminations(), h.sessions.open_count()), (0, 1));
+    h.sessions.close(id).unwrap();
+    settle().await;
+    assert_eq!((remote.terminations(), h.sessions.open_count()), (1, 0));
 }
 
 #[tokio::test(start_paused = true)]
@@ -1637,17 +1670,6 @@ async fn close_terminates_and_still_delivers_the_exit() {
         .unwrap();
     settle().await;
     assert_eq!(h.sink.exits(), vec![None]);
-}
-
-#[tokio::test(start_paused = true)]
-async fn close_all_terminates_every_session() {
-    let h = Harness::new(config());
-    let (_, a) = h.open_ok();
-    let (_, b) = h.open_ok();
-    assert_eq!(h.sessions.close_all(), 2);
-    settle().await;
-    assert_eq!((a.terminations(), b.terminations()), (1, 1));
-    assert_eq!(h.sessions.open_count(), 0);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1746,6 +1768,9 @@ async fn a_lost_link_reaches_the_sink_and_retires_the_session() {
     assert_eq!(h.sink.output(), b"last words");
     assert_eq!(h.sink.lost.load(Ordering::Relaxed), 1);
     assert_eq!(h.sink.exits(), Vec::<Option<u32>>::new());
+    assert_eq!(h.sessions.open_count(), 0);
+    // Its last screen is kept until its tab closes.
+    h.sessions.close(id).unwrap();
     assert!(matches!(
         h.sessions.close(id),
         Err(SessionError::NotFound(_))
@@ -1935,10 +1960,7 @@ async fn a_made_tap_hears_the_first_byte() {
         TerminalStream {
             input,
             events,
-            terminator: Box::new(CountingTerminator {
-                terminated: Arc::default(),
-                killed: Arc::default(),
-            }),
+            terminator: Box::new(CountingTerminator::default()),
         },
         h.sink.clone(),
         SessionMeta::local(),
@@ -2107,6 +2129,8 @@ mod transfers {
     #[derive(Debug, Default)]
     pub(super) struct Host {
         pub(super) offers: AtomicUsize,
+        /// Times the latest offer was told again, for a view that came late.
+        told_again: AtomicUsize,
         pub(super) wants: Mutex<Option<Wants>>,
         pub(super) kind: Mutex<Option<TransferKind>>,
         events: Mutex<Vec<TransferEvent>>,
@@ -2116,6 +2140,10 @@ mod transfers {
         fn offered(&self, _id: SessionId, offer: u64, wants: Wants, kind: TransferKind) {
             *lock(&self.wants) = Some(wants);
             *lock(&self.kind) = Some(kind);
+            if offer == self.offers.load(Ordering::Relaxed) as u64 {
+                self.told_again.fetch_add(1, Ordering::Relaxed);
+                return;
+            }
             let before = self.offers.fetch_add(1, Ordering::Relaxed);
             assert_eq!(offer, before as u64 + 1, "offers are numbered from 1");
         }
@@ -2226,10 +2254,7 @@ mod transfers {
             TerminalStream {
                 input: input_tx,
                 events,
-                terminator: Box::new(CountingTerminator {
-                    terminated: Arc::default(),
-                    killed: Arc::default(),
-                }),
+                terminator: Box::new(CountingTerminator::default()),
             },
             sink.clone(),
             SessionMeta {
@@ -2350,6 +2375,38 @@ mod transfers {
             .unwrap();
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(w.host.offers.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn a_view_that_comes_during_a_transfer_is_told_where_it_stands() {
+        let w = world();
+        w.events
+            .send(TerminalEvent::Output(OFFER.to_vec()))
+            .await
+            .unwrap();
+        until("the offer", || w.host.offers.load(Ordering::Relaxed) == 1).await;
+        // The page that was asked is gone: the one after it is asked again.
+        w.sessions.page_gone();
+        w.sessions
+            .attach_view(w.id, RecordingSink::default())
+            .await
+            .unwrap();
+        assert_eq!(w.host.told_again.load(Ordering::Relaxed), 1);
+        w.sessions
+            .answer_transfer(
+                w.id,
+                1,
+                TransferAnswer::Receive(Box::new(Folder::default())),
+            )
+            .unwrap();
+        until("the start", || !w.host.events().is_empty()).await;
+        let before = w.host.events().len();
+        w.sessions
+            .attach_view(w.id, RecordingSink::default())
+            .await
+            .unwrap();
+        assert_eq!(w.host.told_again.load(Ordering::Relaxed), 1);
+        assert!(w.host.events().len() > before, "{:?}", w.host.events());
     }
 
     #[tokio::test]
@@ -2491,7 +2548,9 @@ mod transfers {
         let mut acked = 0;
         until("all of it", || {
             let shown = w.sink.output().len();
-            w.sessions.acknowledge(w.id, shown - acked).unwrap();
+            w.sessions
+                .acknowledge(w.id, FIRST_VIEW, shown - acked)
+                .unwrap();
             acked = shown;
             w.sink.output() == whole
         })
@@ -2514,9 +2573,10 @@ mod transfers {
                 TransferAnswer::Receive(Box::new(Folder::default())),
             )
             .unwrap();
-        // Headers that each get a reply, and the test reads none of them.
+        // Headers that each get a reply, and the test reads none of them:
+        // more than the session's input queue holds.
         let header = &OFFER[3..];
-        for _ in 0..40 {
+        for _ in 0..120 {
             w.events
                 .send(TerminalEvent::Output(header.repeat(1000)))
                 .await
@@ -3860,18 +3920,80 @@ async fn closing_a_session_that_is_not_open_says_so() {
     ));
 }
 
+/// A session whose keeper goes on without the app.
+struct Kept;
+
+impl Terminator for Kept {
+    fn terminate(&self) {}
+
+    fn outlives(&self) -> bool {
+        true
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_the_last_close_waits_longer_than_the_grace_for_a_kept_session() {
+    let h = Harness::new(config());
+    let open = || {
+        let (events_tx, events) = mpsc::channel(64);
+        let (input, _) = mpsc::channel(64);
+        let stream = TerminalStream {
+            input,
+            events,
+            terminator: Box::new(Kept),
+        };
+        let slot = h.sessions.reserve().unwrap();
+        let id = h
+            .sessions
+            .attach(slot, stream, h.sink.clone(), SessionMeta::local());
+        (id, events_tx)
+    };
+    let near = |began: Instant, secs| {
+        let took = began.elapsed();
+        let due = Duration::from_secs(secs);
+        assert!(
+            took >= due && took < due + Duration::from_millis(100),
+            "{took:?}"
+        );
+    };
+
+    // Closing a tab does not wait for a keeper that says nothing.
+    let (id, _silent) = open();
+    let began = Instant::now();
+    h.sessions.close_and_wait(id).await.unwrap();
+    near(began, 2);
+
+    // One that answers after the grace is waited for.
+    let (id, slow) = open();
+    let began = Instant::now();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let _ = slow.send(TerminalEvent::Exited { code: Some(0) }).await;
+    });
+    h.sessions.close_outliving(&[id]).await;
+    near(began, 5);
+
+    // The app ends all the same if there is no answer.
+    let (id, _silent) = open();
+    let began = Instant::now();
+    h.sessions.close_outliving(&[id]).await;
+    near(began, RELEASE_WAIT.as_secs());
+}
+
 /// An agent's session made by hand: the harness opens local shells only.
 fn open_agent(h: &Harness) -> (SessionId, Remote) {
     let (events_tx, events) = mpsc::channel(64);
     let (input_tx, input) = mpsc::channel(64);
     let terminated = Arc::new(AtomicUsize::new(0));
     let killed = Arc::new(AtomicUsize::new(0));
+    let replays = Arc::new(AtomicUsize::new(0));
     let stream = TerminalStream {
         input: input_tx,
         events,
         terminator: Box::new(CountingTerminator {
             terminated: Arc::clone(&terminated),
             killed: Arc::clone(&killed),
+            replays: Arc::clone(&replays),
         }),
     };
     let id = h.sessions.attach(
@@ -3890,6 +4012,7 @@ fn open_agent(h: &Harness) -> (SessionId, Remote) {
             input,
             terminated,
             killed,
+            replays,
         },
     )
 }

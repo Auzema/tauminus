@@ -41,6 +41,7 @@ import {
   TunnelMark,
 } from "@/design/icons.tsx";
 import type { InventoryView, PreflightClient } from "@/ipc/preflight.ts";
+import type { HostTerminalsView, SessionClient } from "@/ipc/sessions.ts";
 import { factText } from "./probe-text.ts";
 
 import { AddHostDialog } from "./AddHostDialog.tsx";
@@ -95,6 +96,38 @@ function HostEnvironment({
             failure,
             nowMs,
           )}
+        </dd>
+      </div>
+    </dl>
+  );
+}
+
+/** Whether what runs on a host needs this app, said in the words of its last terminal. */
+function HostTerminals({ sessions, host }: { sessions: SessionClient; host: string }) {
+  const [view, setView] = useState<HostTerminalsView | null>(null);
+  useEffect(() => {
+    let current = true;
+    void sessions.hostTerminals?.(host).then(
+      (next) => {
+        if (current) setView(next);
+      },
+      (error: unknown) => {
+        console.warn("could not ask whether terminals outlive the app", error);
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [sessions, host]);
+  if (!view) return null;
+  return (
+    <dl>
+      <div>
+        <dt>Terminals</dt>
+        <dd>
+          {view.outlive
+            ? "Go on when the connection drops or Tauminus quits"
+            : `End with the connection: ${view.reason ?? "the host does not keep them"}`}
         </dd>
       </div>
     </dl>
@@ -772,6 +805,13 @@ export function HostToolsDialog({
                         client={shell.preflight}
                         host={host?.id ?? null}
                       />
+                      {host && (
+                        <HostTerminals
+                          key={`terminals ${host.id}`}
+                          sessions={shell.tabs.sessionClient}
+                          host={host.id}
+                        />
+                      )}
                       <dl>
                         <dt>Projects</dt>
                         <dd>

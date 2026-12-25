@@ -26,10 +26,10 @@ interface Route {
   /** The panes the key may reach: none while a maximised tab pauses broadcast. */
   readonly peers: ReadonlyMap<
     PaneId,
-    { session: number | undefined; membership: number | undefined }
+    { session: string | undefined; membership: number | undefined }
   >;
   readonly sourceMembership: number | undefined;
-  readonly sourceSession: number | undefined;
+  readonly sourceSession: string | undefined;
   readonly sourceAdmission?: Promise<boolean>;
   readonly acceptance?: boolean;
   /** The source's output parsed when a completion was accepted: its line. */
@@ -80,7 +80,7 @@ export class BroadcastInput {
   readonly #ready = new WeakMap<
     TerminalController,
     {
-      promise: Promise<number | undefined>;
+      promise: Promise<string | undefined>;
     }
   >();
 
@@ -125,12 +125,28 @@ export class BroadcastInput {
    * shows, and broadcast may come on before it does. Ctrl+C never waits,
    * and drops what did.
    */
-  #broadcastFrom(from: PaneId, data: string): void {
-    if (!typedByUser(data)) return;
+  #broadcastFrom(from: PaneId, data: string, route?: Route): void {
+    if (typedByUser(data)) this.#route(from, data, route ?? this.#typedRoute(from));
+  }
+
+  #typedRoute(from: PaneId): Route {
     const { reached, paused } = this.#reachOf(from);
     // Panes a maximised tab hides miss this key: the restore says so.
     if (paused) for (const pane of reached) this.#missed.add(pane);
-    this.#route(from, data, this.#inputRoute(from, paused ? [] : reached));
+    return this.#inputRoute(from, paused ? [] : reached);
+  }
+
+  /**
+   * For a key that `from` types only once its session is shown: sends it then,
+   * to the panes it could reach when it was typed.
+   */
+  #broadcastLater(from: PaneId): (data: string) => void {
+    const route = this.#typedRoute(from);
+    return (data) => {
+      const sourceSession = this.#app.workspace.terminal(from)?.sessionId;
+      // Mouse reports wait like keys do, and belong to this pane only.
+      this.#broadcastFrom(from, data, { ...route, sourceSession });
+    };
   }
 
   #inputRoute(from: PaneId, peers: readonly PaneId[], acceptance = false): Route {
@@ -426,7 +442,7 @@ export class BroadcastInput {
    * stream cannot send its result after a reconnect.
    */
   startupOn(controller: TerminalController, hostId: string): void {
-    const ready = deferred<number | undefined>();
+    const ready = deferred<string | undefined>();
     this.#ready.set(controller, ready);
     const snippets = this.#app.snippets;
     let started = false;
@@ -529,6 +545,7 @@ export class BroadcastInput {
         this.#route(paneId, data, { ...route, sourceAdmission: validated });
         return sourceAdmission;
       },
+      () => this.#broadcastLater(paneId),
     );
   }
 
@@ -541,7 +558,7 @@ export class BroadcastInput {
     return this.#startupTyped.get(pane) === false;
   }
 
-  readyFor(pane: TerminalController): Promise<number | undefined> | undefined {
+  readyFor(pane: TerminalController): Promise<string | undefined> | undefined {
     return this.#ready.get(pane)?.promise;
   }
 }

@@ -135,6 +135,27 @@ fn split(children: Vec<PaneTree>) -> PaneTree {
     }
 }
 
+/// Its sessions end while the page still runs, and close their tabs there.
+#[tokio::test]
+async fn nothing_changes_the_workspace_once_the_app_ends() {
+    let rig = rig().await;
+    let with = |tabs: Vec<_>| WorkspaceDoc {
+        tabs,
+        active_tab: Some("t1".into()),
+        selections: vec![],
+    };
+    let doc = with(vec![
+        tab("t1", "home", local()),
+        tab("t2", "alpha", local()),
+    ]);
+    rig.workspaces.save(doc.clone()).unwrap();
+    rig.workspaces.close().await.unwrap();
+    let fewer = with(vec![tab("t1", "home", local())]);
+    rig.workspaces.save(fewer).unwrap();
+    rig.workspaces.flush().await.unwrap();
+    assert_eq!(rig.workspaces.load().await.unwrap().doc, doc);
+}
+
 #[tokio::test]
 async fn a_saved_workspace_loads_back_as_it_was() {
     let rig = rig().await;
@@ -157,6 +178,13 @@ async fn a_saved_workspace_loads_back_as_it_was() {
     assert_eq!(loaded.doc, doc);
     assert_eq!(loaded.missing_hosts.len(), 0);
     assert_eq!(loaded.unreadable_tabs.len(), 0);
+    // A page that loads again in the same run had these tabs open.
+    assert!(loaded.current && loaded.again);
+    let next = Workspaces::new(rig.state.clone(), Arc::new(TableCodec::default()), None);
+    let first = next.load().await.unwrap();
+    assert!(!first.current && !first.again);
+    let second = next.load().await.unwrap();
+    assert!(!second.current && second.again);
 }
 
 #[tokio::test]

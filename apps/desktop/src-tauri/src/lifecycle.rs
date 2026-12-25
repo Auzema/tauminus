@@ -1345,6 +1345,10 @@ fn spawn_linux_tray_monitor<R: Runtime>(app: AppHandle<R>) {
 pub(crate) fn restore_main_window<R: Runtime>(app: &AppHandle<R>) {
     let state = app.state::<LifecycleState>();
     state.with_window_transition(|| {
+        if state.is_quitting() {
+            // It is hidden while the last terminals end.
+            return;
+        }
         state.invalidate_hide_probes();
         if let Some(window) = app.get_webview_window("main") {
             let _ = window.unminimize();
@@ -1518,6 +1522,10 @@ pub(crate) fn on_app_menu_event<R: Runtime>(app: &AppHandle<R>, event: &MenuEven
 pub(crate) fn request_quit_with_restore<R: Runtime>(app: &AppHandle<R>) {
     let state = app.state::<LifecycleState>();
     state.with_window_transition(|| {
+        if state.is_quitting() {
+            // It is hidden while the last terminals end.
+            return;
+        }
         state.invalidate_hide_probes();
         if let Some(window) = app.get_webview_window("main") {
             let _ = window.unminimize();
@@ -1619,10 +1627,17 @@ pub(crate) fn handle_close_request<R: Runtime>(app: &AppHandle<R>, window: &Webv
 
 /// Flushes the workspace through `CloseGate` and destroys the main window to exit.
 pub(crate) fn flush_and_quit<R: Runtime>(app: AppHandle<R>) {
-    quit_with(app, |app| app.exit(0));
+    quit_with(app, None, |app| app.exit(0));
 }
 
-fn quit_with<R: Runtime>(app: AppHandle<R>, exit: impl FnOnce(AppHandle<R>) + Send + 'static) {
+/// Something that has to be over before the app ends.
+type Last = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
+
+fn quit_with<R: Runtime>(
+    app: AppHandle<R>,
+    last: Option<Last>,
+    exit: impl FnOnce(AppHandle<R>) + Send + 'static,
+) {
     let _ = app.state::<LifecycleState>().begin_quit();
     let Some(asked) = app.state::<workspaces::CloseGate>().begin() else {
         return;
@@ -1635,11 +1650,22 @@ fn quit_with<R: Runtime>(app: AppHandle<R>, exit: impl FnOnce(AppHandle<R>) + Se
         }
         if let workspaces::WorkspacesState::Ready(workspaces) =
             &*app.state::<workspaces::WorkspacesState>()
-            && let Err(error) = workspaces.flush().await
+            && let Err(error) = workspaces.close().await
         {
             tracing::warn!(%error, "the workspace could not be saved");
         }
-        if let Some(window) = app.get_webview_window("main")
+        let window = app.get_webview_window("main");
+        if let Some(last) = last {
+            // The process ends with its last window, so that one only hides
+            // until this is over.
+            if let Some(window) = &window
+                && let Err(error) = window.hide()
+            {
+                tracing::warn!(%error, "the window could not be hidden");
+            }
+            last.await;
+        }
+        if let Some(window) = window
             && let Err(error) = window.destroy()
         {
             tracing::warn!(%error, "the window could not be closed");
@@ -1761,8 +1787,15 @@ pub(crate) fn app_quit_request<R: Runtime>(app: AppHandle<R>) {
 
 #[tauri::command]
 #[specta::specta]
-pub(crate) fn app_quit_confirm<R: Runtime>(app: AppHandle<R>) {
-    flush_and_quit(app);
+pub(crate) fn app_quit_confirm<R: Runtime>(app: AppHandle<R>, end: Vec<crate::ipc::SessionHandle>) {
+    // Only those the question named. Another one goes on.
+    let end: Vec<_> = end.into_iter().map(Into::into).collect();
+    let last = (!end.is_empty()).then(|| {
+        let sessions = app.state::<std::sync::Arc<tauminus_app::SessionManager>>();
+        let sessions = std::sync::Arc::clone(&sessions);
+        Box::pin(async move { sessions.close_outliving(&end).await }) as Last
+    });
+    quit_with(app, last, |app| app.exit(0));
 }
 
 #[cfg(test)]
@@ -1872,7 +1905,9 @@ mod tests {
         let (finished, exited) = std::sync::mpsc::channel();
         // The mock runtime does not implement process exit. Read the disk at
         // the exit boundary, after the real Quit gate and window shutdown.
-        quit_with(app.handle().clone(), move |_| finished.send(()).unwrap());
+        quit_with(app.handle().clone(), None, move |_| {
+            finished.send(()).unwrap();
+        });
         exited.recv_timeout(Duration::from_secs(8)).unwrap();
         drop(app);
         let saved = tauri::async_runtime::block_on(open().load()).unwrap().doc;
@@ -1881,6 +1916,46 @@ mod tests {
             tauminus_domain::workspace::PaneTree::Pane { launch: tauminus_domain::workspace::PaneLaunch::Host {
                 host, ..
             }, .. } if host == "dev-box")));
+    }
+
+    /// The event loop ends with the last window, and the process with it.
+    #[test]
+    fn the_window_stays_until_the_kept_terminals_ended() {
+        use tauri::Manager as _;
+        use tauri::test::{mock_builder, mock_context, noop_assets};
+
+        let app = mock_builder()
+            .manage(LifecycleState::default())
+            .manage(workspaces::CloseGate::default())
+            .manage(workspaces::WorkspacesState::Unavailable("none".into()))
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        tauri::WebviewWindowBuilder::new(&app, "main", tauri::WebviewUrl::default())
+            .build()
+            .unwrap();
+        let (channel, seen) = capture_channel();
+        let lifecycle = app.state::<LifecycleState>();
+        lifecycle.set_channel(channel);
+        lifecycle.set_in_tray(true);
+        let there = |app: &AppHandle<_>| app.get_webview_window("main").is_some();
+        let (say, said) = std::sync::mpsc::channel();
+        let (handle, ending) = (app.handle().clone(), say.clone());
+        let last = Box::pin(async move {
+            ending.send(("ending", there(&handle))).unwrap();
+            // A second launch or the tray does not bring it back.
+            restore_main_window(&handle);
+            request_quit_with_restore(&handle);
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            ending.send(("ended", there(&handle))).unwrap();
+        });
+        quit_with(app.handle().clone(), Some(last), move |app| {
+            say.send(("exit", there(&app))).unwrap();
+        });
+        let next = || said.recv_timeout(Duration::from_secs(8)).unwrap();
+        assert_eq!(next(), ("ending", true));
+        assert_eq!(next(), ("ended", true));
+        assert_eq!(next().0, "exit");
+        assert_eq!(seen.lock().unwrap().len(), 0);
     }
 
     fn capture_channel() -> (Channel<LifecycleEvent>, Arc<Mutex<Vec<LifecycleEvent>>>) {

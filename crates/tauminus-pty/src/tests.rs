@@ -124,7 +124,9 @@ async fn collect_until_exit(events: &mut mpsc::Receiver<TerminalEvent>) -> (Vec<
                 Some(TerminalEvent::Exited { code }) => return code,
                 Some(TerminalEvent::Closed) => return None,
                 Some(TerminalEvent::Lost) => panic!("a local shell has no connection to lose"),
-                Some(TerminalEvent::Resized(_)) => {}
+                Some(
+                    TerminalEvent::Resized(_) | TerminalEvent::Repaint(_) | TerminalEvent::Away(_),
+                ) => {}
                 None => panic!("event channel closed before exit"),
             }
         }
@@ -283,7 +285,7 @@ mod unix {
 
     struct Desktop;
     impl OutputSink for Desktop {
-        fn send_output(&self, _: Vec<u8>) -> Result<(), SinkClosed> {
+        fn send_output(&self, _: u64, _: Vec<u8>) -> Result<(), SinkClosed> {
             Ok(())
         }
         fn send_exit(&self, _: Option<u32>) {}
@@ -1174,7 +1176,11 @@ mod windows {
                     Some(TerminalEvent::Exited { code }) => return code,
                     Some(TerminalEvent::Closed) => return None,
                     Some(TerminalEvent::Lost) => panic!("a local shell has no connection to lose"),
-                    Some(TerminalEvent::Resized(_)) => {}
+                    Some(
+                        TerminalEvent::Resized(_)
+                        | TerminalEvent::Repaint(_)
+                        | TerminalEvent::Away(_),
+                    ) => {}
                     None => panic!("event channel closed before exit"),
                 }
             }

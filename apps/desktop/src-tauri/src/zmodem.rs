@@ -133,26 +133,22 @@ fn number(bytes: u64) -> f64 {
 
 impl TransferHost for Transfers {
     fn offered(&self, id: SessionId, offer: u64, wants: Wants, kind: TransferKind) {
-        if let Ok(session) = SessionHandle::try_from(id) {
-            self.send(ZmodemView::Offered {
-                session,
-                offer: number(offer),
-                wants: match wants {
-                    Wants::Receive => Direction::Receive,
-                    Wants::Send => Direction::Send,
-                },
-                protocol: match kind {
-                    TransferKind::Zmodem => TransferProtocolView::Zmodem,
-                    TransferKind::Trzsz => TransferProtocolView::Trzsz,
-                },
-            });
-        }
+        self.send(ZmodemView::Offered {
+            session: id.into(),
+            offer: number(offer),
+            wants: match wants {
+                Wants::Receive => Direction::Receive,
+                Wants::Send => Direction::Send,
+            },
+            protocol: match kind {
+                TransferKind::Zmodem => TransferProtocolView::Zmodem,
+                TransferKind::Trzsz => TransferProtocolView::Trzsz,
+            },
+        });
     }
 
     fn event(&self, id: SessionId, event: TransferEvent) {
-        let Ok(session) = SessionHandle::try_from(id) else {
-            return;
-        };
+        let session = SessionHandle::from(id);
         self.send(match event {
             TransferEvent::Started { folder } => ZmodemView::Started { session, folder },
             TransferEvent::File { name, size } => ZmodemView::File {

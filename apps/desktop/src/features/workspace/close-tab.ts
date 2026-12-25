@@ -11,8 +11,16 @@ export interface ClosingPane {
   readonly spec: SessionSpec | undefined;
   /** Whether a session runs or starts in it. */
   readonly live: boolean;
+  /** It shows a session, whatever its tab was saved as. */
+  readonly running?: boolean;
+  /** Its session is yet to be shown, and closing it ends that. */
+  readonly seeking?: boolean;
   /** A lost pane can still have screen contents worth keeping. */
   readonly cached?: boolean;
+  /** A holder on the host keeps it, so closing ends its process there. */
+  readonly kept?: boolean;
+  /** Its host is out of reach: a kept process ends once that is back. */
+  readonly away?: boolean;
 }
 
 /** What the question closes: a whole tab, or one pane of it. */
@@ -61,6 +69,21 @@ function effectOf(pane: ClosingPane, what: Closing): PaneEffect | undefined {
     return { line: `Closing this ${what} discards its cached terminal screen.`, ends: false };
   }
   if (!pane.live) return undefined;
+  const { spec } = pane;
+  if (pane.seeking) {
+    return {
+      line: `A terminal that still runs comes back here. Closing the ${what} ends its process.`,
+      ends: true,
+    };
+  }
+  if (pane.kept && (spec?.kind === "host" || (spec?.kind === "plain-agent" && spec.hostId))) {
+    const name = spec.kind === "host" ? "a terminal" : "an agent";
+    const when = pane.away ? " once the host can be reached" : "";
+    return {
+      line: `This is ${name} kept on its host. Closing the ${what} ends its process${when}.`,
+      ends: true,
+    };
+  }
   switch (pane.spec?.kind) {
     case undefined:
     case "local":
@@ -94,7 +117,10 @@ function effectOf(pane: ClosingPane, what: Closing): PaneEffect | undefined {
       };
     case "unavailable":
     default:
-      return undefined;
+      // The saved tab does not say what it had, but its session is here.
+      return pane.running
+        ? { line: `Something still runs here. Closing the ${what} ends its process.`, ends: true }
+        : undefined;
   }
 }
 

@@ -134,6 +134,32 @@ describe("closeImpact", () => {
     expect(closeImpact([{ spec: remoteAgent, live: false }]).ask).toBe(false);
   });
 
+  it.each([
+    [{ kind: "host", hostId: "h", label: "web", target: null }, "a terminal"],
+    [{ kind: "plain-agent", label: "Codex", hostId: "h", hostLabel: "web" }, "an agent"],
+  ] satisfies [SessionSpec, string][])(
+    "says that closing one kept on its host ends it there",
+    (spec, name) => {
+      expect(closeImpact([{ spec, live: true, kept: true }])).toEqual({
+        ask: true,
+        ends: true,
+        endsSession: false,
+        closesPort: false,
+        lines: [`This is ${name} kept on its host. Closing the tab ends its process.`],
+      });
+      expect(closeImpact([{ spec, live: true, kept: true, away: true }], "pane").lines).toEqual([
+        `This is ${name} kept on its host. Closing the pane ends its process once the host can be reached.`,
+      ]);
+    },
+  );
+
+  it("says of a kept local terminal what it says of any local shell", () => {
+    const spec: SessionSpec = { kind: "local", project: "home" };
+    expect(closeImpact([{ spec, live: true, kept: true }])).toEqual(
+      closeImpact([{ spec, live: true }]),
+    );
+  });
+
   const remote: SessionSpec[] = [
     { kind: "host", hostId: "h", label: "web", target: null },
     { kind: "plain-agent", label: "Codex", hostId: "h", hostLabel: "web" },
@@ -165,6 +191,19 @@ describe("closeImpact", () => {
       saved: { kind: "local" },
     };
     expect(closeImpact([{ spec: unavailable, live: true }]).ask).toBe(false);
+    // Whether it is there shows soon, and closing it now would end it.
+    for (const spec of [unavailable, { kind: "local", project: "home" } as const])
+      expect(closeImpact([{ spec, live: true, seeking: true }])).toMatchObject({
+        ask: true,
+        ends: true,
+        lines: ["A terminal that still runs comes back here. Closing the tab ends its process."],
+      });
+    // Its session was found although the tab does not say what it had.
+    expect(closeImpact([{ spec: unavailable, live: true, running: true }])).toMatchObject({
+      ask: true,
+      ends: true,
+      lines: ["Something still runs here. Closing the tab ends its process."],
+    });
   });
 });
 

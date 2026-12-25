@@ -1,10 +1,11 @@
 use super::{Observation, Observer};
-use crate::parser::Function;
-use crate::{Line, Operation, Terminal};
+use crate::parser::{EdScope, Function};
+use crate::{Cell, Line, Operation, ScreenKind, Terminal};
 
 /// Plain text from primary-buffer eviction and final retained content.
 /// ED2-cleared content follows the normal history path, including editable prompts.
-/// Hard reset (RIS) finishes retained primary text before clearing the terminal.
+/// Hard reset (RIS) finishes retained primary text before clearing the terminal,
+/// and ED3 takes the scrollback it is about to drop.
 #[derive(Default)]
 pub struct Transcript {
     pending: String,
@@ -36,7 +37,9 @@ impl Transcript {
     }
 
     fn push(&mut self, line: &Line) {
-        self.pending.extend(line.chars());
+        let cells = line.joined_cells().iter();
+        self.pending
+            .extend(cells.filter(|cell| cell.width() != 0).flat_map(Cell::chars));
 
         if !line.is_wrapped() {
             self.ready.push(self.pending.trim_end().to_owned());
@@ -49,8 +52,18 @@ impl Observer for Transcript {
     type Output = Vec<String>;
 
     fn before(&mut self, context: &mut Observation<'_>, operation: &Operation) {
-        if matches!(operation, Operation::Function(Function::Ris)) {
-            self.finish_primary(context.terminal());
+        let terminal = context.terminal();
+        match operation {
+            Operation::Function(Function::Ris) => self.finish_primary(terminal),
+            Operation::Function(Function::Ed(EdScope::SavedLines))
+                if terminal.active_screen_kind() == ScreenKind::Primary =>
+            {
+                let screen = terminal.primary_screen();
+                for line in screen.all_lines().take(terminal.scrollback_len()) {
+                    self.push(line);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -269,18 +282,24 @@ mod tests {
     }
 
     #[test]
-    fn ed2_after_explicit_scrolling_preserves_each_row_once() {
-        for limit in [Some(0), Some(1), Some(10), None] {
-            let mut terminal = Terminal::with_scrollback(12, 6, limit).unwrap();
-            let mut transcript = Transcript::new();
+    fn ed2_after_scrolling_preserves_each_row_once() {
+        for (scroll, expected) in [
+            // SU drops the rows, as in xterm.js. A line feed keeps them.
+            ("\x1b[2S", &["$ draft", "$ new"][..]),
+            ("\x1b[6;1H\n\n", &["one", "two", "$ draft", "$ new"]),
+        ] {
+            for limit in [Some(0), Some(1), Some(10), None] {
+                let mut terminal = Terminal::with_scrollback(12, 6, limit).unwrap();
+                let mut transcript = Transcript::new();
 
-            let mut lines = terminal.feed_with(
-                "one\r\ntwo\r\n$ draft\x1b[2S\x1b[2A\x1b[H\x1b[2J$ new",
-                &mut transcript,
-            );
+                let mut lines = terminal.feed_with(
+                    format!("one\r\ntwo\r\n$ draft{scroll}\x1b[H\x1b[2J$ new"),
+                    &mut transcript,
+                );
 
-            lines.extend(transcript.finish(&terminal));
-            assert_eq!(lines, ["one", "two", "$ draft", "$ new"]);
+                lines.extend(transcript.finish(&terminal));
+                assert_eq!(lines, expected);
+            }
         }
     }
 

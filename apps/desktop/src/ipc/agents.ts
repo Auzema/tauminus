@@ -60,13 +60,13 @@ export interface AgentsClient {
   /** Reads the record attached to this exact terminal stream at dispatch. */
   gateInput(
     this: void,
-    session: number,
+    session: string,
     confirmed: AgentInputConfirmationView | null,
   ): AgentInputGateView | Promise<AgentInputGateView>;
   /** Checks an explicit user send into the agent attached to `session`. */
   gateUserSend(
     this: void,
-    session: number,
+    session: string,
     offerConfirmation?: boolean,
   ): AgentInputGateView | Promise<AgentInputGateView>;
   /** Sends the agent CLI's cancel key: the user asked to stop the turn. */

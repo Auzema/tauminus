@@ -21,7 +21,7 @@ const BODY: &str = "printf 'report:%s\\n' '{{label}}' > report.txt && cat report
 const READY: &str = "ready\n";
 const REPORT: &str = "report:December\n";
 
-fn report_shell(app: &App<MockRuntime>, folder: &Path) -> (u64, Receiver<Vec<u8>>) {
+fn report_shell(app: &App<MockRuntime>, folder: &Path) -> (String, Receiver<Vec<u8>>) {
     // Suppress the tty's input echo so only executing the snippet can produce the receipt.
     let shell = LocalShell {
         program: Some("/usr/bin/env".into()),
@@ -42,17 +42,19 @@ fn report_shell(app: &App<MockRuntime>, folder: &Path) -> (u64, Receiver<Vec<u8>
             let InvokeResponseBody::Raw(bytes) = message else {
                 panic!("expected raw pane output");
             };
-            let _ = tx.send(bytes);
+            let _ = tx.send(crate::ipc_tests::output_of(&bytes));
             Ok(())
         }),
         Channel::new(|_| Ok(())),
+        app.state::<std::sync::Arc<tauminus_app::SessionManager>>()
+            .page(),
     );
     let shells = app.state::<LocalShells>().inner().clone();
     let open = tauri::async_runtime::spawn_blocking(move || {
         shells.open(&shell, TerminalSize::new(80, 24).unwrap(), sink)
     });
     let session = tauri::async_runtime::block_on(open).unwrap().unwrap();
-    (session.get(), rx)
+    (session.hex(), rx)
 }
 
 fn expect_pane_output(output: &Receiver<Vec<u8>>, expected: &str) {
@@ -65,7 +67,7 @@ fn expect_pane_output(output: &Receiver<Vec<u8>>, expected: &str) {
     assert_eq!(received, expected.as_bytes());
 }
 
-fn run_report_snippet(app: &App<MockRuntime>, session: u64) {
+fn run_report_snippet(app: &App<MockRuntime>, session: &str) {
     let library = call(
         app,
         "snippet_save",
@@ -144,7 +146,7 @@ fn saved_snippet_output_reaches_the_recording_export() {
     assert_eq!(rows[0]["session"], session);
     assert_eq!(rows[0]["recording"]["id"], id);
 
-    run_report_snippet(&app, session);
+    run_report_snippet(&app, &session);
     expect_pane_output(&pane, REPORT);
     assert_eq!(
         std::fs::read(folder.join("report.txt")).unwrap(),

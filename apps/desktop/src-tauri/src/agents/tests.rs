@@ -428,7 +428,7 @@ pub(super) mod runtime {
     pub(crate) struct Quiet;
 
     impl OutputSink for Quiet {
-        fn send_output(&self, _batch: Vec<u8>) -> Result<(), SinkClosed> {
+        fn send_output(&self, _: u64, _batch: Vec<u8>) -> Result<(), SinkClosed> {
             Ok(())
         }
         fn send_exit(&self, _code: Option<u32>) {}
@@ -751,12 +751,12 @@ pub(super) mod runtime {
         }
     }
 
-    /// The view is gone: the terminal, the process and the row go with it.
+    /// The page is gone, not the agent: its row leaves with its process only.
     #[test]
-    fn a_view_that_refuses_output_removes_the_row_through_the_real_pump() {
+    fn a_view_that_refuses_output_keeps_the_row_until_the_agent_ends() {
         struct Refuses;
         impl OutputSink for Refuses {
-            fn send_output(&self, _batch: Vec<u8>) -> Result<(), SinkClosed> {
+            fn send_output(&self, _: u64, _batch: Vec<u8>) -> Result<(), SinkClosed> {
                 Err(SinkClosed)
             }
             fn send_exit(&self, _code: Option<u32>) {}
@@ -766,11 +766,22 @@ pub(super) mod runtime {
         wait_for(&events, |seen| !seen.is_empty());
         let agent = open_agent(&app, &web(), AgentCli::ClaudeCode, None, Refuses);
         let key = json!(agent.view());
-        agent.shows("hello\r\n");
-        wait_for(&events, |seen| {
+        let removed = |seen: &[Value]| {
             seen.iter()
                 .any(|e| e["kind"] == "removed" && e["key"] == key)
+        };
+        agent.shows("hello\r\n");
+        // A report it prints once nobody looks still reaches its row.
+        agent.shows("\u{1b}]7501;state=idle:app=claude-code\u{1b}\\");
+        wait_for(&events, |seen| {
+            seen.iter().any(|e| e["row"]["activity"] == "idle")
         });
+        assert!(!removed(&events.lock().unwrap()));
+        agent
+            .output
+            .try_send(TerminalEvent::Exited { code: Some(0) })
+            .unwrap();
+        wait_for(&events, |seen| removed(seen));
     }
 
     #[test]

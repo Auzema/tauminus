@@ -25,7 +25,7 @@ import { FIRST_REPLY, FIRST_REPLY_MS } from "./test-support.ts";
 class FakeSessions implements SessionClient {
   events: SessionEvents | undefined;
   session = {
-    id: 1,
+    id: "1",
     write: vi.fn<TerminalSession["write"]>(async () => {}),
     writeBytes: vi.fn<TerminalSession["writeBytes"]>(async () => {}),
     resize: vi.fn<TerminalSession["resize"]>(async () => {}),

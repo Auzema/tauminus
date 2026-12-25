@@ -33,7 +33,7 @@ function paneSnapshotKey(workspace: Workbench["workspace"], ids: readonly PaneId
           : status.kind === "failed"
             ? status.message
             : "";
-      return `${id}:${terminal.title}:${terminal.spec.kind}:${status.kind}:${extra}`;
+      return `${id}:${terminal.title}:${terminal.spec.kind}:${status.kind}:${extra}:${String(terminal.outlivesApp)}`;
     })
     .join("\u0000");
 }
@@ -50,6 +50,7 @@ function readPanes(
       label: terminal ? terminal.title || terminal.defaultTitle : "Terminal",
       spec: terminal?.spec,
       status: terminal?.getStatus(),
+      outlivesApp: terminal?.outlivesApp,
     };
   });
 }

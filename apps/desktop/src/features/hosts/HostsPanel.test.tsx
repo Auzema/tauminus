@@ -567,7 +567,7 @@ describe("phone terminal with a saved host", () => {
           if (spec.kind !== "telnet") return client.open(spec, size, events);
           phone = events;
           return {
-            id: 42,
+            id: "42",
             async write() {},
             async writeBytes() {},
             async acknowledge() {},
@@ -602,7 +602,7 @@ describe("phone terminal with a saved host", () => {
       expect(pane.terminal.buffer.active.getLine(0)?.translateToString(true)).toBe("OLD-ALT");
       expect(pane.terminal.buffer.active.getLine(2)?.getCell(109)?.getChars()).toBe("");
       expect(pane.terminal.buffer.active.type).toBe("alternate");
-      expect(pane.sessionId).toBe(42);
+      expect(pane.sessionId).toBe("42");
       await expect.element(view.getByText(/Screen out of sync/)).not.toBeInTheDocument();
     } finally {
       await page.viewport(1200, 760);
@@ -625,7 +625,7 @@ describe("phone terminal with a saved host", () => {
           startup = events;
           await pending;
           return {
-            id: 1,
+            id: "1",
             async write(data) {
               writes.push(data);
             },
@@ -686,7 +686,7 @@ describe("phone terminal with a saved host", () => {
           const received: string[] = [];
           writes.push(received);
           return {
-            id: streams.length,
+            id: String(streams.length),
             async write(data) {
               received.push(data);
             },
@@ -729,7 +729,7 @@ describe("phone terminal with a saved host", () => {
       pane.terminal.input("while lost", true);
       expect(writes).toEqual([["before"]]);
       pane.retry();
-      await expect.poll(() => pane.sessionId).toBe(2);
+      await expect.poll(() => pane.sessionId).toBe("2");
       await expect.element(waiting).not.toBeInTheDocument();
       pane.terminal.input("after retry", true);
       await expect.poll(() => writes[1]?.join("")).toBe("after retry");

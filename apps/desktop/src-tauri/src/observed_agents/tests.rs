@@ -157,6 +157,7 @@ fn the_fixtures_cover_the_four_cases_in_order() {
 
 #[test]
 fn a_badge_carries_a_session_and_a_product_only() {
+    const SIX: &str = "00000000000000000000000000000006";
     let all = fixtures();
     let badge = serde_json::to_value(&all[4]).unwrap();
     let kinds: Vec<&str> = badge["changes"]
@@ -168,15 +169,15 @@ fn a_badge_carries_a_session_and_a_product_only() {
     assert_eq!(kinds, ["badge", "badge", "upsert", "removed", "badge"]);
     assert_eq!(
         badge["changes"][0],
-        json!({ "kind": "badge", "seq": 1, "sessionId": 6, "cliId": "gemini-cli" })
+        json!({ "kind": "badge", "seq": 1, "sessionId": SIX, "cliId": "gemini-cli" })
     );
     assert_eq!(
         badge["changes"][1],
-        json!({ "kind": "badge", "seq": 2, "sessionId": 6, "cliId": null })
+        json!({ "kind": "badge", "seq": 2, "sessionId": SIX, "cliId": null })
     );
     assert_eq!(
         badge["end"]["badges"],
-        json!([{ "sessionId": 6, "cliId": "opencode" }])
+        json!([{ "sessionId": SIX, "cliId": "opencode" }])
     );
 }
 
@@ -440,7 +441,11 @@ impl tauminus_app::ports::Terminator for Rooted {
 struct Quiet;
 
 impl tauminus_app::ports::OutputSink for Quiet {
-    fn send_output(&self, _batch: Vec<u8>) -> Result<(), tauminus_app::ports::SinkClosed> {
+    fn send_output(
+        &self,
+        _at: u64,
+        _batch: Vec<u8>,
+    ) -> Result<(), tauminus_app::ports::SinkClosed> {
         Ok(())
     }
 

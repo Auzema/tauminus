@@ -20,6 +20,7 @@ mod format;
 pub mod guard_records;
 pub mod history;
 mod history_backend;
+mod host_sessions;
 pub mod interchange;
 mod keychain;
 mod layout;
@@ -38,6 +39,7 @@ mod workspaces;
 
 pub use command_outputs::FileOutputStore;
 pub use history_backend::FileHistoryBackend;
+pub use host_sessions::HostSessionFiles;
 pub use keychain::OsKeychain;
 pub use layout::JsonLayouts;
 pub use recordings::FileRecordingStore;

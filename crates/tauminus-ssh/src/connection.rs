@@ -16,7 +16,7 @@ use russh::client::{Handle, Msg};
 use russh::{Channel, ChannelMsg, Disconnect};
 use tauminus_app::ports::{
     BoxFuture, ConnectError, ControlChannel, ForwardHandle, ProjectFs, QueueFence, SftpPort,
-    SshConnection, SshLink, TerminalStream, TunnelError,
+    SocketError, SshConnection, SshLink, TerminalStream, TunnelError,
 };
 use tauminus_domain::{Encoding, Forward, HostPath, SessionOptions, TerminalSize};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot, watch};
@@ -465,6 +465,20 @@ impl ControlChannel for Session {
 }
 
 impl SshConnection for Connection {
+    fn open_socket<'a>(
+        &'a self,
+        path: &'a str,
+    ) -> BoxFuture<'a, Result<Box<dyn tauminus_app::held::Duplex>, SocketError>> {
+        Box::pin(crate::held::socket(self.lease(), path))
+    }
+
+    fn open_pipe<'a>(
+        &'a self,
+        command: &'a str,
+    ) -> BoxFuture<'a, Result<Box<dyn tauminus_app::held::Duplex>, ConnectError>> {
+        Box::pin(crate::held::command(self.lease(), command))
+    }
+
     fn link(&self) -> Option<&dyn SshLink> {
         Some(self)
     }

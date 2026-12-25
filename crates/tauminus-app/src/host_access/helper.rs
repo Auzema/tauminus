@@ -66,6 +66,7 @@ use tauminus_domain::agent_journal::{
 use tauminus_domain::agent_launch::is_plain_path;
 use tauminus_domain::{HostRef, OsFamily, family_of_login_dir};
 
+use crate::held_host::{HostLinks, NoHelper};
 use crate::ports::{
     AgentEventSource, BoxFuture, EntryKind, EventSourceError, HelperLocator, JournalStream,
     Located, RemoteMetadata, SshConnection, TerminalEvent, TerminalStream,
@@ -324,13 +325,13 @@ fn trusted_dir(meta: &RemoteMetadata, uid: u32) -> Fit<()> {
 }
 
 /// The folders from the home down to the helper's own: six at most.
-fn folders(home: &str) -> [String; 6] {
+fn folders(home: &str, version: &str) -> [String; 6] {
     let home = home.trim_end_matches('/');
     let local = format!("{home}/.local");
     let share = format!("{local}/share");
     let tauminus = format!("{share}/tauminus");
     let guard = format!("{tauminus}/guard");
-    let version = format!("{guard}/{HELPER_VERSION}");
+    let version = format!("{guard}/{version}");
     [home.to_owned(), local, share, tauminus, guard, version]
 }
 
@@ -354,10 +355,11 @@ enum Place {
 async fn check_file(
     sftp: &dyn crate::ports::SftpPort,
     home: &str,
+    version: &str,
     path: &str,
     uid: u32,
 ) -> Result<Place, ()> {
-    for folder in folders(home) {
+    for folder in folders(home, version) {
         let Some(meta) = sftp.snapshot_metadata(&folder).await.map_err(drop)? else {
             return Ok(Place::Absent);
         };
@@ -439,7 +441,7 @@ impl SshHosts {
             }
             Lookup::Miss => {}
         }
-        let probe = tokio::time::timeout(PROBE_TIMEOUT, self.probe_helper(link))
+        let probe = tokio::time::timeout(PROBE_TIMEOUT, self.probe_helper(link, HELPER_VERSION))
             .await
             .unwrap_or(Probe::Failed);
         let found = match &probe {
@@ -460,7 +462,7 @@ impl SshHosts {
     /// [`Probe::Unusable`]; a file whose attributes were not all reported is
     /// [`Probe::Inconclusive`]; a step that fails is [`Probe::Failed`]. Only the
     /// server's "no such file" is [`Probe::Absent`].
-    async fn probe_helper(&self, link: &AgentLink) -> Probe {
+    async fn probe_helper(&self, link: &AgentLink, version: &str) -> Probe {
         let channels = self.exec_channels(&link.host, &link.connection);
         let Ok(sftp) = open_sftp(&channels.opens, OpenClass::Regular, &link.connection).await
         else {
@@ -481,10 +483,10 @@ impl SshHosts {
         };
         // A home that is no plain path: no helper is run from it, and nothing
         // was looked at, so it is no verdict on any file.
-        let Some(path) = helper_path(&home) else {
+        let Some(path) = helper_path(&home, version) else {
             return Probe::Inconclusive;
         };
-        let found = match check_file(sftp.as_ref(), &home, &path, uid).await {
+        let found = match check_file(sftp.as_ref(), &home, version, &path, uid).await {
             Ok(Place::Fits(found)) => found,
             Ok(Place::Absent) => return Probe::Absent,
             Ok(Place::RuledOut) => return Probe::Unusable,
@@ -515,7 +517,14 @@ impl SshHosts {
         let Some(code) = output.code else {
             return Probe::Failed;
         };
-        if code == 0 && !output.truncated && output.stdout == expected_version_line().as_bytes() {
+        let said = if version == HELPER_VERSION {
+            output.stdout == expected_version_line().as_bytes()
+        } else {
+            // Its protocol is that of the hooks, which it is not asked for.
+            let start = format!("tauminus-guard {version} protocol ");
+            output.stdout.starts_with(start.as_bytes())
+        };
+        if code == 0 && !output.truncated && said {
             Probe::Found(found)
         } else {
             Probe::Unusable
@@ -531,9 +540,15 @@ impl SshHosts {
             let sftp = open_sftp(&channels.opens, OpenClass::Regular, &link.connection)
                 .await
                 .ok()?;
-            let now = check_file(sftp.as_ref(), &found.home, &found.path, found.uid)
-                .await
-                .ok()?;
+            let now = check_file(
+                sftp.as_ref(),
+                &found.home,
+                HELPER_VERSION,
+                &found.path,
+                found.uid,
+            )
+            .await
+            .ok()?;
             Some(now == Place::Fits(found.clone()))
         };
         let same = tokio::time::timeout(PROBE_TIMEOUT, same)
@@ -603,9 +618,9 @@ impl SshHosts {
 /// The helper's absolute path under `home`, or `None` when it is not plain: a
 /// home with a space or a quote could not be run without quoting, and one with
 /// an `=` would be read by `env` as an assignment (see [`is_plain_path`]).
-fn helper_path(home: &str) -> Option<String> {
+fn helper_path(home: &str, version: &str) -> Option<String> {
     let path = format!(
-        "{}/{HELPER_FOLDER}/{HELPER_VERSION}/{HELPER_FILE}",
+        "{}/{HELPER_FOLDER}/{version}/{HELPER_FILE}",
         home.trim_end_matches('/')
     );
     is_plain_path(&path).then_some(path)
@@ -680,7 +695,11 @@ impl JournalStream for SshJournal {
                         Some(TerminalEvent::Output(bytes)) if !bytes.is_empty() => {
                             return Ok(Some(bytes));
                         }
-                        Some(TerminalEvent::Output(_) | TerminalEvent::Resized(_)) => {}
+                        Some(
+                            TerminalEvent::Output(_)
+                            | TerminalEvent::Resized(_)
+                            | TerminalEvent::Repaint(_) | TerminalEvent::Away(_),
+                        ) => {}
                         // The link dropped, or the helper ended cleanly: the
                         // stream is over, and a reader opens another from its
                         // position.
@@ -736,6 +755,85 @@ impl HelperLocator for SshHosts {
         if let HostRef::Saved(id) = host {
             self.helpers.forget(id);
         }
+    }
+}
+
+impl Probe {
+    fn path(self) -> Result<String, NoHelper> {
+        match self {
+            Self::Found(found) => Ok(found.path),
+            Self::Absent => Err(NoHelper::Absent),
+            Self::Unusable => Err(NoHelper::Unusable),
+            Self::Inconclusive | Self::Failed => Err(NoHelper::Unknown),
+        }
+    }
+}
+
+impl SshHosts {
+    /// Looks for one release of the helper over a connection that may be a
+    /// terminal's own. The verdict is not kept.
+    async fn look_on(
+        &self,
+        host: &HostId,
+        connection: Option<&Arc<dyn SshConnection>>,
+        version: &str,
+    ) -> Probe {
+        let Some(connection) = connection else {
+            return Probe::Failed;
+        };
+        let link = AgentLink {
+            task_checkout: None,
+            host: host.clone(),
+            connection: Arc::clone(connection),
+            mode: self.connections.gate(host).mode.subscribe(),
+            sign_in: None,
+        };
+        tokio::time::timeout(PROBE_TIMEOUT, self.probe_helper(&link, version))
+            .await
+            .unwrap_or(Probe::Failed)
+    }
+}
+
+impl HostLinks for SshHosts {
+    fn link<'a>(
+        &'a self,
+        host: &'a HostId,
+    ) -> BoxFuture<'a, Result<Arc<dyn SshConnection>, String>> {
+        Box::pin(async move {
+            let link = self.agent_link(&HostRef::Saved(host.clone())).await;
+            link.map(|link| link.connection)
+                .map_err(|error| error.to_string())
+        })
+    }
+
+    fn helper<'a>(
+        &'a self,
+        host: &'a HostId,
+        own: Option<&'a Arc<dyn SshConnection>>,
+    ) -> BoxFuture<'a, Result<String, NoHelper>> {
+        Box::pin(async move {
+            // The verdict kept for the host's link spares a terminal with a
+            // connection of its own a dozen round trips.
+            let link = self.agent_link(&HostRef::Saved(host.clone())).await;
+            if let Ok(link) = link {
+                return self.look_for_helper(&link).await.path();
+            }
+            self.look_on(host, own, HELPER_VERSION).await.path()
+        })
+    }
+
+    fn older_helper<'a>(
+        &'a self,
+        host: &'a HostId,
+        own: Option<&'a Arc<dyn SshConnection>>,
+        version: &'a str,
+    ) -> BoxFuture<'a, Result<String, NoHelper>> {
+        Box::pin(async move {
+            let link = self.agent_link(&HostRef::Saved(host.clone())).await;
+            let link = link.map(|link| link.connection);
+            let connection = link.as_ref().ok().or(own);
+            self.look_on(host, connection, version).await.path()
+        })
     }
 }
 

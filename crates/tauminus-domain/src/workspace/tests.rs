@@ -157,6 +157,7 @@ fn a_pane_name_obeys_the_same_byte_bound_as_a_tab_title() {
     let named = |name| PaneTree::Pane {
         launch: PaneLaunch::Local { folder: None },
         name: Some(name),
+        session: None,
     };
     let full = "é".repeat(MAX_LABEL_BYTES / 2);
     let pane = named(full.clone());

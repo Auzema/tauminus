@@ -3092,5 +3092,5 @@ mod agent_launch;
 mod git_actions;
 mod helper;
 
-pub use agent_launch::PlainStaging;
 pub(crate) use agent_launch::{AgentLink, LiveLinkMiss};
+pub use agent_launch::{KeptAgent, PlainStaging};

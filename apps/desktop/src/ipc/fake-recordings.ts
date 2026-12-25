@@ -32,7 +32,7 @@ type FakeRecordings = RecordingsClient & {
 /** `locked` says whether the fake vault is locked now. */
 export function fakeRecordings(locked: () => boolean): FakeRecordings {
   const kept = new Map<string, Kept>();
-  const active = new Map<number, string>();
+  const active = new Map<string, string>();
   let next = 1;
   const needsOpen = () => {
     if (locked()) {
@@ -44,7 +44,7 @@ export function fakeRecordings(locked: () => boolean): FakeRecordings {
     if (!found) throw new SessionCommandError({ code: "not_found", message: `no recording ${id}` });
     return found;
   };
-  const stop = (session: number): RecordingView | null => {
+  const stop = (session: string): RecordingView | null => {
     const id = active.get(session);
     if (id === undefined) return null;
     active.delete(session);
@@ -108,7 +108,7 @@ export function fakeRecordings(locked: () => boolean): FakeRecordings {
       return get(this.seed("Imported recording", cast)).view;
     },
     async start(
-      session: number,
+      session: string,
       size: GridSize,
       title: string,
       host: string | null,

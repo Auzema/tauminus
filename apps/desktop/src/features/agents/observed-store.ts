@@ -141,7 +141,7 @@ export class ObservedAgentsStore implements ObservedAgentSource {
   }
 
   /** What a session's pane shows from the observer: a run, a badge or nothing. */
-  pane(sessionId: number): ObservedPane | undefined {
+  pane(sessionId: string): ObservedPane | undefined {
     if (this.#stopped) return undefined;
     const row = this.#mirror.run(sessionId);
     if (row) return { kind: "run", row };
@@ -153,7 +153,7 @@ export class ObservedAgentsStore implements ObservedAgentSource {
    * Which detector owns a pane. With the observer's switch off every pane
    * is the legacy path's, and the backend is not asked for each.
    */
-  async detector(sessionId: number): Promise<PaneDetectorView | null> {
+  async detector(sessionId: string): Promise<PaneDetectorView | null> {
     if (this.#stopped) return LEGACY_OFF;
     // With no stream behind the store, an observer claim would leave the
     // pane with no mark: the pane keeps the legacy path instead.

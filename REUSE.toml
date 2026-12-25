@@ -202,3 +202,9 @@ path = ["apps/desktop/public/file-icons/*.svg"]
 precedence = "override"
 SPDX-FileCopyrightText = ["2023 Catppuccin", "2023 thang-nm"]
 SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["crates/tauminus-guard/tests/fixtures/*.state"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 Tauminus contributors"
+SPDX-License-Identifier = "GPL-3.0-or-later"

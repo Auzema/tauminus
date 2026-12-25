@@ -360,6 +360,15 @@ export const CATALOG: readonly Entry[] = [
     unit: "lines",
   },
   {
+    id: "terminal.keptHistoryMiB",
+    group: "terminal",
+    label: "History after a restart",
+    description:
+      "Output each new terminal keeps for when Tauminus restarts, up to its scrollback lines. Uses this much memory where the terminal runs.",
+    keywords: "scrollback buffer memory reopen",
+    unit: "MiB",
+  },
+  {
     id: "terminal.copyOnSelect",
     group: "terminal",
     label: "Copy on select",

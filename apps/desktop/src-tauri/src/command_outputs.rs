@@ -24,7 +24,7 @@ use tauminus_domain::command_output::{
     OutputRecord, PlainCarry, encode_record, keeps_full_output, pane_keeps_output, plain_text,
 };
 use tauminus_domain::settings::Value;
-use tauminus_domain::{HostId, PROD_TAG, SessionId, SessionKind, SessionMeta, TerminalSize};
+use tauminus_domain::{HostId, PROD_TAG, SessionId, SessionMeta, TerminalSize};
 use tauri::ipc::Channel;
 use tauri::{Manager as _, State};
 
@@ -57,9 +57,6 @@ pub(crate) struct Outputs {
     /// Panes the view asked to keep, with the size it gave, to be watched
     /// again when a setting or a saved host changes.
     watched: Mutex<HashMap<SessionId, TerminalSize>>,
-    /// The saved host each Telnet pane opened from: its session does not
-    /// carry it.
-    telnet: Mutex<HashMap<SessionId, HostId>>,
     /// What each watched pane was, kept a while after its session ends so
     /// a claim for its last command is checked as one while it ran.
     origins: Mutex<Origins>,
@@ -80,14 +77,6 @@ impl Outputs {
         self.inner
             .as_ref()
             .map_err(|why| CommandError::new(ErrorCode::Unavailable, why.clone()))
-    }
-
-    /// Notes the saved host a Telnet pane opened from. Sessions that ended
-    /// are forgotten here, so the map holds the open ones and a few more.
-    pub(crate) fn telnet_opened(&self, id: SessionId, host: HostId) {
-        let mut telnet = self.telnet.lock().unwrap_or_else(PoisonError::into_inner);
-        telnet.retain(|session, _| self.sessions.meta(*session).is_ok());
-        telnet.insert(id, host);
     }
 
     /// Notes what a watched pane is; of panes whose session ended, only the
@@ -115,7 +104,7 @@ impl Outputs {
     /// when watched. `None` for a pane never watched.
     fn origin(&self, id: SessionId) -> Option<(SessionMeta, Option<HostId>)> {
         if let Ok(meta) = self.sessions.meta(id) {
-            let host = self.host_of(id, &meta);
+            let host = meta.saved_host().cloned();
             return Some((meta, host));
         }
         self.origins
@@ -124,20 +113,6 @@ impl Outputs {
             .panes
             .get(&id)
             .map(|(_, meta, host)| (meta.clone(), host.clone()))
-    }
-
-    /// The saved host a pane opened from, as the backend knows it.
-    fn host_of(&self, id: SessionId, meta: &SessionMeta) -> Option<HostId> {
-        match (&meta.host, meta.kind) {
-            (Some(saved), _) => Some(saved.id.clone()),
-            (None, SessionKind::Telnet) => self
-                .telnet
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get(&id)
-                .cloned(),
-            (None, _) => None,
-        }
     }
 }
 
@@ -175,7 +150,6 @@ pub(crate) fn manage<R: tauri::Runtime>(
         inner: kept,
         sessions: Arc::clone(sessions),
         watched: Mutex::default(),
-        telnet: Mutex::default(),
         origins: Mutex::default(),
         policy: tokio::sync::Mutex::new(()),
     });
@@ -235,7 +209,7 @@ pub(crate) async fn refresh<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
         let Ok(meta) = sessions.meta(id) else {
             continue;
         };
-        let host = state.host_of(id, &meta);
+        let host = meta.saved_host().cloned();
         let keep = if let Some(keep) = rules.get(&host) {
             *keep
         } else {
@@ -380,7 +354,7 @@ pub(crate) async fn command_output_watch<R: tauri::Runtime>(
     let id = SessionId::from(session);
     let size: TerminalSize = size.try_into()?;
     let meta = sessions.meta(id)?;
-    let host = outputs.host_of(id, &meta);
+    let host = meta.saved_host().cloned();
     if pane_keeps_output(&meta) {
         let mut watched = outputs
             .watched

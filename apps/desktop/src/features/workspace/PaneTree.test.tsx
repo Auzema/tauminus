@@ -32,8 +32,8 @@ afterEach(() => {
 
 /** Sessions that record the sizes they were given and what was written to them, by session id. */
 function recording(base: SessionClient) {
-  const sizes = new Map<number, GridSize[]>();
-  const writes = new Map<number, string[]>();
+  const sizes = new Map<string, GridSize[]>();
+  const writes = new Map<string, string[]>();
   const client: SessionClient = {
     async open(spec, size, events) {
       const session = await base.open(spec, size, events);
@@ -138,7 +138,7 @@ const running = (app: Workbench) =>
   });
 
 /** The size the session of `paneId` was last given. */
-function sessionSize(app: Workbench, sizes: Map<number, GridSize[]>, paneId: string) {
+function sessionSize(app: Workbench, sizes: Map<string, GridSize[]>, paneId: string) {
   const id = app.workspace.terminal(paneId)?.sessionId;
   return id === undefined ? undefined : sizes.get(id)?.at(-1);
 }

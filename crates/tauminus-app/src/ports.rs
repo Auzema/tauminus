@@ -608,6 +608,12 @@ pub enum TerminalEvent {
     /// with output from the same stream.
     Resized(TerminalSize),
     Output(Vec<u8>),
+    /// What a held session showed before, for the screen alone: no recording,
+    /// trigger or password prompt may see it as new (ADR 0053).
+    Repaint(Repaint),
+    /// The host of a held session cannot be reached, or can be again. The
+    /// program goes on there either way.
+    Away(bool),
     /// The remote side reported that the program ended. `code` is `None` when the platform
     /// reports no exit status, for example after a signal. A stream that carries a remote
     /// exit report (an SSH channel) sends this only for a report the server made.
@@ -621,6 +627,25 @@ pub enum TerminalEvent {
     /// The connection was lost before the remote side ended: the shell
     /// may still be running there, and a new connection can reach it.
     Lost,
+}
+
+/// Paints a screen the app does not have. Between `Start` and `End` only
+/// `Rows`, `Bytes` and `Resized` come.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Repaint {
+    /// `fresh`: the bytes make the whole screen and its scrollback. Otherwise
+    /// they continue the scrollback and replace the screen.
+    Start {
+        fresh: bool,
+    },
+    /// Rows that scrolled off the screen: only a view keeps them.
+    Rows(Vec<u8>),
+    Bytes(Vec<u8>),
+    /// `same`: the session had all the output this picture shows, so what it
+    /// knows of the screen is as good, and more.
+    End {
+        same: bool,
+    },
 }
 
 /// What the view needs to show an agent badge and decide whether to poll again.
@@ -696,6 +721,31 @@ pub trait Terminator: Send + Sync + 'static {
     fn foreground(&self) -> Foreground {
         Foreground::Idle
     }
+
+    /// Whether what runs goes on when the app ends, and is found again. Its
+    /// keeper then also answers the program's questions to the terminal, so
+    /// no view may.
+    fn outlives(&self) -> bool {
+        false
+    }
+
+    /// The release of what keeps it, where that can become a newer one.
+    fn keeper(&self) -> Option<String> {
+        None
+    }
+
+    /// Has its keeper become one of `to`, tried in turn, while what runs goes
+    /// on. Returns once the session is shown by the new one.
+    ///
+    /// # Errors
+    /// The reason. What runs goes on with the release it had.
+    fn renew(&self, _to: Vec<tauminus_domain::hold::Upgrade>) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(std::future::ready(Err("nothing keeps it".to_owned())))
+    }
+
+    /// Has its keeper paint the session again from the start, scrollback
+    /// included, for a view that has none of it.
+    fn replay(&self) {}
 
     /// The root the passive observer's probe reads for this session
     /// (ADR 0051): minted by the stream's adapter when the session starts.
@@ -1079,6 +1129,96 @@ pub enum LaunchError {
 pub trait PtyLauncher: Send + Sync + 'static {
     fn launch(&self, shell: &LocalShell, size: TerminalSize)
     -> Result<TerminalStream, LaunchError>;
+
+    /// Like [`launch`](Self::launch), and where it can, the shell goes on
+    /// when the app ends: [`KeptShells`] finds it again under `id`, and gives
+    /// `note` back. Runs on a blocking thread of a tokio runtime.
+    ///
+    /// # Errors
+    /// Only when the program itself cannot start.
+    fn launch_kept(
+        &self,
+        _id: tauminus_domain::SessionId,
+        shell: &LocalShell,
+        size: TerminalSize,
+        _note: &HeldNote,
+    ) -> Result<TerminalStream, LaunchError> {
+        self.launch(shell, size)
+    }
+}
+
+/// What the app must know of a session it did not start in this run.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct HeldNote {
+    /// The agent CLI it runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<HeldAgent>,
+    /// The agent may do anything without asking.
+    pub full_access: bool,
+}
+
+/// What the agents list keeps of an agent, as the ids it is stored under.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct HeldAgent {
+    pub token: String,
+    pub cli: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<String>,
+}
+
+/// A session from before this run of the app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptSession {
+    pub id: tauminus_domain::SessionId,
+    pub state: KeptState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeptState {
+    /// It runs, or its last screen is still there.
+    Here,
+    /// Only how it ended is known.
+    Ended { code: Option<u32> },
+    /// Nothing says how it ended. `restarted`: the computer started again.
+    Lost { restarted: bool },
+    /// What held it is gone, and its program goes on without a terminal.
+    Orphaned { pid: Option<u32> },
+    /// Something holds it and does not answer. It may still run.
+    Unreachable,
+}
+
+/// Finds the shells [`PtyLauncher::launch_kept`] started. Every call blocks.
+pub trait KeptShells: Send + Sync + 'static {
+    /// # Errors
+    /// The reason, for the log, when nobody can tell which there are.
+    fn list(&self) -> Result<Vec<KeptSession>, String>;
+
+    /// Goes on with one: its note, the size of its screen and its stream.
+    ///
+    /// # Errors
+    /// The reason, for the log.
+    fn attach(
+        &self,
+        id: tauminus_domain::SessionId,
+    ) -> Result<(HeldNote, TerminalSize, TerminalStream), String>;
+
+    /// Drops what is left of one that is over and known to be.
+    fn forget(&self, id: tauminus_domain::SessionId);
+
+    /// The colours of the terminals from now on, also of those that run.
+    fn set_looks(&self, looks: &crate::held::Looks);
+
+    /// Installs the release new shells start with, for older ones to become.
+    ///
+    /// # Errors
+    /// The reason, for the user.
+    fn release(&self) -> Result<tauminus_domain::hold::Upgrade, String>;
 }
 
 /// A shell This computer offers a new terminal.
@@ -1113,7 +1253,10 @@ pub struct SinkClosed;
 
 /// Where a session's output goes, usually an IPC channel to the terminal view.
 pub trait OutputSink: Send + Sync + 'static {
-    fn send_output(&self, batch: Vec<u8>) -> Result<(), SinkClosed>;
+    /// `at` is the offset of the batch's first byte in all the session's
+    /// output, so a view can tell what it has. Failing only says this view is
+    /// gone: the session goes on without one.
+    fn send_output(&self, at: u64, batch: Vec<u8>) -> Result<(), SinkClosed>;
     fn send_exit(&self, code: Option<u32>);
     /// The connection was lost; the view may connect again.
     fn send_lost(&self) {
@@ -1121,13 +1264,36 @@ pub trait OutputSink: Send + Sync + 'static {
     }
     /// Apply only after parsing preceding bytes, before the following bytes.
     fn send_grid(&self, _size: TerminalSize) {}
-    /// The view has missed screen changes. The underlying process is still live.
-    fn send_screen(&self, _snapshot: crate::ScreenSnapshot) -> bool {
+    /// The screen after the first `at` bytes of output, to draw in place of
+    /// what the view shows. The next batch starts at `at`.
+    fn send_screen(&self, _at: u64, _snapshot: crate::ScreenSnapshot) -> bool {
         false
     }
+    /// Something else answers what the program asks the terminal: this view
+    /// must send no answer of its own. Comes before anything else.
+    fn send_answered(&self) {}
+    /// The session's host cannot be reached for now, or can be again.
+    fn send_away(&self, _away: bool) {}
+    /// The view has missed screen changes. The underlying process is still live.
     fn send_gap(&self) {
         self.send_lost();
     }
+    /// The page this output goes to, as [`crate::SessionManager::page`]
+    /// counted it when the page asked. `None` for one that no page load ends.
+    fn page(&self) -> Option<u64> {
+        None
+    }
+    /// Who must hear that the stream ended, whichever view shows it by then.
+    /// Asked of a session's first sink only.
+    fn follower(&self) -> Option<Arc<dyn StreamFollower>> {
+        None
+    }
+}
+
+/// Hears once that a session's stream ended, watched or not.
+pub trait StreamFollower: Send + Sync + 'static {
+    /// `lost`: the connection went; what ran may still run on its host.
+    fn ended(&self, lost: bool);
 }
 
 /// A future the adapter returns from an object-safe trait. SSH connects and
@@ -1594,7 +1760,9 @@ impl ExecChannelStream {
                     TerminalEvent::Exited { code } => ExecEvent::Exited { code },
                     TerminalEvent::Closed => break,
                     TerminalEvent::Lost => ExecEvent::Lost,
-                    TerminalEvent::Resized(_) => continue,
+                    TerminalEvent::Resized(_)
+                    | TerminalEvent::Repaint(_)
+                    | TerminalEvent::Away(_) => continue,
                 };
                 ended |= matches!(event, ExecEvent::Exited { .. } | ExecEvent::Lost);
                 let _ = tx.send(event).await;
@@ -1645,11 +1813,42 @@ pub trait SshLink: Send + Sync {
     fn disconnect(&self);
 }
 
+/// Why a socket on a host could not be reached.
+#[derive(Debug, Error)]
+pub enum SocketError {
+    /// Nobody listens there, or the server connects to no sockets: OpenSSH
+    /// gives the same answer for both.
+    #[error("the server did not connect to that socket")]
+    Refused,
+    #[error(transparent)]
+    Failed(#[from] ConnectError),
+}
+
 /// One login to a host, shared by the shell, SFTP, and forwards that use
 /// it. It closes when the last of them drops it.
 pub trait SshConnection: Send + Sync + 'static {
     fn link(&self) -> Option<&dyn SshLink> {
         None
+    }
+
+    /// Connects to a Unix socket on the host.
+    fn open_socket<'a>(
+        &'a self,
+        _path: &'a str,
+    ) -> BoxFuture<'a, Result<Box<dyn crate::held::Duplex>, SocketError>> {
+        Box::pin(async { Err(SocketError::Refused) })
+    }
+
+    /// Runs `command` with its standard input and output as one stream.
+    fn open_pipe<'a>(
+        &'a self,
+        _command: &'a str,
+    ) -> BoxFuture<'a, Result<Box<dyn crate::held::Duplex>, ConnectError>> {
+        Box::pin(async {
+            Err(ConnectError::Protocol(
+                "this connection runs no commands".into(),
+            ))
+        })
     }
 
     /// Opens a shell with a PTY. Agent forwarding is decided when the

@@ -1,6 +1,6 @@
 # ADR 0038: Agents on guarded hosts
 
-- Status: accepted, amended 2026-12-11 (the guard rules are deferred to #814); amended 2026-12-22 by [ADR 0052](0052-remove-tmux-and-herdr.md) (agents no longer run in tmux or Herdr)
+- Status: accepted, amended 2026-12-11 (the guard rules are deferred to #814); amended 2026-12-22 by [ADR 0052](0052-remove-tmux-and-herdr.md) (agents no longer run in tmux or Herdr); amended 2026-12-24 by [ADR 0053](0053-session-holders.md) (an agent on a host can go on while the app is away; Quit says which of those have full access)
 - Date: 2026-11-30
 
 ## Context

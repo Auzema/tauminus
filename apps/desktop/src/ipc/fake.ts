@@ -46,7 +46,7 @@ const PROMPT = "$ ";
  * connection. Ctrl+C drops the line.
  */
 /** What fake sessions print, by session, for the fake recordings. */
-export const fakeOutputTaps = new Map<number, (text: string) => void>();
+export const fakeOutputTaps = new Map<string, (text: string) => void>();
 
 /**
  * Each marked command's output as the fake shell printed it, from its `C`
@@ -54,12 +54,12 @@ export const fakeOutputTaps = new Map<number, (text: string) => void>();
  * for the fake full outputs.
  */
 export const fakeCommandEnds: {
-  ended?: (session: number, ordinal: number, exit: number | null, output: string) => void;
+  ended?: (session: string, ordinal: number, exit: number | null, output: string) => void;
 } = {};
 
 /** The Zmodem handler, and each fake shell waiting in `sz` or `rz`. */
 let receiveHandler: ((event: ZmodemView) => void) | undefined;
-const offers = new Map<number, { name: string; protocol: "zmodem" | "trzsz"; done: () => void }>();
+const offers = new Map<string, { name: string; protocol: "zmodem" | "trzsz"; done: () => void }>();
 
 /**
  * Answers as the backend would. `sz NAME`: `NAME` comes, 3 MB, unless the
@@ -133,7 +133,7 @@ export const fakeZmodem: ZmodemClient = {
 };
 
 class FakeShell implements TerminalSession {
-  readonly id: number;
+  readonly id: string;
   readonly #events: SessionEvents;
   #line = "";
   /** Reading a password after `sudo`: keys do not echo. */
@@ -165,7 +165,7 @@ class FakeShell implements TerminalSession {
   readonly #directoryHost: string;
 
   constructor(
-    id: number,
+    id: string,
     size: GridSize,
     events: SessionEvents,
     banner = "",
@@ -574,7 +574,7 @@ export const fakeSessions: SessionClient = {
       ) {
         fakeAgents.report(key, { activity: "idle", source: "hook" });
       }
-      const id = nextId++;
+      const id = String(nextId++);
       fakeAgents.bindSession(id, key);
       const session = new FakeShell(
         id,
@@ -622,8 +622,7 @@ export const fakeSessions: SessionClient = {
             : spec.kind === "serial"
               ? `Opened ${spec.port.path} at ${spec.port.baud} baud\r\n`
               : await fakeSsh(spec, events);
-    const id = nextId;
-    nextId += 1;
+    const id = String(nextId++);
     const shell = new FakeShell(
       id,
       size,

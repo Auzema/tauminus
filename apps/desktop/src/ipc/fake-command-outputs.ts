@@ -19,15 +19,15 @@ interface Finished {
 
 const encoder = new TextEncoder();
 /** Panes the view watches. */
-const watched = new Set<number>();
+const watched = new Set<string>();
 /** Each watched pane's finished commands, not yet claimed. */
-const finished = new Map<number, Finished[]>();
+const finished = new Map<string, Finished[]>();
 /** Kept outputs by id. */
 const files = new Map<
   string,
   { output: string; cols: number; rows: number; exit: number | null }
 >();
-const sizes = new Map<number, { cols: number; rows: number }>();
+const sizes = new Map<string, { cols: number; rows: number }>();
 let nextFile = 1;
 /** What the text format leaves out: CSI and OSC sequences, and other escapes. */
 // oxlint-disable-next-line no-control-regex -- the escapes start with ESC
@@ -54,7 +54,7 @@ fakeCommandEnds.ended = (session, ordinal, exit, output) => {
 
 /** What `history_record` does with a command's number: its output, once. */
 export function fakeClaimOutput(
-  session: number,
+  session: string,
   ordinal: number,
   exit: number | null,
 ): FullOutputSpec | null {
@@ -78,7 +78,7 @@ export function fakeClaimOutput(
 }
 
 /** The history kept no entry for the command: its output goes. */
-export function fakeDiscardOutput(session: number, ordinal: number): void {
+export function fakeDiscardOutput(session: string, ordinal: number): void {
   const list = finished.get(session);
   const at = list?.findIndex((item) => item.ordinal === ordinal) ?? -1;
   if (list && at >= 0) list.splice(at, 1);

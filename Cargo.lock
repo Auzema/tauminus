@@ -5666,8 +5666,9 @@ dependencies = [
 
 [[package]]
 name = "tauminus-guard"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
+ "avt",
  "embed-resource",
  "getrandom 0.4.4",
  "nix 0.31.3",
@@ -5678,6 +5679,7 @@ dependencies = [
  "tauminus-agents",
  "tauminus-app",
  "tauminus-domain",
+ "tauminus-pty",
  "tauminus-ssh",
  "tauminus-store",
  "tempfile",
@@ -5760,6 +5762,7 @@ dependencies = [
  "tracing",
  "windows-sys 0.101.0",
  "xattr",
+ "zeroize",
 ]
 
 [[package]]

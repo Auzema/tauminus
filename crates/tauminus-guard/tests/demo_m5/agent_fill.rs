@@ -14,7 +14,7 @@ use tauminus_store::{FileVaultBackend, JsonHostStore, OsKeychain};
 struct Quiet;
 
 impl OutputSink for Quiet {
-    fn send_output(&self, _: Vec<u8>) -> Result<(), SinkClosed> {
+    fn send_output(&self, _: u64, _: Vec<u8>) -> Result<(), SinkClosed> {
         Ok(())
     }
     fn send_exit(&self, _: Option<u32>) {}

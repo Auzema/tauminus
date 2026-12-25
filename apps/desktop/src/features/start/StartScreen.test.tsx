@@ -410,6 +410,7 @@ describe("Start", () => {
     await view.unmount();
 
     const held = shell();
+    store.relaunch();
     await held.savedWorkspaces.restoreWorkspace(store, false);
     const again = await render(<Root shell={held} />);
     held.savedWorkspaces.openStart();

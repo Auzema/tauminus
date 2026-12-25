@@ -255,11 +255,9 @@ pub(crate) fn recordings_active(recordings: State<'_, Arc<Recordings>>) -> Vec<A
     recordings
         .recording()
         .into_iter()
-        .filter_map(|(session, meta)| {
-            Some(ActiveRecording {
-                session: SessionHandle::try_from(session).ok()?,
-                recording: meta.into(),
-            })
+        .map(|(session, meta)| ActiveRecording {
+            session: session.into(),
+            recording: meta.into(),
         })
         .collect()
 }

@@ -4,7 +4,7 @@
 //! Wire types between the webview and the use cases. Domain types stay free of
 //! serde and specta; these types translate at the boundary.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -33,25 +33,51 @@ impl Type for OutputChunk {
     }
 }
 
-/// Terminal screen events share one ordered channel. Output remains binary.
+/// Terminal screen events share one ordered channel. Output remains binary:
+/// eight bytes that say the offset of its first byte in all the session's
+/// output, little endian, and then the output.
 pub(crate) enum TerminalFrame {
-    Bytes(Vec<u8>),
+    Bytes {
+        at: u64,
+        bytes: Vec<u8>,
+    },
     Grid(GridSize),
     Gap,
-    Snapshot(tauminus_app::ScreenSnapshot),
+    /// This view must answer nothing the program asks the terminal.
+    Answered,
+    /// The session's host cannot be reached for now, or can be again.
+    Away(bool),
+    /// The screen after the first `at` bytes of output.
+    Snapshot {
+        at: u64,
+        snapshot: tauminus_app::ScreenSnapshot,
+    },
 }
 
 impl IpcResponse for TerminalFrame {
     fn body(self) -> tauri::Result<InvokeResponseBody> {
         match self {
-            Self::Bytes(bytes) => Ok(InvokeResponseBody::Raw(bytes)),
+            Self::Bytes { at, bytes } => {
+                let mut frame = Vec::with_capacity(size_of::<u64>() + bytes.len());
+                frame.extend_from_slice(&at.to_le_bytes());
+                frame.extend_from_slice(&bytes);
+                Ok(InvokeResponseBody::Raw(frame))
+            }
             Self::Grid(grid) => grid.body(),
-            Self::Snapshot(snapshot) => serde_json::json!({
+            Self::Snapshot { at, snapshot } => serde_json::json!({
                 "screenSnapshot": snapshot.contents,
+                "at": at,
                 "size": {"cols": snapshot.size.cols(), "rows": snapshot.size.rows()},
                 "utf8Prefix": snapshot.utf8_prefix,
+                "above": snapshot.above.map(|above| serde_json::json!({
+                    "rows": above.rows,
+                    "fresh": above.fresh,
+                    "shell": above.shell.map(crate::live_sessions::ShellStateView::from),
+                })),
             })
             .body(),
+            Self::Answered => Ok(InvokeResponseBody::Json(r#"{"answered":true}"#.into())),
+            Self::Away(away) => Ok(InvokeResponseBody::Json(format!(r#"{{"away":{away}}}"#))),
             Self::Gap => Ok(InvokeResponseBody::Json(r#"{"screenGap":true}"#.into())),
         }
     }
@@ -60,7 +86,7 @@ impl IpcResponse for TerminalFrame {
 impl Type for TerminalFrame {
     fn definition(_: &mut specta::Types) -> DataType {
         DataType::Reference(specta_typescript::define(
-            "ArrayBuffer | GridSize | { screenGap: true } | { screenSnapshot: string, size: GridSize, utf8Prefix: number[] }",
+            "ArrayBuffer | GridSize | { screenGap: true } | { answered: true } | { away: boolean } | { screenSnapshot: string, at: number, size: GridSize, utf8Prefix: number[], above: { rows: string, fresh: boolean, shell: ShellStateView | null } | null }",
         ))
     }
 }
@@ -74,32 +100,47 @@ pub(crate) struct SessionExit {
     /// The connection went away before the remote side ended; connecting
     /// again starts a new shell.
     pub(crate) lost: bool,
-    /// Total bytes sent on this session's output channel before exit.
+    /// Total bytes of output sent to this view before the exit, without the
+    /// checkpoint it began with.
     // Export a non-null JS number. Serde still sends the full u64 count,
     // including sessions that have already delivered more than 4 GiB.
     #[specta(type = u32)]
     pub(crate) output_bytes: u64,
+    /// Checkpoints sent to this view before the exit. A large one reaches
+    /// the page after a smaller message on the exit's own channel.
+    pub(crate) checkpoints: u32,
 }
 
-/// Session id as the webview sees it. A `u32` keeps it a plain JavaScript
-/// number; `u64` would need `bigint`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(transparent)]
-pub(crate) struct SessionHandle(u32);
+/// Session id as the webview sees and stores it: its 32 hexadecimal digits,
+/// since no JavaScript number holds 128 bits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Type)]
+#[specta(transparent)]
+pub(crate) struct SessionHandle(#[specta(type = String)] SessionId);
 
-impl TryFrom<SessionId> for SessionHandle {
-    type Error = CommandError;
-
-    fn try_from(id: SessionId) -> Result<Self, Self::Error> {
-        u32::try_from(id.get())
-            .map(Self)
-            .map_err(|_| CommandError::new(ErrorCode::Internal, "session id space exhausted"))
+impl From<SessionId> for SessionHandle {
+    fn from(id: SessionId) -> Self {
+        Self(id)
     }
 }
 
 impl From<SessionHandle> for SessionId {
     fn from(handle: SessionHandle) -> Self {
-        Self::new(u64::from(handle.0))
+        handle.0
+    }
+}
+
+impl Serialize for SessionHandle {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0.hex())
+    }
+}
+
+impl<'de> Deserialize<'de> for SessionHandle {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        SessionId::parse(&text)
+            .map(Self)
+            .ok_or_else(|| serde::de::Error::custom("a session id is 32 hexadecimal digits"))
     }
 }
 
@@ -230,13 +271,15 @@ impl From<SessionError> for CommandError {
     fn from(error: SessionError) -> Self {
         let code = match &error {
             SessionError::NotFound(_) => ErrorCode::NotFound,
-            SessionError::ControlChanged => ErrorCode::SessionChanged,
+            SessionError::ControlChanged | SessionError::ViewReplaced => ErrorCode::SessionChanged,
             SessionError::ScreenCheckpointUnavailable => ErrorCode::Unavailable,
             SessionError::LimitReached { .. } => ErrorCode::LimitReached,
             SessionError::Launch(LaunchError::FolderUnavailable { .. }) => {
                 ErrorCode::FolderUnavailable
             }
             SessionError::Launch(_) => ErrorCode::LaunchFailed,
+            // Never shown: only taking up kept sessions meets it.
+            SessionError::Here(_) => ErrorCode::Internal,
             SessionError::Transferring | SessionError::Watching | SessionError::ControlBusy => {
                 ErrorCode::NotAllowed
             }
@@ -259,14 +302,25 @@ pub(crate) struct ChannelSink {
     output: Channel<TerminalFrame>,
     exit: Channel<SessionExit>,
     sent: AtomicU64,
+    checkpoints: AtomicU32,
+    page: u64,
 }
 
 impl ChannelSink {
-    pub(crate) fn new(output: Channel<TerminalFrame>, exit: Channel<SessionExit>) -> Self {
+    /// `page` is the page that asked for this view, as the session manager
+    /// counted it when the request came: an open that takes longer than the
+    /// page lives then ends with it.
+    pub(crate) fn new(
+        output: Channel<TerminalFrame>,
+        exit: Channel<SessionExit>,
+        page: u64,
+    ) -> Self {
         Self {
             output,
             exit,
             sent: AtomicU64::new(0),
+            checkpoints: AtomicU32::new(0),
+            page,
         }
     }
 
@@ -275,6 +329,7 @@ impl ChannelSink {
             exit_code,
             lost,
             output_bytes: self.sent.load(Ordering::Relaxed),
+            checkpoints: self.checkpoints.load(Ordering::Relaxed),
         });
     }
 }
@@ -285,18 +340,20 @@ impl std::fmt::Debug for ChannelSink {
             .field("output", &self.output.id())
             .field("exit", &self.exit.id())
             .field("sent", &self.sent)
+            .field("checkpoints", &self.checkpoints)
+            .field("page", &self.page)
             .finish()
     }
 }
 
 impl OutputSink for ChannelSink {
-    fn send_output(&self, batch: Vec<u8>) -> Result<(), SinkClosed> {
-        let bytes = batch.len() as u64;
+    fn send_output(&self, at: u64, bytes: Vec<u8>) -> Result<(), SinkClosed> {
+        let len = bytes.len() as u64;
         self.output
-            .send(TerminalFrame::Bytes(batch))
+            .send(TerminalFrame::Bytes { at, bytes })
             .map_err(|_| SinkClosed)?;
         // The pump calls output and exit sequentially for each sink.
-        self.sent.fetch_add(bytes, Ordering::Relaxed);
+        self.sent.fetch_add(len, Ordering::Relaxed);
         Ok(())
     }
 
@@ -308,8 +365,27 @@ impl OutputSink for ChannelSink {
         self.report_exit(None, true);
     }
 
-    fn send_screen(&self, snapshot: tauminus_app::ScreenSnapshot) -> bool {
-        self.output.send(TerminalFrame::Snapshot(snapshot)).is_ok()
+    fn send_screen(&self, at: u64, snapshot: tauminus_app::ScreenSnapshot) -> bool {
+        let sent = self
+            .output
+            .send(TerminalFrame::Snapshot { at, snapshot })
+            .is_ok();
+        if sent {
+            self.checkpoints.fetch_add(1, Ordering::Relaxed);
+        }
+        sent
+    }
+
+    fn page(&self) -> Option<u64> {
+        Some(self.page)
+    }
+
+    fn send_answered(&self) {
+        let _ = self.output.send(TerminalFrame::Answered);
+    }
+
+    fn send_away(&self, away: bool) {
+        let _ = self.output.send(TerminalFrame::Away(away));
     }
 
     fn send_gap(&self) {
@@ -335,7 +411,7 @@ mod tests {
             let (send, reports) = std::sync::mpsc::channel();
             let sink = ChannelSink::new(
                 Channel::new(|body| match body {
-                    InvokeResponseBody::Raw(bytes) if bytes.len() < 8 => Ok(()),
+                    InvokeResponseBody::Raw(bytes) if bytes.len() < 16 => Ok(()),
                     _ => Err(std::io::Error::other("output closed").into()),
                 }),
                 Channel::new(move |body| {
@@ -346,12 +422,13 @@ mod tests {
                         .unwrap();
                     Ok(())
                 }),
+                0,
             );
             // Cross the u32 boundary without allocating gigabytes of output.
             sink.sent.store(prior, Ordering::Relaxed);
-            sink.send_output(vec![0; 3]).unwrap();
-            sink.send_output(vec![0; 5]).unwrap();
-            assert!(sink.send_output(vec![0; 8]).is_err());
+            sink.send_output(0, vec![0; 3]).unwrap();
+            sink.send_output(3, vec![0; 5]).unwrap();
+            assert!(sink.send_output(8, vec![0; 8]).is_err());
             if lost {
                 sink.send_lost();
             } else {
@@ -365,15 +442,27 @@ mod tests {
     }
 
     #[test]
-    fn handle_round_trips_through_session_id() {
-        let handle = SessionHandle::try_from(SessionId::new(7)).unwrap();
-        assert_eq!(SessionId::from(handle), SessionId::new(7));
+    fn a_handle_is_the_ids_32_hex_digits_and_nothing_else() {
+        let id = SessionId::new(u128::MAX - 7);
+        let json = serde_json::json!("fffffffffffffffffffffffffffffff8");
+        assert_eq!(serde_json::to_value(SessionHandle::from(id)).unwrap(), json);
+        let read: SessionHandle = serde_json::from_value(json).unwrap();
+        assert_eq!(SessionId::from(read), id);
+        for wrong in [serde_json::json!(7), "7".into(), "+".repeat(32).into()] {
+            assert!(serde_json::from_value::<SessionHandle>(wrong).is_err());
+        }
     }
 
     #[test]
-    fn handle_rejects_ids_beyond_u32() {
-        let error = SessionHandle::try_from(SessionId::new(u64::from(u32::MAX) + 1)).unwrap_err();
-        assert_eq!(error.code, ErrorCode::Internal);
+    fn output_carries_the_offset_of_its_first_byte() {
+        let frame = TerminalFrame::Bytes {
+            at: (3 << 32) + 5,
+            bytes: b"hi".to_vec(),
+        };
+        let Ok(InvokeResponseBody::Raw(raw)) = frame.body() else {
+            panic!("output is binary");
+        };
+        assert_eq!(raw, [5, 0, 0, 0, 3, 0, 0, 0, b'h', b'i']);
     }
 
     #[test]

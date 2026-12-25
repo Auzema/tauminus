@@ -36,7 +36,13 @@ import { fakeInventory, fakePreflight } from "@/ipc/fake-preflight.ts";
 import { fakeProjects } from "@/ipc/fake-projects.ts";
 import { fakeSettings } from "@/ipc/fake-settings.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
-import type { HostLinkClient, LinkView, SessionClient, SettingsClient } from "@/ipc/index.ts";
+import type {
+  HostLinkClient,
+  LinkView,
+  SessionClient,
+  SettingsClient,
+  TerminalLooks,
+} from "@/ipc/index.ts";
 
 const apps: Workbench[] = [];
 beforeEach(() => fakeInventory.reset());
@@ -65,7 +71,7 @@ async function start(
   seed: (settings: SettingsClient, hosts: Record<string, string>) => Promise<void>,
   clients: Pick<
     ConstructorParameters<typeof Workbench>[0],
-    "agents" | "files" | "forwards" | "hostLinks"
+    "agents" | "files" | "forwards" | "hostLinks" | "terminalLooks"
   > & {
     sessions?: SessionClient;
   } = {},
@@ -176,6 +182,26 @@ const hostOf = (app: Workbench, label: string) => {
 
 const ring = (controller: TerminalController) =>
   new Promise<void>((resolve) => controller.terminal.write("\u0007", resolve));
+
+async function light(client: SettingsClient): Promise<void> {
+  await client.set("appearance.theme", "light");
+}
+
+describe("the colours programs may ask for", () => {
+  it("reach the backend at the start and with every theme", async () => {
+    const terminalLooks = vi.fn<(looks: TerminalLooks) => Promise<void>>(async () => {});
+    const { app, settings } = await start(light, { terminalLooks });
+    const last = () => terminalLooks.mock.lastCall?.[0];
+    await vi.waitFor(() => expect(last()?.background).toBe("#ffffff"));
+    expect(last()?.foreground).toBe("#151b21");
+    expect(last()?.palette).toHaveLength(16);
+    expect(last()?.palette[1]).toBe("#b3403b");
+
+    app.settings.take(await settings.set("appearance.theme", "dark"));
+    await vi.waitFor(() => expect(last()?.background).toBe("#121212"));
+    expect(last()?.palette[1]).toBe("#e6a2a0");
+  });
+});
 
 describe("Terminal settings per host", () => {
   it("a host override of bell or scrollback affects only that host's terminals", async () => {

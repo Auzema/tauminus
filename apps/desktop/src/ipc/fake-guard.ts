@@ -22,7 +22,7 @@ import type {
   InstallRequestView,
 } from "./guard.ts";
 
-export const VERSION = "0.0.6";
+export const VERSION = "0.0.7";
 export const SHA256 = "ab".repeat(32);
 const HOME = "/home/dev";
 /** An install step over SFTP, as the backend names it. */

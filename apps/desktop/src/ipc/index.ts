@@ -3,6 +3,7 @@
 
 // The only entry point to the backend. Lint forbids importing @tauri-apps/*
 // anywhere else, so every IPC call goes through a typed port here.
+import type { TerminalLooks } from "./bindings.ts";
 import type { AgentsClient } from "./agents.ts";
 import type { ObservedAgentSource } from "./observed-agents.ts";
 import type { GuardClient } from "./guard.ts";
@@ -211,6 +212,7 @@ export {
   type EndpointSpec,
   type ErrorCode,
   type GridSize,
+  type LiveSessionView,
   type LocalShellView,
   type PromptHandler,
   type PromptKind,
@@ -222,6 +224,7 @@ export {
   type ObservedAgentView,
   type SessionClient,
   SessionCommandError,
+  sessionKind,
   type SessionEvents,
   type SessionSpec,
   type TerminalSession,
@@ -243,6 +246,14 @@ export async function sessionClient(): Promise<SessionClient> {
   }
   globalThis.addEventListener?.("online", wakeHostLinks);
   return (await import("./sessions.ts")).tauriSessions;
+}
+
+export type { TerminalLooks };
+
+/** Tells the held terminals their colours; nothing to tell in the `e2e` build. */
+export async function terminalLooks(looks: TerminalLooks): Promise<void> {
+  if (import.meta.env.MODE === "e2e") return;
+  await import("./bindings.ts").then(({ commands }) => commands.terminalLooks(looks));
 }
 
 function wakeHostLinks(): void {

@@ -109,18 +109,20 @@ async fn exercise_dense_screen(output: &str, glyphs_per_row: usize) {
     assert!(tablet_view.next_frame().await.is_err());
     serving.await.unwrap();
 
-    let old_id = target.id;
     drop(target);
     drop(host);
     drop(sessions);
 
-    // A restarted host can reuse both the certificate and numeric session ID.
-    // Only a grant issued by its new runtime can reveal the replacement screen.
+    // A restarted host can keep both the certificate and a session's id. Only
+    // a grant issued by its new runtime can reveal the replacement screen.
     let replacement = Arc::new(SessionManager::new(SessionConfig::default()));
     let mut fresh = session(&replacement);
-    assert_eq!(fresh.id, old_id);
     fresh.emit(b"replacement\r").await;
     let (host, fresh_grant, addr, serving) = screen_server(replacement, fresh.id, 2).await;
+    let renewed = WatchTarget {
+        session: fresh.id,
+        ..renewed
+    };
     assert!(connect_phone_screen(addr, renewed).await.is_err());
     let (snapshot, mut viewer) = connect_phone_screen(addr, fresh_grant).await.unwrap();
     assert!(snapshot.contents.contains("replacement"));

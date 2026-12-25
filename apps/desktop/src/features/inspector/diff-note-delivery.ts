@@ -26,7 +26,7 @@ export interface ProjectAgentTarget {
   readonly paneId: PaneId;
   readonly tabId: string;
   readonly agentKey?: string;
-  readonly sessionId: number | undefined;
+  readonly sessionId: string | undefined;
   readonly title: string;
   readonly hostLabel: string;
   readonly projectName: string;

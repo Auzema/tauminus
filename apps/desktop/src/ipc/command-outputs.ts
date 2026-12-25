@@ -21,7 +21,7 @@ export type { FullOutputSpec, OutputFormatSpec, OutputUsageSpec };
  */
 export interface CommandOutputsClient {
   /** Keeps the pane's commands' output from the next one, when it may. */
-  watch(session: number, size: GridSize): Promise<OutputWatchSpec>;
+  watch(session: string, size: GridSize): Promise<OutputWatchSpec>;
   /**
    * Sends output `id` to `onChunk` as `format`, in order; whether it was
    * whole (`false`: it stops where a crash cut it).

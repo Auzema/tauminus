@@ -230,6 +230,13 @@ struct Receiving {
     more_skipped: u64,
 }
 
+fn kind_of(protocol: &TransferProtocol) -> TransferKind {
+    match protocol {
+        TransferProtocol::Zmodem => TransferKind::Zmodem,
+        TransferProtocol::Trzsz { .. } => TransferKind::Trzsz,
+    }
+}
+
 /// Keeps `name` in `names` while there are fewer than [`MAX_NAMES`];
 /// counts it otherwise.
 fn list(names: &mut Vec<String>, more: &mut u64, name: String) {
@@ -291,11 +298,43 @@ impl Transfer {
             ..
         } = self.state
         {
-            let kind = match protocol {
-                TransferProtocol::Zmodem => TransferKind::Zmodem,
-                TransferProtocol::Trzsz { .. } => TransferKind::Trzsz,
-            };
-            self.host.offered(self.id, offer, wants, kind);
+            self.host.offered(self.id, offer, wants, kind_of(&protocol));
+        }
+    }
+
+    /// Tells a view that came late where the transfer stands: events went to
+    /// the view before it.
+    pub(super) fn restate(&self) {
+        let (folder, name, size, bytes) = match &self.state {
+            State::Offered {
+                offer,
+                wants,
+                protocol,
+                ..
+            } => {
+                self.host
+                    .offered(self.id, *offer, *wants, kind_of(protocol));
+                return;
+            }
+            State::Receiving(receiving) => (
+                Some(receiving.folder.shown()),
+                receiving.part.as_ref().map(|(name, _)| name.clone()),
+                receiving.size,
+                receiving.bytes,
+            ),
+            State::Sending(sending) => (
+                None,
+                sending.current.as_ref().map(|file| file.name().to_owned()),
+                sending.current.as_ref().map(|file| file.size()),
+                sending.reached,
+            ),
+            State::Idle | State::Draining { .. } | State::Ending(_) => return,
+        };
+        self.host.event(self.id, TransferEvent::Started { folder });
+        if let Some(name) = name {
+            self.host.event(self.id, TransferEvent::File { name, size });
+            self.host
+                .event(self.id, TransferEvent::Progress { bytes, size });
         }
     }
 

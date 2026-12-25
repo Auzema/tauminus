@@ -8,7 +8,7 @@ import { Button } from "@/design/Button.tsx";
 import { Dialog } from "@/design/Dialog.tsx";
 import type { HostView } from "@/ipc/index.ts";
 
-import type { HostImpact } from "./host-impact.ts";
+import type { HostImpact, KeptSessionsState } from "./host-impact.ts";
 import { messageOf } from "./hosts-store.ts";
 
 const noSubscribe = () => () => {};
@@ -30,9 +30,14 @@ function rows(impact: HostImpact): readonly { kind: string; names: readonly stri
 /** The sentences that say what deleting the host ends. */
 function notes(impact: HostImpact, host: string): readonly string[] {
   const lines: string[] = [];
-  if (impact.sessions.length > 0) {
+  if (impact.kept > 0) {
     lines.push(
-      `Its open sessions end, and the remote process is unverified: Tauminus does not check what is left on ${host} afterwards.`,
+      `Terminals kept on ${host} are ended after the host is deleted from Tauminus. If it cannot be reached, they go on there and Tauminus no longer knows them.`,
+    );
+  }
+  if (impact.sessions.length > impact.kept) {
+    lines.push(
+      `Its ${impact.kept > 0 ? "other " : ""}open sessions end, and the remote process is unverified: Tauminus does not check what is left on ${host} afterwards.`,
     );
   }
   if (impact.tunnels.length > 0 || impact.transfers.length > 0) {
@@ -58,7 +63,18 @@ function DeleteHostDialog({ shell, host }: { shell: Workbench; host: HostView })
   const { quitTransfers } = useSyncExternalStore(shell.subscribe, shell.getState);
   useEffect(() => shell.windowLifecycle.watchQuitImpact(), [shell]);
 
-  const impact = shell.hostActions.hostImpact(host.id, quitTransfers);
+  const [keptSessions, setKeptSessions] = useState<KeptSessionsState>({ kind: "loading" });
+  useEffect(() => {
+    let closed = false;
+    void shell.hostActions.readKeptSessions(host.id).then((state) => {
+      if (!closed) setKeptSessions(state);
+    });
+    return () => {
+      closed = true;
+    };
+  }, [shell, host.id]);
+
+  const impact = shell.hostActions.hostImpact(host.id, quitTransfers, keptSessions);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
   const cancel = () => {
@@ -74,7 +90,9 @@ function DeleteHostDialog({ shell, host }: { shell: Workbench; host: HostView })
       setPending(false);
     }
   };
-  const checking = impact.transfersStatus === "loading";
+  const checkingTransfers = impact.transfersStatus === "loading";
+  const checkingKept = impact.keptStatus === "loading";
+  const checking = checkingTransfers || checkingKept;
   const lines = notes(impact, host.label);
   return (
     <Dialog
@@ -104,9 +122,18 @@ function DeleteHostDialog({ shell, host }: { shell: Workbench; host: HostView })
           ))}
         </ul>
       ) : (
-        <p>{`No open sessions, tabs, tunnels or transfers on ${host.label}.`}</p>
+        impact.keptStatus === "ready" && (
+          <p>{`No open sessions, tabs, tunnels or transfers on ${host.label}.`}</p>
+        )
       )}
-      {checking && <p className="text-muted">Checking active transfers…</p>}
+      {checkingKept && <p className="text-muted">Checking for kept terminals…</p>}
+      {impact.keptError !== undefined && (
+        <output className="block">
+          Could not check for terminals kept on {host.label}: {impact.keptError}. Deleting the host
+          still ends them if it can be reached.
+        </output>
+      )}
+      {checkingTransfers && <p className="text-muted">Checking active transfers…</p>}
       {impact.transfersError !== undefined && (
         <output className="block">
           Could not check active transfers: {impact.transfersError}. Deleting the host still cancels

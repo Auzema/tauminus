@@ -32,6 +32,12 @@ export interface TriggerSource {
   fire(handle: number, lines: string[]): Promise<FiredView[] | null>;
 }
 
+interface WatchBuffer {
+  readonly baseY: number;
+  readonly cursorY: number;
+  getLine(y: number): WatchLine | undefined;
+}
+
 interface WatchLine {
   readonly isWrapped: boolean;
   translateToString(trimRight?: boolean): string;
@@ -40,13 +46,12 @@ interface WatchLine {
 /** The parts of a terminal a watcher uses; an xterm.js `Terminal` has them. */
 interface WatchTerminal {
   readonly buffer: {
-    readonly active: {
+    readonly active: WatchBuffer & {
       readonly type: "normal" | "alternate";
-      readonly baseY: number;
-      readonly cursorY: number;
       readonly length: number;
-      getLine(y: number): WatchLine | undefined;
     };
+    /** The shell's own screen, also while a full-screen program has the other. */
+    readonly normal?: WatchBuffer;
     onBufferChange(listener: () => void): IDisposable;
   };
   onWriteParsed(listener: () => void): IDisposable;
@@ -78,6 +83,8 @@ export class TriggerWatcher {
   /** The current output's quiet deadline, even while no rules are enabled. */
   #idleUntil = 0;
   /** The waiting line last read for send rules, by where it starts and what it says. */
+  /** The line [`skip`] found waiting, by its first row. */
+  #skipped: { marker: IMarker; text: string } | undefined;
   #waiting = "";
   #prepared: PreparedView | undefined;
   #preparing: Promise<void> | undefined;
@@ -117,6 +124,34 @@ export class TriggerWatcher {
     if (remaining > 0) this.#armWaiting(remaining);
   }
 
+  /**
+   * The screen was drawn again from a checkpoint: all it shows was read when
+   * it was printed. Watches from the cursor's line on, and that line was read
+   * for send rules too, so nothing is answered twice.
+   */
+  skip(): void {
+    if (this.#disposed) return;
+    clearTimeout(this.#idle);
+    this.#idleUntil = 0;
+    this.#next?.dispose();
+    this.#next = undefined;
+    const { active, normal } = this.#term.buffer;
+    const waiting = this.#waitingLine(normal ?? active);
+    this.#waiting = waiting?.key ?? "";
+    this.#skipped?.marker.dispose();
+    this.#skipped = undefined;
+    if (waiting && active.type === "normal") {
+      const marker = this.#term.registerMarker(waiting.row - active.baseY - active.cursorY);
+      if (marker) {
+        // The marker follows the line. Its row now may be another line's later.
+        this.#skipped = { marker, text: waiting.text };
+        this.#waiting = "";
+      }
+    }
+    // On the alternate screen the mark is made once the program leaves it.
+    if (active.type === "normal" && this.#prepared?.triggers.length !== 0) this.#take(false);
+  }
+
   #resetRules(): void {
     this.#generation += 1;
     this.#prepared = undefined;
@@ -130,6 +165,7 @@ export class TriggerWatcher {
     clearTimeout(this.#idle);
     for (const listener of this.#listeners) listener.dispose();
     this.#next?.dispose();
+    this.#skipped?.marker.dispose();
   }
 
   #schedule(output = false): void {
@@ -236,7 +272,8 @@ export class TriggerWatcher {
       const prepared = await this.#prepare();
       if (this.#disposed || !prepared?.triggers.some((t) => !finishedLines(t))) return;
       const waiting = this.#waitingLine();
-      if (waiting === undefined || waiting.key === this.#waiting) return;
+      if (waiting === undefined || waiting.key === this.#waiting || this.#wasSkipped(waiting))
+        return;
       this.#waiting = waiting.key;
       const fired = (await this.#source.fire(prepared.handle, [waiting.text])) ?? [];
       // Only if the line is still the one waiting: output may have come.
@@ -259,9 +296,23 @@ export class TriggerWatcher {
     }
   }
 
-  /** The cursor's line up to the cursor, and a key for it. */
-  #waitingLine(): { key: string; text: string } | undefined {
-    const buffer = this.#term.buffer.active;
+  /**
+   * Whether the line is the one [`skip`] found waiting. A resize moves it to
+   * another row, and may cut its end off.
+   */
+  #wasSkipped({ row, text }: { row: number; text: string }): boolean {
+    const skipped = this.#skipped;
+    if (!skipped) return false;
+    if (skipped.marker.line === row && skipped.text.startsWith(text)) return true;
+    skipped.marker.dispose();
+    this.#skipped = undefined;
+    return false;
+  }
+
+  /** The cursor's line up to the cursor, its first row, and a key for it. */
+  #waitingLine(
+    buffer: WatchBuffer = this.#term.buffer.active,
+  ): { key: string; text: string; row: number } | undefined {
     const cursor = buffer.baseY + buffer.cursorY;
     let start = cursor;
     while (start > 0 && buffer.getLine(start)?.isWrapped) start -= 1;
@@ -271,7 +322,7 @@ export class TriggerWatcher {
     }
     const cut = text.slice(0, MAX_LINE);
     if (cut.trim() === "") return undefined;
-    return { key: `${start}:${cut}`, text: cut };
+    return { key: `${start}:${cut}`, text: cut, row: start };
   }
 
   /**

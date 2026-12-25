@@ -25,9 +25,9 @@ type Applied = "applied" | "ignored" | "needsSnapshot";
 export class ObservedMirror {
   #watermark: number | undefined;
   #rows = new Map<string, ObservedAgentView>();
-  #badges = new Map<number, string>();
+  #badges = new Map<string, string>();
   /** The newest generation seen per session, kept past a row's removal. */
-  #generations = new Map<number, number>();
+  #generations = new Map<string, number>();
 
   /** The number of the last change applied; `undefined` until a snapshot loads. */
   get watermark(): number | undefined {
@@ -91,24 +91,24 @@ export class ObservedMirror {
   }
 
   /** The run a session's pane shows, if any. */
-  run(sessionId: number): ObservedAgentView | undefined {
+  run(sessionId: string): ObservedAgentView | undefined {
     for (const row of this.#rows.values()) if (row.sessionId === sessionId) return row;
     return undefined;
   }
 
   /** The product a session's pane shows a badge for, if any. */
-  badge(sessionId: number): string | undefined {
+  badge(sessionId: string): string | undefined {
     return this.#badges.get(sessionId);
   }
 
   /** Ordered by session. */
-  badges(): { sessionId: number; cliId: string }[] {
+  badges(): { sessionId: string; cliId: string }[] {
     return [...this.#badges]
       .map(([sessionId, cliId]) => ({ sessionId, cliId }))
-      .toSorted((a, b) => a.sessionId - b.sessionId);
+      .toSorted((a, b) => (a.sessionId < b.sessionId ? -1 : 1));
   }
 
-  #seen(sessionId: number, generation: number): void {
+  #seen(sessionId: string, generation: number): void {
     if ((this.#generations.get(sessionId) ?? 0) < generation)
       this.#generations.set(sessionId, generation);
   }

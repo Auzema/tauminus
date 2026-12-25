@@ -72,7 +72,7 @@ impl World {
         self.probe.set(root(session), ForegroundRead::NoForeground);
         self.feed()
             .attach(
-                SessionId::new(session),
+                SessionId::new(session.into()),
                 &SessionMeta::local(),
                 Some(root(session)),
             )
@@ -81,7 +81,7 @@ impl World {
 
     fn end(&self, session: u64) {
         self.feed()
-            .ended(SessionId::new(session), SessionKind::Local);
+            .ended(SessionId::new(session.into()), SessionKind::Local);
     }
 
     /// The activity the pane's run shows.
@@ -90,7 +90,7 @@ impl World {
             .snapshot()
             .rows
             .into_iter()
-            .find(|row| row.session == SessionId::new(session))
+            .find(|row| row.session == SessionId::new(session.into()))
             .map(|row| row.status.activity)
     }
 
@@ -100,7 +100,7 @@ impl World {
             .snapshot()
             .rows
             .into_iter()
-            .find(|row| row.session == SessionId::new(session))
+            .find(|row| row.session == SessionId::new(session.into()))
             .map(|row| row.status.cli.as_str().to_owned())
     }
 }

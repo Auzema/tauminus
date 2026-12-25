@@ -4,18 +4,44 @@
 //! Materialize both terminal buffers, including parser state, for a late view.
 //! Short sessions retain their ordered input until a checkpoint is needed.
 
-use super::SessionError;
-use std::{fmt, sync::Arc};
+use super::shell::{ShellState, ShellTracker};
+use super::{RECENT_OUTPUT, SessionError};
+use std::{fmt, sync::Arc, time::Instant};
 use tauminus_domain::TerminalSize;
 use tokio::sync::broadcast;
 
 // Reserve space for both buffers, including the rows of a tall, narrow grid.
 // A resize may expand columns before discarding rows.
 const MODEL_BUDGET: usize = 8 * 1024 * 1024;
+// Above this a grid keeps packed rows, which for ordinary screens take far
+// less than a cell each.
+const DENSE_BUDGET: usize = 4 * 1024 * 1024;
 
 fn fits_dense(cols: u16, rows: u16) -> bool {
     let row = usize::from(cols) * size_of::<avt::Cell>() + size_of::<avt::Line>();
-    2 * usize::from(rows) * row <= MODEL_BUDGET
+    2 * usize::from(rows) * row <= DENSE_BUDGET
+}
+
+/// Rows the model keeps above the screen: a taller window shows them again, as
+/// the view's terminal does, instead of empty rows below.
+const ABOVE: usize = 64;
+const ABOVE_BYTES: usize = 1024 * 1024;
+
+fn above(size: TerminalSize) -> usize {
+    if fits_dense(size.cols(), size.rows()) {
+        (ABOVE_BYTES / (usize::from(size.cols()) * size_of::<avt::Cell>())).min(ABOVE)
+    } else {
+        0
+    }
+}
+
+/// The end of `rows` that fills what the model keeps above a screen of `size`.
+/// It is found by the line feeds, of which the last screen of them only moves
+/// the rows away.
+fn last_rows(rows: &[u8], size: TerminalSize) -> &[u8] {
+    let feeds = above(size) + usize::from(size.rows());
+    let mut ends = rows.iter().enumerate().rev().filter(|&(_, &b)| b == b'\n');
+    ends.nth(feeds).map_or(rows, |(at, _)| &rows[at + 1..])
 }
 
 // Reserve space for the old/new row deques during streaming reflow and for
@@ -32,7 +58,54 @@ pub struct ScreenSnapshot {
     pub contents: String,
     /// A Unicode scalar split between this checkpoint and the live stream.
     pub utf8_prefix: Vec<u8>,
+    /// What scrolled off above it, where that is known.
+    pub above: Option<ScreenAbove>,
 }
+
+/// Scrollback, as what a terminal reads before the screen itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScreenAbove {
+    /// It is all there is. Otherwise it goes on from what the view has.
+    pub fresh: bool,
+    pub rows: String,
+    /// Set when the view missed nothing: this only adds the scrollback to
+    /// what it shows. Then it says where the shell's marks are now.
+    pub shell: Option<ShellState>,
+}
+
+/// A picture that is not whole yet.
+struct Painting {
+    /// It replaces everything.
+    fresh: bool,
+    rows: Vec<u8>,
+    /// How much of `rows` prepares the terminal for them.
+    first: usize,
+    screen: Vec<u8>,
+}
+
+impl ScreenAbove {
+    fn new(fresh: bool, rows: Vec<u8>, shell: Option<ShellState>) -> Self {
+        let mut rows = String::from_utf8(rows)
+            .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned());
+        if !rows.is_empty() {
+            rows.push_str(DRAW);
+        }
+        if !fresh {
+            rows.push_str(PLAIN);
+        }
+        Self { fresh, rows, shell }
+    }
+}
+
+/// The modes a checkpoint only ever sets, for a terminal that was not reset
+/// before it. What writes the rows resets the others.
+const PLAIN: &str = "\x1b[?45;1004;2004l\x1b>\x1b[0 q";
+/// Has a view keep what it draws until the screen is there: thousands of rows
+/// would run through it otherwise.
+const HOLD: &[u8] = b"\x1b[?2026h";
+/// What moved the rows off the screen left the cursor at the bottom, and the
+/// screen that follows is written from the top.
+const DRAW: &str = "\x1b[H\x1b[?2026l";
 
 impl ScreenSnapshot {
     /// Maximum serialized paint accepted by the watch transport.
@@ -49,13 +122,23 @@ pub enum ScreenFrame {
 pub(super) struct ScreenHistory {
     initial: TerminalSize,
     size: TerminalSize,
-    journal: Vec<ScreenFrame>,
+    /// Each with when it came and whether a line had been sent before it.
+    journal: Vec<(ScreenFrame, Instant, bool)>,
     bytes: usize,
+    shell: ShellTracker,
+    /// No line was sent to the session yet.
+    untouched: bool,
     emulator: Option<avt::Terminal>,
     prefix: Vec<u8>,
     // The next live scalar may combine with this glyph. Replay it after the
     // dump's cursor and mode restoration so xterm retains its join state.
     last_glyph: String,
+    /// The rows of the last repaint, until a view has them or there is newer
+    /// output.
+    above: Option<Vec<u8>>,
+    painting: Option<Painting>,
+    /// Something was shown that a later view has not seen.
+    begun: bool,
     live: Option<broadcast::Sender<ScreenFrame>>,
 }
 
@@ -80,9 +163,14 @@ impl ScreenHistory {
             size,
             journal: Vec::new(),
             bytes: 0,
+            shell: ShellTracker::new(),
+            untouched: true,
             emulator: None,
             prefix: Vec::new(),
             last_glyph: String::new(),
+            above: None,
+            painting: None,
+            begun: false,
             live: None,
         }
     }
@@ -94,20 +182,32 @@ impl ScreenHistory {
         let cols = self.initial.cols();
         let rows = self.initial.rows();
         let mut emulator = if fits_dense(cols, rows) {
-            avt::Terminal::new(usize::from(cols), usize::from(rows))
+            let above = Some(above(self.initial));
+            avt::Terminal::with_scrollback(usize::from(cols), usize::from(rows), above)
         } else {
             avt::Terminal::packed_screen_model(usize::from(cols), usize::from(rows), PACKED_BYTES)
         }
         .expect("TerminalSize guarantees nonzero dimensions");
-        for frame in std::mem::take(&mut self.journal) {
+        // The view's terminal erases the screen in place, too.
+        emulator.keep_erased_screen(false);
+        // And has more rows above it than this one.
+        emulator.count_scrollback(tauminus_domain::hold::SCROLLBACK);
+        for (frame, came, untouched) in std::mem::take(&mut self.journal) {
             match frame {
                 ScreenFrame::Grid(grid) => {
                     emulator.feed(self.last_glyph.as_str());
                     self.last_glyph.clear();
                     emulator.resize(usize::from(grid.cols()), usize::from(grid.rows()));
+                    emulator.set_scrollback_limit(above(grid));
                 }
                 ScreenFrame::Bytes(data) => {
-                    feed(&mut emulator, &mut self.last_glyph, &mut self.prefix, &data);
+                    Feed {
+                        emulator: &mut emulator,
+                        pending: &mut self.last_glyph,
+                        prefix: &mut self.prefix,
+                        shell: &mut self.shell,
+                    }
+                    .bytes(&data, came, untouched);
                 }
             }
         }
@@ -115,7 +215,14 @@ impl ScreenHistory {
         self.bytes = 0;
     }
 
+    /// A line was sent to the session before the output from here on.
+    pub(super) fn line_sent(&mut self) {
+        self.untouched = false;
+    }
+
     pub(super) fn output(&mut self, bytes: &[u8]) {
+        self.begun = true;
+        self.above = None;
         if self.bytes.saturating_add(bytes.len()) > 64 * 1024 || self.journal.len() >= 256 {
             self.materialize();
         }
@@ -125,9 +232,16 @@ impl ScreenHistory {
             None
         };
         if let Some(emulator) = &mut self.emulator {
-            feed(emulator, &mut self.last_glyph, &mut self.prefix, bytes);
+            Feed {
+                emulator,
+                pending: &mut self.last_glyph,
+                prefix: &mut self.prefix,
+                shell: &mut self.shell,
+            }
+            .bytes(bytes, Instant::now(), self.untouched);
         } else if let Some(frame) = &frame {
-            self.journal.push(frame.clone());
+            self.journal
+                .push((frame.clone(), Instant::now(), self.untouched));
             self.bytes += bytes.len();
         }
         if let (Some(live), Some(frame)) = (&self.live, frame) {
@@ -136,11 +250,19 @@ impl ScreenHistory {
     }
 
     pub(super) fn resize(&mut self, size: TerminalSize) {
+        if size != self.size {
+            // Those rows are cut for the old width.
+            self.above = None;
+        }
         // Apply every prior byte and grid before converting the existing
         // buffers. This also preserves an escape sequence split by the resize.
         if !self.fits_both_buffers(size) {
             self.materialize();
-            self.emulator.as_mut().unwrap().limit_cells(PACKED_BYTES);
+            let emulator = self.emulator.as_mut().unwrap();
+            emulator.set_scrollback_limit(0);
+            // Those rows go with the next that is read.
+            emulator.feed("");
+            emulator.limit_cells(PACKED_BYTES);
         }
         self.size = size;
         if self.journal.len() >= 256 {
@@ -154,8 +276,9 @@ impl ScreenHistory {
             if fits_dense(size.cols(), size.rows()) {
                 emulator.restore_dense_rows();
             }
+            emulator.set_scrollback_limit(above(size));
         } else {
-            self.journal.push(frame.clone());
+            self.journal.push((frame.clone(), Instant::now(), false));
         }
         if let Some(live) = &self.live {
             let _ = live.send(frame);
@@ -212,7 +335,136 @@ impl ScreenHistory {
             size: self.size,
             contents,
             utf8_prefix: self.prefix.clone(),
+            above: None,
         })
+    }
+
+    /// What follows paints what was there before.
+    pub(super) fn start_repaint(&mut self, fresh: bool) {
+        self.above = None;
+        self.painting = Some(Painting {
+            fresh,
+            rows: Vec::new(),
+            first: 0,
+            screen: Vec::new(),
+        });
+    }
+
+    pub(super) fn paint_row(&mut self, bytes: &[u8]) {
+        let Some(painting) = &mut self.painting else {
+            return;
+        };
+        // The first piece resets the terminal, and that mode with it.
+        let first = painting.rows.is_empty();
+        painting.rows.extend_from_slice(bytes);
+        if first {
+            painting.first = bytes.len();
+            painting.rows.extend_from_slice(HOLD);
+        }
+        if !painting.fresh {
+            self.output(bytes);
+        }
+    }
+
+    pub(super) fn paint_screen(&mut self, bytes: &[u8]) {
+        match &mut self.painting {
+            Some(painting) if painting.fresh => painting.screen.extend_from_slice(bytes),
+            _ => self.output(bytes),
+        }
+    }
+
+    /// The screen of the picture that is whole now, with its rows. `same`: the
+    /// model here had all of it and keeps what it knows. Without a view that
+    /// is `watched` the rows wait for the first to come.
+    pub(super) fn end_repaint(
+        &mut self,
+        same: bool,
+        watched: bool,
+    ) -> Result<ScreenSnapshot, SessionError> {
+        let Some(painting) = self.painting.take() else {
+            return self.snapshot();
+        };
+        let Painting {
+            fresh,
+            rows,
+            first,
+            screen,
+        } = painting;
+        let same = fresh && same && self.can_recover();
+        if fresh && !same {
+            // Everything, the scrollback too. The model keeps little of it, so
+            // it needs only the end of that.
+            self.output(b"\x1bc\x1b[3J");
+            let (start, rest) = rows.split_at(first);
+            let rest = rest.strip_prefix(HOLD).unwrap_or(rest);
+            let rest = if self.has_listeners() {
+                rest
+            } else {
+                last_rows(rest, self.size)
+            };
+            for bytes in start
+                .chunks(RECENT_OUTPUT)
+                .chain(rest.chunks(RECENT_OUTPUT))
+                .chain(screen.chunks(RECENT_OUTPUT))
+            {
+                self.output(bytes);
+            }
+        }
+        let mut snapshot = self.snapshot()?;
+        if watched || !fresh {
+            // For a later view the rows of a loss alone are not everything.
+            let shell = same.then(|| self.shell());
+            snapshot.above = Some(ScreenAbove::new(fresh, rows, shell));
+        } else {
+            // It may wait there for as long as the app runs.
+            let mut rows = rows;
+            rows.shrink_to_fit();
+            self.above = Some(rows);
+        }
+        Ok(snapshot)
+    }
+
+    /// For a view that starts. It takes the rows along: whoever comes later
+    /// asks for them again, unless the session has `ended` and nobody is left
+    /// to ask.
+    pub(super) fn snapshot_with_above(
+        &mut self,
+        ended: bool,
+    ) -> Result<ScreenSnapshot, SessionError> {
+        let mut snapshot = self.snapshot()?;
+        let rows = if ended {
+            self.above.clone()
+        } else {
+            self.above.take()
+        };
+        snapshot.above = rows.map(|rows| ScreenAbove::new(true, rows, None));
+        Ok(snapshot)
+    }
+
+    /// A view that starts now misses rows nothing here has.
+    pub(super) fn lacks_rows(&self) -> bool {
+        self.begun && self.above.is_none()
+    }
+
+    /// The history of a session that ended, taken from its last owner. Those
+    /// who listened to it hear that it is over.
+    pub(super) fn take(&mut self) -> Self {
+        let mut ended = std::mem::take(self);
+        ended.live = None;
+        ended
+    }
+
+    pub(super) fn size(&self) -> TerminalSize {
+        self.size
+    }
+
+    /// What the output so far said beyond the screen.
+    pub(super) fn shell(&mut self) -> ShellState {
+        self.materialize();
+        self.emulator
+            .as_ref()
+            .map(|emulator| self.shell.state(emulator))
+            .unwrap_or_default()
     }
 
     pub(super) fn subscribe(
@@ -227,57 +479,85 @@ impl ScreenHistory {
     }
 }
 
-fn feed_text(emulator: &mut avt::Terminal, pending: &mut String, text: &str) {
-    if let Some((at, ch)) = text.char_indices().rfind(|&(_, ch)| !avt::is_combining(ch)) {
-        emulator.feed(pending.as_str());
-        emulator.feed(&text[..at]);
-        pending.clear();
-        // A CSI final byte can change whether recovery is possible. Apply control
-        // sequences at this output boundary; only a printed glyph needs replay.
-        if emulator.parser_in_ground_state() && !ch.is_control() {
-            pending.push_str(&text[at..]);
-        } else {
-            emulator.feed(&text[at..]);
-        }
-    } else {
-        pending.push_str(text);
-    }
-    // Overflow is recorded by the emulator. Never accumulate an unbounded
-    // string of combining marks across PTY reads.
-    if pending.len() > 9 && pending.chars().count() > 9 {
-        emulator.feed(pending.as_str());
-        pending.clear();
-    }
+/// The model and what it carries between chunks, borrowed for one chunk.
+struct Feed<'a> {
+    emulator: &'a mut avt::Terminal,
+    pending: &'a mut String,
+    prefix: &'a mut Vec<u8>,
+    shell: &'a mut ShellTracker,
 }
 
-fn feed(emulator: &mut avt::Terminal, pending: &mut String, prefix: &mut Vec<u8>, bytes: &[u8]) {
-    let joined;
-    let mut rest = if prefix.is_empty() {
-        bytes
-    } else {
-        joined = [prefix.as_slice(), bytes].concat();
-        prefix.clear();
-        &joined
-    };
-    while !rest.is_empty() {
-        match std::str::from_utf8(rest) {
-            Ok(text) => {
-                feed_text(emulator, pending, text);
-                return;
+impl Feed<'_> {
+    /// Feeds one chunk, stopping at the end of each command mark to note
+    /// where the cursor is then. O(n).
+    fn bytes(&mut self, bytes: &[u8], came: Instant, untouched: bool) {
+        let mut start = 0;
+        for (end, mark) in self.shell.scan(bytes) {
+            self.decode(&bytes[start..end]);
+            start = end;
+            // The glyph held back is before the cursor the mark is at.
+            self.flush();
+            self.shell.mark(mark, self.emulator, came, untouched);
+        }
+        self.decode(&bytes[start..]);
+    }
+
+    fn feed(&mut self, text: &str) {
+        self.emulator.feed_with(text, self.shell.heard());
+    }
+
+    fn flush(&mut self) {
+        self.emulator
+            .feed_with(self.pending.as_str(), self.shell.heard());
+        self.pending.clear();
+    }
+
+    fn text(&mut self, text: &str) {
+        if let Some((at, ch)) = text.char_indices().rfind(|&(_, ch)| !avt::is_combining(ch)) {
+            self.flush();
+            self.feed(&text[..at]);
+            // A CSI final byte can change whether recovery is possible. Apply control
+            // sequences at this output boundary; only a printed glyph needs replay.
+            if self.emulator.parser_in_ground_state() && !ch.is_control() {
+                self.pending.push_str(&text[at..]);
+            } else {
+                self.feed(&text[at..]);
             }
-            Err(error) => {
-                let (valid, remaining) = rest.split_at(error.valid_up_to());
-                feed_text(
-                    emulator,
-                    pending,
-                    std::str::from_utf8(valid).expect("validated UTF-8 prefix"),
-                );
-                if let Some(length) = error.error_len() {
-                    feed_text(emulator, pending, "\u{fffd}");
-                    rest = &remaining[length..];
-                } else {
-                    prefix.extend_from_slice(remaining);
+        } else {
+            self.pending.push_str(text);
+        }
+        // Overflow is recorded by the emulator. Never accumulate an unbounded
+        // string of combining marks across PTY reads.
+        if self.pending.len() > 9 && self.pending.chars().count() > 9 {
+            self.flush();
+        }
+    }
+
+    fn decode(&mut self, bytes: &[u8]) {
+        let joined;
+        let mut rest = if self.prefix.is_empty() {
+            bytes
+        } else {
+            joined = [self.prefix.as_slice(), bytes].concat();
+            self.prefix.clear();
+            &joined
+        };
+        while !rest.is_empty() {
+            match std::str::from_utf8(rest) {
+                Ok(text) => {
+                    self.text(text);
                     return;
+                }
+                Err(error) => {
+                    let (valid, remaining) = rest.split_at(error.valid_up_to());
+                    self.text(std::str::from_utf8(valid).expect("validated UTF-8 prefix"));
+                    if let Some(length) = error.error_len() {
+                        self.text("\u{fffd}");
+                        rest = &remaining[length..];
+                    } else {
+                        self.prefix.extend_from_slice(remaining);
+                        return;
+                    }
                 }
             }
         }
@@ -309,9 +589,9 @@ mod tests {
 
     #[test]
     fn a_session_that_fills_its_mark_store_leaves_other_sessions_recoverable() {
-        let mut busy = ScreenHistory::default();
-        // 112 distinct eighth marks by 64 distinct ninth marks need more
-        // overflow nodes than one terminal may hold.
+        // 112 distinct eighth marks by 64 distinct ninth marks, all on screen
+        // at once, need more nodes than one terminal may hold.
+        let mut busy = ScreenHistory::new(TerminalSize::new(80, 120).unwrap());
         for eighth in '\u{300}'..='\u{36f}' {
             let row: String = ('\u{300}'..='\u{33f}')
                 .map(|ninth| nine_marks('x', eighth, ninth))
@@ -322,6 +602,15 @@ mod tests {
             busy.snapshot(),
             Err(SessionError::ScreenCheckpointUnavailable)
         ));
+
+        // The same marks scrolling past a small screen leave no trace in it.
+        let mut scrolling = ScreenHistory::default();
+        for eighth in '\u{300}'..='\u{36f}' {
+            for ninth in '\u{300}'..='\u{33f}' {
+                scrolling.output(format!("{}\r\n", nine_marks('x', eighth, ninth)).as_bytes());
+            }
+        }
+        assert!(scrolling.snapshot().is_ok());
 
         // A second session, while the first is still open, keeps an unseen
         // nine-mark cluster and its checkpoint.
@@ -878,7 +1167,13 @@ mod tests {
         };
         let mut prefix = snapshot.utf8_prefix;
         let mut pending = String::new();
-        feed(&mut replay, &mut pending, &mut prefix, &continuation);
+        Feed {
+            emulator: &mut replay,
+            pending: &mut pending,
+            prefix: &mut prefix,
+            shell: &mut ShellTracker::new(),
+        }
+        .bytes(&continuation, Instant::now(), true);
         replay.feed(pending.as_str());
         assert_eq!(prefix, Vec::<u8>::new());
         assert_eq!(replay.cursor().position(), Some((80, 2)));

@@ -151,7 +151,7 @@ impl RecordingStore for MemoryStore {
 struct Quiet;
 
 impl OutputSink for Quiet {
-    fn send_output(&self, _: Vec<u8>) -> Result<(), SinkClosed> {
+    fn send_output(&self, _: u64, _: Vec<u8>) -> Result<(), SinkClosed> {
         Ok(())
     }
 

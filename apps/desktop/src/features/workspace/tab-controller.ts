@@ -323,7 +323,11 @@ export class TabController {
     return {
       spec: terminal?.spec,
       live: isLive(status?.kind),
+      running: terminal?.sessionId !== undefined,
+      seeking: terminal?.seeking === true,
       cached: status?.kind === "cached" || (status?.kind === "failed" && status.afterLoss === true),
+      kept: terminal?.outlivesApp === true,
+      away: status?.kind === "away",
     };
   }
 

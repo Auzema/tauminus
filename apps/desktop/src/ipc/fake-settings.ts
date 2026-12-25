@@ -508,6 +508,15 @@ export const BUILTIN_DEFINITIONS: readonly FakeDefinition[] = [
     device: false,
   },
   {
+    id: "terminal.keptHistoryMiB",
+    group: "terminal",
+    kind: { type: "int", min: 1, max: 8 },
+    default: 1,
+    apply: "apply",
+    host: true,
+    device: false,
+  },
+  {
     id: "terminal.copyOnSelect",
     group: "terminal",
     kind: { type: "bool" },

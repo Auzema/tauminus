@@ -50,6 +50,7 @@ pub(crate) async fn session_open<R: tauri::Runtime>(
     on_output: Channel<TerminalFrame>,
     on_exit: Channel<SessionExit>,
 ) -> Result<SessionHandle, CommandError> {
+    let page = app.state::<Arc<SessionManager>>().page();
     let windows = app.state::<crate::windows_shells::WindowsShells>();
     let cache = app.state::<crate::preflight::InventoryCache>();
     let size = TerminalSize::try_from(size)?;
@@ -106,7 +107,7 @@ pub(crate) async fn session_open<R: tauri::Runtime>(
         }
     }
     let shells = shells.inner().clone();
-    let sink = ChannelSink::new(on_output, on_exit);
+    let sink = ChannelSink::new(on_output, on_exit, page);
     // Finding the shells reads folders and spawning a process blocks for a
     // fork and exec; keep both off the async worker threads.
     let id = tauri::async_runtime::spawn_blocking(move || {
@@ -115,7 +116,7 @@ pub(crate) async fn session_open<R: tauri::Runtime>(
     })
     .await
     .map_err(|e| CommandError::new(ErrorCode::Internal, e.to_string()))??;
-    SessionHandle::try_from(id)
+    Ok(id.into())
 }
 
 #[cfg(feature = "bench-mixed-profile")]
@@ -391,7 +392,8 @@ pub(crate) async fn session_take_control(
     Ok(sessions.take_local_control_at(id.into(), revision)?)
 }
 
-/// Reports bytes the terminal view has finished parsing, for flow control.
+/// Reports bytes view `view` has finished parsing, for flow control. A
+/// session's first view is 1; `session_attach` numbers the later ones.
 #[tauri::command]
 #[specta::specta]
 #[expect(
@@ -401,10 +403,11 @@ pub(crate) async fn session_take_control(
 pub(crate) fn session_acknowledge(
     sessions: State<'_, Arc<SessionManager>>,
     id: SessionHandle,
+    view: u32,
     bytes: u32,
 ) -> Result<(), CommandError> {
     let bytes = usize::try_from(bytes).unwrap_or(usize::MAX);
-    Ok(sessions.acknowledge(id.into(), bytes)?)
+    Ok(sessions.acknowledge(id.into(), view, bytes)?)
 }
 
 #[tauri::command]

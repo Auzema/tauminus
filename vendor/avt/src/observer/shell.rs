@@ -251,7 +251,7 @@ fn command_text(terminal: &Terminal, anchor: &Anchor) -> Option<String> {
         .enumerate()
     {
         let col = if index == 0 { start_col } else { 0 };
-        let cells = line.cells().get(col..)?;
+        let cells = line.joined_cells().get(col..)?;
 
         if cells.first().is_some_and(|cell| cell.width() == 0) {
             return None;
@@ -359,16 +359,22 @@ mod tests {
 
     #[test]
     fn command_capture_survives_reflow_edits_and_scrolling() {
-        let mut terminal = Terminal::new(24, 4).unwrap();
-        let mut shell = ShellTracker::new();
-        terminal.feed_with([PROMPT, "echo ok"], &mut shell);
-        terminal.resize_with(4, 6, &mut shell);
-        let events = terminal.feed_with(SUBMIT, &mut shell);
+        // The prompt is the cursor's line, which a resize only cuts.
+        for (cols, resized) in [(24, 10), (6, 24)] {
+            let mut terminal = Terminal::new(cols, 4).unwrap();
+            let mut shell = ShellTracker::new();
+            terminal.feed_with([PROMPT, "echo ok"], &mut shell);
+            terminal.resize_with(resized, 6, &mut shell);
+            let events = terminal.feed_with(SUBMIT, &mut shell);
 
-        assert!(matches!(
-            &events[0],
-            ShellEvent::CommandSubmitted(command) if command.text.as_deref() == Some("echo ok")
-        ));
+            assert!(
+                matches!(
+                    &events[0],
+                    ShellEvent::CommandSubmitted(command) if command.text.as_deref() == Some("echo ok")
+                ),
+                "{cols} to {resized}: {events:?}"
+            );
+        }
 
         for input in [
             format!("{PROMPT}echo\r\x1b[P{SUBMIT}"),

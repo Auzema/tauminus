@@ -22,8 +22,8 @@ use std::collections::{HashMap, HashSet};
 
 use thiserror::Error;
 
-use crate::SerialSettings;
 use crate::project::{HostRef, ProjectId};
+use crate::{SerialSettings, SessionId};
 
 /// Panes in one tab: more stop being readable on one screen.
 pub const MAX_PANES_PER_TAB: usize = 16;
@@ -149,6 +149,9 @@ pub enum PaneTree {
         launch: PaneLaunch,
         /// The name entered through Rename Pane. Unnamed panes follow the shell title.
         name: Option<String>,
+        /// The session the pane showed when it was saved. A page that finds
+        /// it still there attaches to it; one that does not opens `launch`.
+        session: Option<SessionId>,
     },
     Split {
         direction: Direction,
@@ -355,7 +358,11 @@ impl PaneTree {
     /// A pane whose title comes from its terminal.
     #[must_use]
     pub fn pane(launch: PaneLaunch) -> Self {
-        Self::Pane { launch, name: None }
+        Self::Pane {
+            launch,
+            name: None,
+            session: None,
+        }
     }
 
     /// Checks a tree read back from storage or sent by the view, and replaces
@@ -396,12 +403,20 @@ impl PaneTree {
 
     fn repair(self) -> Result<Self, WorkspaceError> {
         match self {
-            Self::Pane { launch, name } => {
+            Self::Pane {
+                launch,
+                name,
+                session,
+            } => {
                 launch.check()?;
                 if let Some(name) = &name {
                     bytes("pane name", name, MAX_LABEL_BYTES)?;
                 }
-                Ok(Self::Pane { launch, name })
+                Ok(Self::Pane {
+                    launch,
+                    name,
+                    session,
+                })
             }
             Self::Split {
                 direction,

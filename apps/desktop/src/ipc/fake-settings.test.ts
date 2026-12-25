@@ -211,6 +211,7 @@ describe("the fake registry for the Terminal and Connections groups", () => {
   it("has the settings, ranges and apply modes of the backend registry", () => {
     const table: readonly (readonly [string, string, boolean, boolean])[] = [
       ["terminal.scrollback", "apply", true, false],
+      ["terminal.keptHistoryMiB", "apply", true, false],
       ["terminal.clipboard", "now", true, false],
       ["terminal.bell", "now", true, false],
       ["terminal.historySuggestions", "now", true, false],
@@ -229,7 +230,7 @@ describe("the fake registry for the Terminal and Connections groups", () => {
       const def = BUILTIN_DEFINITIONS.find((d) => d.id === id);
       expect([id, def?.apply, def?.host, def?.device]).toEqual([id, apply, host, device]);
     }
-    expect([inGroup("terminal").length, inGroup("connections").length]).toEqual([18, 7]);
+    expect([inGroup("terminal").length, inGroup("connections").length]).toEqual([19, 7]);
   });
 
   it("takes each whole-number limit on both edges and refuses one past either", async () => {
@@ -237,6 +238,7 @@ describe("the fake registry for the Terminal and Connections groups", () => {
     const limits: readonly (readonly [string, number, number])[] = [
       ["terminal.size", 10, 20],
       ["terminal.scrollback", 1_000, 100_000],
+      ["terminal.keptHistoryMiB", 1, 8],
       ["connections.timeout", 5, 120],
       ["connections.keepalive", 0, 300],
     ];

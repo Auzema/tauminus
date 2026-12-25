@@ -564,6 +564,7 @@ pub(crate) async fn host_connect<R: tauri::Runtime>(
     on_prompt: Channel<PromptRequest>,
 ) -> Result<SessionHandle, CommandError> {
     use tauri::Manager as _;
+    let page = app.state::<Arc<SessionManager>>().page();
     let host = parse_host(&id)?;
     let opens = app.state::<PendingOpens>();
     let opening = opens.claim(attempt, &host)?;
@@ -617,7 +618,7 @@ pub(crate) async fn host_connect<R: tauri::Runtime>(
                         .shell = Some(shell);
                 }
                 let prompter = prompter(&broker, on_prompt);
-                let sink = ChannelSink::new(on_output, on_exit);
+                let sink = ChannelSink::new(on_output, on_exit, page);
                 let session = ssh
                     .open_saved(
                         dial,
@@ -638,7 +639,7 @@ pub(crate) async fn host_connect<R: tauri::Runtime>(
     if let Some(monitor) = monitor {
         let _ = monitor.await;
     }
-    SessionHandle::try_from(session)
+    Ok(session.into())
 }
 
 /// Refuse an unverifiable directory before a shell can run elsewhere.

@@ -91,7 +91,7 @@ impl Screen {
 }
 
 impl OutputSink for Screen {
-    fn send_output(&self, batch: Vec<u8>) -> Result<(), SinkClosed> {
+    fn send_output(&self, _: u64, batch: Vec<u8>) -> Result<(), SinkClosed> {
         self.0.lock().unwrap().extend_from_slice(&batch);
         Ok(())
     }

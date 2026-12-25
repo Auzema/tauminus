@@ -22,6 +22,13 @@ const BLINK_MASK: u8 = 1 << 3;
 const INVERSE_MASK: u8 = 1 << 4;
 
 impl Pen {
+    pub(crate) fn background_only(&self) -> Self {
+        Pen {
+            background: self.background,
+            ..Pen::default()
+        }
+    }
+
     pub fn foreground(&self) -> Option<Color> {
         self.foreground
     }

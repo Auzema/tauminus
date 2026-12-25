@@ -51,7 +51,7 @@ use tauminus_app::ports::{
     ExitCallback, ExitWatch, ExitWatchError, ForegroundProbe, ForegroundRead, ObserverCapability,
     OutputSink, ProbeRoot, ProcessIdentity, PtyLauncher, SinkClosed,
 };
-use tauminus_app::{SessionConfig, SessionManager};
+use tauminus_app::{FIRST_VIEW, SessionConfig, SessionManager};
 use tauminus_domain::agent_status::Activity;
 use tauminus_domain::{HostRef, LocalShell, SessionId, SessionMeta, TerminalSize};
 use tauminus_pty::{IntegratedPtyLauncher, NativePtyLauncher, ShellIntegration};
@@ -126,7 +126,7 @@ struct Sink {
 }
 
 impl OutputSink for Sink {
-    fn send_output(&self, batch: Vec<u8>) -> Result<(), SinkClosed> {
+    fn send_output(&self, _at: u64, batch: Vec<u8>) -> Result<(), SinkClosed> {
         let asks = batch.windows(4).filter(|w| *w == b"\x1b[6n").count();
         let bytes = batch.len();
         let mut output = self.output.lock().unwrap_or_else(PoisonError::into_inner);
@@ -269,7 +269,7 @@ impl Lab {
         let sessions = Arc::clone(&self.sessions);
         tokio::spawn(async move {
             while let Some(Shown { bytes, asks }) = seen.recv().await {
-                let _ = sessions.acknowledge(id, bytes);
+                let _ = sessions.acknowledge(id, FIRST_VIEW, bytes);
                 for _ in 0..asks {
                     let _ = sessions.write(id, b"\x1b[1;1R".to_vec()).await;
                 }

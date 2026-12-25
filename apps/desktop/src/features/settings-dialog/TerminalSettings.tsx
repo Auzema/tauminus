@@ -157,6 +157,7 @@ export function TerminalSettings({
         "scrollSpeed",
         "ligatures",
         "scrollback",
+        "keptHistoryMiB",
         "bell",
         "historySuggestions",
         "shellIntegration",

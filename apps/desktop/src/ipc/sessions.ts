@@ -6,6 +6,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import {
   type AgentKeyView,
   type AgentStartView,
+  type AttachedSessionView,
   type ConversationSpec,
   type AnswerSpec,
   type AgentInputGateView,
@@ -18,6 +19,11 @@ import {
   type ForegroundAgentView,
   type ForegroundView,
   type GridSize,
+  type HostTerminalsView,
+  type KeptReleasesView,
+  type KeptRenewedView,
+  type LiveSessionView,
+  type SessionKindView,
   type LocalShellView,
   type ObservedAgentChangeView,
   type ObservedAgentEventView,
@@ -31,6 +37,8 @@ import {
   type SessionExit,
   type SshTargetSpec,
   type SerialSpec,
+  type ShellMarkView,
+  type ShellStateView,
   commands,
 } from "./bindings.ts";
 
@@ -41,6 +49,10 @@ export type {
   ForegroundAgentView,
   ForegroundView,
   GridSize,
+  HostTerminalsView,
+  KeptReleasesView,
+  KeptRenewedView,
+  LiveSessionView,
   LocalShellView,
   ObservedAgentChangeView,
   ObservedAgentEventView,
@@ -49,15 +61,20 @@ export type {
   ObserverCapabilityView,
   PaneDetectorView,
   PromptKind,
+  ShellMarkView,
+  ShellStateView,
 };
 
+/** The view a session is opened with; each later attach has a higher number. */
+const FIRST_VIEW = 1;
+
 /** Marks the quiet benchmark channel at native dispatch, outside the measured scenario. */
-export async function calibrateBenchmarkEcho(id: number, channel: number, sequence: number) {
+export async function calibrateBenchmarkEcho(id: string, channel: number, sequence: number) {
   const before = performance.timeOrigin + performance.now();
   try {
     await invoke(
       "session_acknowledge",
-      { id, bytes: 0 },
+      { id, view: FIRST_VIEW, bytes: 0 },
       {
         headers: { "x-tauminus-bench-output": `${channel}/${sequence}` },
       },
@@ -173,9 +190,37 @@ export class SessionCommandError extends Error {
   }
 }
 
+/** Scrollback, written before the screen it belongs to. */
+export interface ScreenAbove {
+  readonly rows: string;
+  /** It is all there is. Otherwise it goes on from what the terminal has. */
+  readonly fresh: boolean;
+  /**
+   * Set when the terminal missed nothing and only gets its scrollback: where
+   * the shell's marks are on the screen that comes with it.
+   */
+  readonly shell?: ShellStateView | null;
+}
+
+/** What a view that attaches to a running or ended session starts from. */
+export interface AttachedState {
+  readonly size: GridSize;
+  /** Bytes the session had printed: output goes on from here. */
+  readonly at: number;
+  /** The title, the folder and the shell's marks, which a checkpoint does not draw. */
+  readonly shell: ShellStateView;
+  /** The input epoch the view before had reached. */
+  readonly inputEpoch: number;
+}
+
 export interface SessionEvents {
-  /** Called with each batch of terminal output, in order. */
-  onOutput(data: Uint8Array, messageIndex?: number): void;
+  /** Called once by `attach`, before any output of the session. */
+  onAttached?(state: AttachedState): void;
+  /**
+   * Called with each batch of terminal output, in order. `at` is the offset
+   * of its first byte in all the session printed.
+   */
+  onOutput(data: Uint8Array, messageIndex?: number, at?: number): void;
   /**
    * Called once when the session ends. `lost` says the connection went
    * away first: the remote shell may still be there to connect to again.
@@ -184,7 +229,21 @@ export interface SessionEvents {
   /** This desktop's host-verified right to write and resize this session. */
   onGrid?: (size: GridSize) => void;
   onScreenGap?: () => void;
-  onScreenSnapshot?: (size: GridSize, contents: string, utf8Prefix: number[]) => void;
+  /**
+   * Something else answers what the program asks the terminal, so this view
+   * must not. Called before any output.
+   */
+  onAnswered?: () => void;
+  /** The host of a session that goes on there cannot be reached, or can be again. */
+  onAway?: (away: boolean) => void;
+  /** A checkpoint: the screen as `at` bytes of output left it. */
+  onScreenSnapshot?: (
+    size: GridSize,
+    contents: string,
+    utf8Prefix: number[],
+    at?: number,
+    above?: ScreenAbove,
+  ) => void;
   onControl?: (local: boolean, revision: number, size?: GridSize) => void;
   /** Called for each question an SSH connect raises. Without it, every prompt is declined. */
   onPrompt?: PromptHandler;
@@ -195,7 +254,8 @@ export interface SessionEvents {
 export interface TerminalSession {
   readonly agentKey?: AgentKeyView;
   readonly conversation?: ConversationSpec;
-  readonly id: number;
+  /** Names the session for as long as it lives, on every page. Never used again. */
+  readonly id: string;
   /** Raw output callback used to correlate the native terminal benchmark. */
   readonly benchmarkChannel?: number;
   recoverScreen?(): Promise<void>;
@@ -252,9 +312,49 @@ export interface TerminalSession {
   fillPassword?(seen: number): Promise<void>;
 }
 
+/** What runs in a pane of `spec`, `null` when it does not say. */
+export function sessionKind(spec: SessionSpec): SessionKindView | null {
+  switch (spec.kind) {
+    case "local":
+    case "telnet":
+    case "serial":
+    case "mosh":
+      return spec.kind;
+    case "host":
+      return "ssh";
+    case "plain-agent":
+      return spec.hostId === null ? "local" : "ssh";
+    case "unavailable":
+    default:
+      return null;
+  }
+}
+
 /** Opens terminal sessions. Components depend on this, never on Tauri. */
 export interface SessionClient {
   open(spec: SessionSpec, size: GridSize, events: SessionEvents): Promise<TerminalSession>;
+  /**
+   * Shows the session `id`, which runs already or ended unwatched: a
+   * checkpoint of its screen, then its output from there. The view before
+   * hears nothing more. Fails with `not_found` when there is no such
+   * session, and with `unavailable` while nobody can tell which of its `kind`
+   * run. Never starts one.
+   */
+  attach?(
+    id: string,
+    events: SessionEvents,
+    kind: SessionKindView | null,
+  ): Promise<TerminalSession>;
+  /** The sessions `attach` takes. */
+  list?(): Promise<LiveSessionView[]>;
+  /** Whether terminals on a host go on without the app, `null` while that is not known. */
+  hostTerminals?(host: string): Promise<HostTerminalsView | null>;
+  /** The helper releases that keep the terminals of a host, `null` for This computer. */
+  keptReleases?(host: string | null): Promise<KeptReleasesView>;
+  /** Has the older of them go on with this app's release while their programs run. */
+  keptRenew?(host: string | null): Promise<KeptRenewedView>;
+  /** Ends a session no view shows. */
+  end?(id: string): Promise<void>;
   /** The shells a terminal on This computer may start, the default first. */
   localShells?(): Promise<LocalShellView[]>;
 }
@@ -264,6 +364,33 @@ type CommandResult<T> = Promise<
 >;
 
 type OpenedSession = Pick<TerminalSession, "id" | "agentKey" | "conversation">;
+
+type OutputFrame =
+  | ArrayBuffer
+  | GridSize
+  | { screenGap: true }
+  | { answered: true }
+  | { away: boolean }
+  | {
+      screenSnapshot: string;
+      at: number;
+      size: GridSize;
+      utf8Prefix: number[];
+      above?: ScreenAbove | null;
+    };
+
+/** Bytes before the output in a frame: the offset of its first byte, little-endian. */
+const FRAME_HEADER = 8;
+
+/** The offset and the bytes of one output frame, without a copy. O(1). */
+function readOutputFrame(frame: ArrayBuffer): { at: number; data: Uint8Array } {
+  const header = new DataView(frame, 0, FRAME_HEADER);
+  return {
+    // Exact up to 2^53 bytes.
+    at: header.getUint32(0, true) + header.getUint32(4, true) * 2 ** 32,
+    data: new Uint8Array(frame, FRAME_HEADER),
+  };
+}
 
 async function unwrap<T>(result: CommandResult<T>): Promise<T> {
   const outcome = await result;
@@ -312,42 +439,151 @@ async function withHostOpen<T>(
   }
 }
 
+interface SessionStream {
+  readonly channels: readonly [Channel<OutputFrame>, Channel<SessionExit>];
+  readonly ended: () => boolean;
+  /** Hands on what was held, in order, and everything after it at once. */
+  release(): void;
+  /** Hands on nothing, now or later. */
+  drop(): void;
+}
+
+/** The channels a session reports on, read into `events`; held back at first if `held`. */
+function sessionStream(events: SessionEvents, benchmark: boolean, held = false): SessionStream {
+  const output = new Channel<OutputFrame>();
+  const exit = new Channel<SessionExit>();
+  let ended = false;
+  let waiting: (() => void)[] | undefined = held ? [] : undefined;
+  let dropped = false;
+  const pass = (one: () => void) => {
+    if (dropped) return;
+    if (waiting) waiting.push(one);
+    else one();
+  };
+  let checkpoints = 0;
+  /** An exit that came before a checkpoint sent ahead of it. */
+  let owed: SessionExit | undefined;
+  const report = (event: SessionExit) => {
+    owed = checkpoints < event.checkpoints ? event : undefined;
+    if (!owed) events.onExit(event.exitCode, event.lost, event.outputBytes);
+  };
+  let index = 0;
+  const show = (frame: OutputFrame) => {
+    const sequence = index++;
+    if (frame instanceof ArrayBuffer) {
+      const { at, data } = readOutputFrame(frame);
+      events.onOutput(data, benchmark ? sequence : undefined, at);
+    } else if ("screenSnapshot" in frame) {
+      checkpoints += 1;
+      events.onScreenSnapshot?.(
+        frame.size,
+        frame.screenSnapshot,
+        frame.utf8Prefix,
+        frame.at,
+        frame.above ?? undefined,
+      );
+      if (owed) report(owed);
+    } else if ("screenGap" in frame) events.onScreenGap?.();
+    else if ("answered" in frame) events.onAnswered?.();
+    else if ("away" in frame) events.onAway?.(frame.away);
+    else events.onGrid?.(frame);
+  };
+  output.onmessage = (frame) => pass(() => show(frame));
+  exit.onmessage = (event) => {
+    ended = true;
+    pass(() => report(event));
+  };
+  return {
+    channels: [output, exit],
+    ended: () => ended,
+    release: () => {
+      const kept = waiting ?? [];
+      waiting = undefined;
+      for (const one of kept) one();
+    },
+    drop: () => {
+      dropped = true;
+      waiting = undefined;
+    },
+  };
+}
+
+/** Reports who may write to the session, from now on. */
+async function watchControl(
+  id: string,
+  events: SessionEvents,
+  stream: SessionStream,
+): Promise<void> {
+  const report = events.onControl;
+  if (!report || stream.ended()) return;
+  const changes = new Channel<[boolean, number, GridSize]>();
+  let streamed = false;
+  changes.onmessage = ([local, revision, grid]) => {
+    streamed = true;
+    report(local, revision, grid);
+  };
+  try {
+    const [local, revision, grid] = await unwrap(commands.sessionWatchControl(id, changes));
+    if (!streamed) report(local, revision, grid);
+  } catch (error) {
+    // A short-lived command can exit between open and watch registration.
+    if (!(error instanceof SessionCommandError && error.code === "not_found")) throw error;
+  }
+}
+
+/** The conversation an agent on `key`'s host is in. */
+function conversationOf(key: AgentKeyView, cli: string, id: string): ConversationSpec {
+  return { id, cli, hostId: key.hostId };
+}
+
+/** What the view `view` of the session does through the backend. */
+function sessionOf(opened: OpenedSession, view: number, fills: boolean): TerminalSession {
+  const { id } = opened;
+  return {
+    ...opened,
+    recoverScreen: () => done(commands.sessionRecoverScreen(id)),
+    takeControl: (revision) => done(commands.sessionTakeControl(id, revision)),
+    write: (data) => done(commands.sessionWrite(id, data)),
+    answerQuestion: (key, revision, hotkey) =>
+      done(commands.agentAnswer(key, id, revision, hotkey)),
+    writeAutomatic: (data, confirmed, guards) =>
+      unwrap(commands.agentWriteInput(id, data, confirmed, [...guards])),
+    writeUserSend: (data, guards, confirmed, offerConfirmation) =>
+      unwrap(
+        commands.agentWriteUserSend(
+          id,
+          data,
+          [...guards],
+          confirmed ?? null,
+          offerConfirmation ?? null,
+        ),
+      ),
+    inputChanged: (epoch) => commands.agentInputChanged(id, epoch),
+    writeBytes: (data) => done(commands.sessionWriteBytes(id, [...data])),
+    resize: (next) => done(commands.sessionResize(id, next)),
+    acknowledge: (bytes) => done(commands.sessionAcknowledge(id, view, bytes)),
+    close: () => done(commands.sessionClose(id)),
+    foreground: () => unwrap(commands.sessionForeground(id)),
+    ...(fills
+      ? {
+          fillOffer: () => unwrap(commands.sessionFillOffer(id)),
+          fillPassword: (seen: number) => done(commands.sessionFillPassword(id, seen)),
+        }
+      : {}),
+  };
+}
+
 export const tauriSessions: SessionClient = {
   async open(spec, size, events) {
     if (spec.kind === "unavailable") {
       throw new SessionCommandError({ code: "not_found", message: spec.message });
     }
     events.onGrid?.(size);
-    let benchmarkChannel: number | undefined;
-    let ended = false;
-    const channels = () => {
-      const output = new Channel<
-        | ArrayBuffer
-        | GridSize
-        | { screenGap: true }
-        | { screenSnapshot: string; size: GridSize; utf8Prefix: number[] }
-      >();
-      const benchmark = import.meta.env.VITE_TAUMINUS_BENCH === "1" && spec.kind === "local";
-      if (benchmark) benchmarkChannel = output.id;
-      let index = 0;
-      output.onmessage = (frame) => {
-        const sequence = index++;
-        if (frame instanceof ArrayBuffer)
-          events.onOutput(new Uint8Array(frame), benchmark ? sequence : undefined);
-        else if ("screenSnapshot" in frame)
-          events.onScreenSnapshot?.(frame.size, frame.screenSnapshot, frame.utf8Prefix);
-        else if ("screenGap" in frame) events.onScreenGap?.();
-        else events.onGrid?.(frame);
-      };
-      const exit = new Channel<SessionExit>();
-      exit.onmessage = (event) => {
-        ended = true;
-        events.onExit(event.exitCode, event.lost, event.outputBytes);
-      };
-      return [output, exit] as const;
-    };
+    const benchmark = import.meta.env.VITE_TAUMINUS_BENCH === "1" && spec.kind === "local";
+    const stream = sessionStream(events, benchmark);
+    const channels = () => stream.channels;
     const prompts = () => promptChannel(events.onPrompt);
-    let opening: CommandResult<number | OpenedSession>;
+    let opening: CommandResult<string | OpenedSession>;
     if (spec.kind === "plain-agent") {
       const request = spec.takeRequest?.();
       if (!request) throw new Error("Start this agent again from New tab.");
@@ -398,66 +634,62 @@ export const tauriSessions: SessionClient = {
       );
     }
     const opened = await unwrap(opening);
-    const session = typeof opened === "number" ? { id: opened } : opened;
-    const { id } = session;
+    const session = typeof opened === "string" ? { id: opened } : opened;
     if (events.signal?.aborted && (spec.kind === "plain-agent" || spec.kind === "host")) {
-      await commands.sessionClose(id).catch(openCleanupFailed);
+      await commands.sessionClose(session.id).catch(openCleanupFailed);
       throw openCancelled();
     }
-    const report = events.onControl;
-    if (report && !ended) {
-      const changes = new Channel<[boolean, number, GridSize]>();
-      let streamed = false;
-      changes.onmessage = ([local, revision, grid]) => {
-        streamed = true;
-        report(local, revision, grid);
-      };
-      try {
-        const [local, revision, grid] = await unwrap(commands.sessionWatchControl(id, changes));
-        if (!streamed) report(local, revision, grid);
-      } catch (error) {
-        // A short-lived command can exit between open and watch registration.
-        if (!(error instanceof SessionCommandError && error.code === "not_found")) {
-          await commands.sessionClose(id).catch(openCleanupFailed);
-          throw error;
-        }
-      }
+    try {
+      await watchControl(session.id, events, stream);
+    } catch (error) {
+      await commands.sessionClose(session.id).catch(openCleanupFailed);
+      throw error;
     }
     return {
-      ...session,
-      recoverScreen: () => done(commands.sessionRecoverScreen(id)),
-      takeControl: (revision) => done(commands.sessionTakeControl(id, revision)),
-      ...(benchmarkChannel === undefined ? {} : { benchmarkChannel }),
-      write: (data) => done(commands.sessionWrite(id, data)),
-      answerQuestion: (key, revision, hotkey) =>
-        done(commands.agentAnswer(key, id, revision, hotkey)),
-      writeAutomatic: (data, confirmed, guards) =>
-        unwrap(commands.agentWriteInput(id, data, confirmed, [...guards])),
-      writeUserSend: (data, guards, confirmed, offerConfirmation) =>
-        unwrap(
-          commands.agentWriteUserSend(
-            id,
-            data,
-            [...guards],
-            confirmed ?? null,
-            offerConfirmation ?? null,
-          ),
-        ),
-      inputChanged: (epoch) => commands.agentInputChanged(id, epoch),
-      writeBytes: (data) => done(commands.sessionWriteBytes(id, [...data])),
-      resize: (next) => done(commands.sessionResize(id, next)),
-      acknowledge: (bytes) => done(commands.sessionAcknowledge(id, bytes)),
-      close: () => done(commands.sessionClose(id)),
-      foreground: () => unwrap(commands.sessionForeground(id)),
       // A local PTY has no saved host login to offer.
-      ...(spec.kind === "local"
-        ? {}
-        : {
-            fillOffer: () => unwrap(commands.sessionFillOffer(id)),
-            fillPassword: (seen: number) => done(commands.sessionFillPassword(id, seen)),
-          }),
+      ...sessionOf(session, FIRST_VIEW, spec.kind !== "local"),
+      ...(benchmark ? { benchmarkChannel: stream.channels[0].id } : {}),
     };
   },
+  async attach(id, events, kind) {
+    const stream = sessionStream(events, false, true);
+    let attached: AttachedSessionView;
+    try {
+      attached = await unwrap(commands.sessionAttach(id, kind, ...stream.channels));
+      // The checkpoint can come before the reply that says what it is of.
+      events.onGrid?.(attached.size);
+      events.onAttached?.({
+        size: attached.size,
+        at: attached.at,
+        shell: attached.shell,
+        inputEpoch: attached.inputEpoch,
+      });
+    } catch (error) {
+      stream.drop();
+      throw error;
+    }
+    stream.release();
+    // A failure here leaves the session running for another attempt: only the
+    // tab that shows it may end it.
+    await watchControl(id, events, stream);
+    const { agent } = attached;
+    return sessionOf(
+      {
+        id,
+        ...(agent ? { agentKey: agent.key } : {}),
+        ...(agent?.conversation && agent.cli
+          ? { conversation: conversationOf(agent.key, agent.cli, agent.conversation) }
+          : {}),
+      },
+      attached.view,
+      attached.kind !== "local",
+    );
+  },
+  list: () => unwrap(commands.sessionList()),
+  hostTerminals: (host) => commands.hostTerminalsOutlive(host),
+  keptReleases: (host) => unwrap(commands.keptReleases(host)),
+  keptRenew: (host) => unwrap(commands.keptRenew(host)),
+  end: (id) => done(commands.sessionClose(id)),
   localShells: () => unwrap(commands.localShells()),
 };
 
@@ -477,7 +709,7 @@ export interface ObservedSessionsClient {
   /** Whether a host's runs can be observed; `null` is This computer. */
   capability(hostId: string | null): Promise<ObserverCapabilityView>;
   /** Which detector owns a session's pane; `null` before it attaches or after it ends. */
-  detector(sessionId: number): Promise<PaneDetectorView | null>;
+  detector(sessionId: string): Promise<PaneDetectorView | null>;
 }
 
 export const tauriObservedSessions: ObservedSessionsClient = {

@@ -1,6 +1,6 @@
 # ADR 0036: A workspace for coding agents across hosts
 
-- Status: accepted, amended 2026-12-14 (shipped as release 0.1.0; the prod guard is deferred to #814); amended 2026-12-22 by [ADR 0052](0052-remove-tmux-and-herdr.md) (tmux and Herdr runtimes and the runtime axis of host status are removed)
+- Status: accepted, amended 2026-12-14 (shipped as release 0.1.0; the prod guard is deferred to #814); amended 2026-12-22 by [ADR 0052](0052-remove-tmux-and-herdr.md) (tmux and Herdr runtimes and the runtime axis of host status are removed); amended 2026-12-24 by [ADR 0053](0053-session-holders.md) (agents go on without the app on macOS, Linux and hosts with the helper)
 - Date: 2026-11-30
 
 ## Context

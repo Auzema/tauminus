@@ -782,7 +782,7 @@ pub(super) async fn confirm_task_start(
                                     exited = true;
                                     return Err(std::io::Error::other("The task launcher exited before connecting."));
                                 }
-                                Some(TerminalEvent::Resized(_)) => continue,
+                                Some(TerminalEvent::Resized(_) | TerminalEvent::Repaint(_) | TerminalEvent::Away(_)) => continue,
                                 Some(TerminalEvent::Closed | TerminalEvent::Lost) => {
                                     return Err(std::io::Error::other("The task terminal closed before connecting."));
                                 }
@@ -2523,12 +2523,17 @@ mod tests {
         ));
         let enter = first.open(
             &shells,
+            None,
             &preflight,
             &HostRef::Local,
             None,
             Some(pin.clone()),
             None,
             size,
+            (
+                tauminus_domain::SessionId::new(2),
+                tauminus_app::ports::HeldNote::default(),
+            ),
         );
         let change_branch = async {
             let deadline = std::time::Duration::from_secs(15);
@@ -2576,12 +2581,17 @@ mod tests {
             launcher()
                 .open(
                     &shells,
+                    None,
                     &preflight,
                     &HostRef::Local,
                     None,
                     Some(pin),
                     None,
-                    size
+                    size,
+                    (
+                        tauminus_domain::SessionId::new(1),
+                        tauminus_app::ports::HeldNote::default(),
+                    ),
                 )
                 .await
                 .is_err()

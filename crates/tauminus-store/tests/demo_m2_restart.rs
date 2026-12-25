@@ -314,6 +314,7 @@ fn demo_workspace(first: &tauminus_domain::Project) -> WorkspaceDoc {
                                 folder: Some(first.path.as_str().into()),
                             },
                             name: Some("Review logs".into()),
+                            session: None,
                         },
                     ],
                 },

@@ -10,7 +10,7 @@ import type { ProjectView, SessionSpec } from "@/ipc/index.ts";
 import type { PaneId } from "./layout.ts";
 import { LIFECYCLE_LABEL, tabLifecycleOf, tabOriginOf } from "./origin.ts";
 
-type SurvivalKind = "plain-local" | "plain-ssh";
+type SurvivalKind = "kept" | "plain-local" | "plain-ssh";
 
 interface SurvivalRow {
   readonly event: string;
@@ -18,6 +18,11 @@ interface SurvivalRow {
 }
 
 const SURVIVAL_TABLE: Record<SurvivalKind, readonly SurvivalRow[]> = {
+  kept: [
+    { event: "Network lost", outcome: "Goes on" },
+    { event: "Quit the app", outcome: "Goes on, unless you end it" },
+    { event: "Host reboot", outcome: "Process lost" },
+  ],
   "plain-local": [
     { event: "Network lost", outcome: "Unaffected" },
     { event: "Quit the app", outcome: "Process lost" },
@@ -38,8 +43,8 @@ export function survivalRows(kind: SurvivalKind): readonly SurvivalRow[] {
   return SURVIVAL_TABLE[kind];
 }
 
-/** A pane's state in words. O(1). */
-export function statusText(status: TerminalStatus): string {
+/** A pane's state in words. `local` for one on this computer. O(1). */
+export function statusText(status: TerminalStatus, local = false): string {
   switch (status.kind) {
     case "starting":
       return "Starting";
@@ -49,6 +54,8 @@ export function statusText(status: TerminalStatus): string {
       return status.code === null ? "Ended" : `Ended with code ${status.code}`;
     case "cached":
       return "Cached";
+    case "away":
+      return local ? "Not answering" : "Running, host out of reach";
     case "failed":
     default:
       return `Failed: ${status.message}`;
@@ -60,6 +67,8 @@ export interface SessionPaneInput {
   readonly label: string;
   readonly spec: SessionSpec | undefined;
   readonly status: TerminalStatus | undefined;
+  /** It goes on without the app (ADR 0053). */
+  readonly outlivesApp?: boolean | undefined;
   readonly cwd?: string | undefined;
 }
 
@@ -98,6 +107,10 @@ function nonEmpty(value: string | null | undefined): string | undefined {
   return trimmed ? trimmed : undefined;
 }
 
+function isLocal(spec: SessionSpec | undefined): boolean {
+  return spec?.kind === "local" || (spec?.kind === "plain-agent" && spec.hostId === null);
+}
+
 function runtimeClassification(primarySpec: SessionSpec | undefined): {
   runtime: string;
   survivalKind: SurvivalKind | undefined;
@@ -130,11 +143,12 @@ function runtimeClassification(primarySpec: SessionSpec | undefined): {
  */
 export function buildSessionInfo(input: SessionInfoInput): SessionInfoModel {
   const specs = input.panes.map((p) => p.spec);
-  const focusedSpec =
+  const focused =
     input.focusedPaneId === undefined
       ? undefined
-      : input.panes.find((p) => p.id === input.focusedPaneId)?.spec;
-  const primarySpec = focusedSpec ?? specs.find((s) => s !== undefined);
+      : input.panes.find((p) => p.id === input.focusedPaneId && p.spec !== undefined);
+  const primary = focused ?? input.panes.find((p) => p.spec !== undefined);
+  const primarySpec = primary?.spec;
 
   const projectLabel = input.project
     ? input.project.path
@@ -149,8 +163,10 @@ export function buildSessionInfo(input: SessionInfoInput): SessionInfoModel {
       ? "Unknown"
       : undefined;
 
-  const { runtime, survivalKind } = runtimeClassification(primarySpec);
-  const lifecycle = tabLifecycleOf(specs);
+  const { runtime, survivalKind: plain } = runtimeClassification(primarySpec);
+  const survivalKind = plain && primary?.outlivesApp ? "kept" : plain;
+  // Kept on a host, it does not end with the connection.
+  const lifecycle = survivalKind === "kept" ? "process" : tabLifecycleOf(specs);
 
   return {
     title: input.tabName,
@@ -164,7 +180,7 @@ export function buildSessionInfo(input: SessionInfoInput): SessionInfoModel {
       id: pane.id,
       number: index + 1,
       label: pane.label,
-      status: pane.status ? statusText(pane.status) : "Closed",
+      status: pane.status ? statusText(pane.status, isLocal(pane.spec)) : "Closed",
       cwd: nonEmpty(pane.cwd) ?? "Not reported",
     })),
     survival: survivalKind ? survivalRows(survivalKind) : [],

@@ -29,7 +29,7 @@ export function createWorkspace(
   options: WorkbenchOptions,
 ): Workspace<TerminalController, SessionSpec> {
   return new Workspace<TerminalController, SessionSpec>(
-    (paneId, spec) => {
+    (paneId, spec, session) => {
       const links = options.links;
       const saved =
         spec?.kind === "host" || spec?.kind === "unavailable" ? sessionHost(spec) : undefined;
@@ -54,6 +54,7 @@ export function createWorkspace(
       const controller = new TerminalController(options.sessions, {
         resumeConversation: () => resumeLostPane(app, paneId),
         restoredLocal: app.savedWorkspaces.openingSaved && spec?.kind === "local",
+        ...(session !== undefined ? { adopt: session } : {}),
         ...(chooseProjectFolder ? { chooseFolder: chooseProjectFolder } : {}),
         ...((spec?.kind === "host" && (spec.folder !== undefined || spec.restoreProjectFolder)) ||
         (spec?.kind === "local" && spec.folder !== undefined && !chooseProjectFolder)
@@ -173,8 +174,8 @@ export function createWorkspace(
           : {}),
         ...(app.terminalTools.outputsClient
           ? {
-              watchOutputs: (session: number, size: GridSize) =>
-                app.terminalTools.watchOutputs(session, size),
+              watchOutputs: (id: string, size: GridSize) =>
+                app.terminalTools.watchOutputs(id, size),
               openOutput: (output: FullOutputSpec, title: string) =>
                 app.terminalTools.openOutput(output, title),
             }
@@ -193,6 +194,10 @@ export function createWorkspace(
         mac: app.platform === "mac",
         ...(app.zmodem ? { zmodem: app.zmodem } : {}),
         specChanged: () => app.savedWorkspaces.paneSpecChanged?.(),
+        leftRunning: () =>
+          app.hosts.notify(
+            "The terminal in the closed tab could not be reached, so its process may still run. It gets a tab again when the window reloads",
+          ),
         ...(links
           ? {
               openLink: (url: string) => {
@@ -218,6 +223,7 @@ export function createWorkspace(
       // Restoring the layout must not replay a startup snippet that launches an agent.
       if (!app.savedWorkspaces.openingSaved && (spec?.kind === "host" || spec?.kind === "mosh"))
         app.terminalInput.startupOn(controller, spec.hostId);
+      controller.adopt();
       return controller;
     },
     // A strip shows the tabs the host tree lists together (rule T1).

@@ -6,9 +6,9 @@
 
 use std::sync::Arc;
 
-use tauminus_app::{MoshOpenError, MoshSessions, SshOpenError};
-use tauri::State;
+use tauminus_app::{MoshOpenError, MoshSessions, SessionManager, SshOpenError};
 use tauri::ipc::Channel;
+use tauri::{Manager as _, State};
 
 use crate::ipc::{
     ChannelSink, CommandError, ErrorCode, GridSize, SessionExit, SessionHandle, TerminalFrame,
@@ -44,9 +44,9 @@ impl From<MoshOpenError> for CommandError {
     clippy::too_many_arguments,
     reason = "Tauri commands take their state and channels as arguments"
 )]
-pub(crate) async fn mosh_connect(
+pub(crate) async fn mosh_connect<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     mosh: State<'_, MoshSessions>,
-    broker: State<'_, Arc<PromptBroker>>,
     hosts: State<'_, crate::hosts::Hosts>,
     vault: State<'_, Arc<tauminus_app::vault::Vault>>,
     gate: State<'_, crate::sync::Gate>,
@@ -56,13 +56,14 @@ pub(crate) async fn mosh_connect(
     on_exit: Channel<SessionExit>,
     on_prompt: Channel<PromptRequest>,
 ) -> Result<SessionHandle, CommandError> {
+    let page = app.state::<Arc<SessionManager>>().page();
     let login = login(&hosts, &vault, &gate, &id).await?;
-    let prompter = prompter(&broker, on_prompt);
-    let sink = ChannelSink::new(on_output, on_exit);
+    let prompter = prompter(&app.state::<Arc<PromptBroker>>(), on_prompt);
+    let sink = ChannelSink::new(on_output, on_exit, page);
     let session = mosh
         .open_saved(&login, size.try_into()?, sink, prompter)
         .await?;
-    SessionHandle::try_from(session)
+    Ok(session.into())
 }
 
 #[cfg(test)]

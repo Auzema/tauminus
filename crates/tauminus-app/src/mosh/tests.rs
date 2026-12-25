@@ -100,7 +100,7 @@ impl MoshClient for RecordingClient {
 struct Sink;
 
 impl OutputSink for Sink {
-    fn send_output(&self, _batch: Vec<u8>) -> Result<(), SinkClosed> {
+    fn send_output(&self, _: u64, _batch: Vec<u8>) -> Result<(), SinkClosed> {
         Ok(())
     }
 

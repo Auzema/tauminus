@@ -56,7 +56,7 @@ export const SETTLE = 400;
  */
 export class ZmodemHub {
   readonly client: ZmodemClient;
-  readonly #states = new Map<number, ZmodemState>();
+  readonly #states = new Map<string, ZmodemState>();
   readonly #listeners = new Set<Listener>();
 
   constructor(client: ZmodemClient) {
@@ -68,7 +68,7 @@ export class ZmodemHub {
       });
   }
 
-  state(session: number | undefined): ZmodemState | undefined {
+  state(session: string | undefined): ZmodemState | undefined {
     return session === undefined ? undefined : this.#states.get(session);
   }
 
@@ -81,7 +81,7 @@ export class ZmodemHub {
    * The user's answer to `session`'s offer, sent once: to `sz`, receive or
    * not; to `rz`, choose files (in the system's dialog) or not.
    */
-  answer(session: number, accept: boolean): Promise<void> {
+  answer(session: string, accept: boolean): Promise<void> {
     const state = this.#states.get(session);
     if (state?.kind !== "offered" || state.answered || performance.now() - state.shownAt < SETTLE) {
       return Promise.resolve();
@@ -100,7 +100,7 @@ export class ZmodemHub {
   }
 
   /** Forgets what `session` showed: the pane closed it. */
-  dismiss(session: number): void {
+  dismiss(session: string): void {
     if (this.#states.delete(session)) this.#notify();
   }
 

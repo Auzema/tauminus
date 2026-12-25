@@ -41,6 +41,7 @@ import {
   recordingsClient,
   serialClient,
   sessionClient,
+  terminalLooks,
   settingsClient,
   snippetsClient,
   syncClient,
@@ -84,6 +85,7 @@ const inspector = new InspectorStore(await inspectorClient(), await gitClient())
 const observedAgents = await observedAgentsSource();
 const shell: Workbench = new Workbench({
   sessions: await sessionClient(),
+  terminalLooks,
   listCompletionDirectory: inspector.client.list,
   gateInput: (await agentsClient()).gateInput,
   diffNotes: await diffNotesClient(),
@@ -167,7 +169,18 @@ const startupNotice = startupNotices(
 void importLegacyWorkspaces(safeLocalStorage(), workspaces).then((notice) => {
   if (notice) startupNotice("workspace")(notice);
 });
+// Finding the terminals that went on takes a moment, and longer when one of
+// them does not answer or the keychain asks for a password.
+const looking = setTimeout(() => {
+  const words = document.createElement("p");
+  words.setAttribute("role", "status");
+  words.className = "p-4 text-sm text-muted";
+  words.textContent = "Looking for running terminals\u2026";
+  root.replaceChildren(words);
+}, 700);
 await shell.savedWorkspaces.restoreWorkspace(workspaces, shell.settings.launchMode === "restore");
+clearTimeout(looking);
+root.replaceChildren();
 // The sidebar, its tree and the Inspector open as they were left, with the projects in.
 await Promise.all([shell.projects.load(), shell.windowLayout.loadDeviceTree()]);
 void shell.snippets?.load();

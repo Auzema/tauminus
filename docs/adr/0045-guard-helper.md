@@ -1,6 +1,6 @@
 # ADR 0045: The guard helper reaches the desktop through a broker per host
 
-- Status: accepted, amended 2026-12-04 (two more modes for the hook journal of ADR 0037), amended 2026-12-08 (`tauminus-guard codex` app-server proxy for #168); guard parts deferred to [#814](https://github.com/KKloudTarus/tauminus/issues/814) on 2026-12-11. Deferred: the `broker`, `check` and `codex` modes, the spool, held calls, the guard policy and its revisions, Claude Code and Codex on a guarded host, and the sealed guard events. Kept: the `status`, `journal`, `version`, `codex-supervised` and agent run modes, the installer and its consent records, `cargo xtask guard-helper`, the release job and the build pin. See the last amendment; amended 2026-12-22 by [ADR 0052](0052-remove-tmux-and-herdr.md) (agents start without a runtime session; the helper does not change)
+- Status: accepted, amended 2026-12-04 (two more modes for the hook journal of ADR 0037), amended 2026-12-08 (`tauminus-guard codex` app-server proxy for #168); guard parts deferred to [#814](https://github.com/KKloudTarus/tauminus/issues/814) on 2026-12-11. Deferred: the `broker`, `check` and `codex` modes, the spool, held calls, the guard policy and its revisions, Claude Code and Codex on a guarded host, and the sealed guard events. Kept: the `status`, `journal`, `version`, `codex-supervised` and agent run modes, the installer and its consent records, `cargo xtask guard-helper`, the release job and the build pin. See the last amendment; amended 2026-12-22 by [ADR 0052](0052-remove-tmux-and-herdr.md) (agents start without a runtime session; the helper does not change); amended 2026-12-24 by [ADR 0053](0053-session-holders.md) (the `hold` modes: the helper can own a terminal session, and an install keeps older releases)
 - Date: 2026-12-02
 
 ## Context
@@ -787,7 +787,9 @@ failure row above applies. Each is listed with how Tauminus detects it.
   Helper 0.0.3 keeps protocol 2 and adds a separate installation for guarded
   Codex 0.174.0 alongside the existing 0.172.0 support.
   Helper 0.0.6 keeps protocol 2 and supports supervised Codex 0.175.0.
-  Host tools offers the update to installations of 0.0.5 and earlier.
+  Helper 0.0.7 keeps protocol 2 and adds the session holder of
+  [ADR 0053](0053-session-holders.md).
+  Host tools offers the update to installations of 0.0.6 and earlier.
   Each uses its own versioned directory on
   the host, so installing the update preserves the executable of older hooks.
 - The Windows x64 desktop bundles a helper for local supervised Codex. Remote

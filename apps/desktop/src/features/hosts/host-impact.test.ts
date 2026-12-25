@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { QuitTransfersState } from "@/features/lifecycle/quit-impact.ts";
-import type { SessionSpec, TransferView } from "@/ipc/index.ts";
+import type { LiveSessionView, SessionSpec, TransferView } from "@/ipc/index.ts";
 
 import {
   type HostImpactInput,
@@ -87,11 +87,67 @@ function impact(over: Partial<HostImpactInput> = {}) {
     hostOf,
     tunnels: [],
     transfers: ready(),
+    keptSessions: { kind: "ready", sessions: [] },
+    shown: new Set(),
     ...over,
   });
 }
 
+const live = (id: string, over: Partial<LiveSessionView> = {}): LiveSessionView => ({
+  id,
+  kind: "ssh",
+  hostId: "db",
+  outlives: true,
+  runsAgent: false,
+  agent: null,
+  end: null,
+  seen: false,
+  ...over,
+});
+
 describe("computeHostImpact", () => {
+  it("counts the terminals the host keeps without a tab, and no other session", () => {
+    const agent = {
+      key: { hostId: "db", instance: "i", runtimeId: "r" },
+      cli: "claude-code",
+      project: null,
+      conversation: null,
+    };
+    const result = impact({
+      tabs: [tab("deploy", pane(plain("db"), { kept: true }))],
+      shown: new Set(["shown"]),
+      keptSessions: {
+        kind: "ready",
+        sessions: [
+          live("shown"),
+          live("hidden"),
+          live("agent", { runsAgent: true, agent }),
+          live("web", { hostId: "web" }),
+          live("plain", { outlives: false }),
+          live("ended", { end: { exitCode: 0, lost: false } }),
+        ],
+      },
+    });
+    expect(result.sessions).toEqual(["db", "Kept terminal", "Claude Code"]);
+    expect(result.kept).toBe(3);
+  });
+
+  it("is open for a kept terminal without a tab alone", () => {
+    const result = impact({ keptSessions: { kind: "ready", sessions: [live("hidden")] } });
+    expect(result).toMatchObject({ tabs: [], kept: 1, open: true });
+  });
+
+  it("says when the kept terminals are not read yet or could not be read", () => {
+    expect(impact({ keptSessions: { kind: "loading" } })).toMatchObject({
+      keptStatus: "loading",
+      keptError: undefined,
+    });
+    expect(impact({ keptSessions: { kind: "error", message: "no answer" } })).toMatchObject({
+      keptStatus: "error",
+      keptError: "no answer",
+    });
+  });
+
   it("is empty for a host with nothing open", () => {
     const result = impact();
     expect(result).toMatchObject({
@@ -100,6 +156,19 @@ describe("computeHostImpact", () => {
       tunnels: [],
       transfers: [],
       open: false,
+    });
+  });
+
+  it("counts the live sessions that are kept on the host", () => {
+    const panes = [
+      pane(plain("db"), { kept: true }),
+      pane(plain("db")),
+      pane(plain("db"), { kept: true, live: false }),
+      pane(plain("web"), { kept: true }),
+    ];
+    expect(impact({ tabs: [tab("deploy", ...panes)] })).toMatchObject({
+      sessions: ["db", "db"],
+      kept: 1,
     });
   });
 

@@ -15,6 +15,7 @@ mod bridge;
 mod config;
 mod connection;
 mod forward;
+mod held;
 mod host_fs;
 mod host_keys;
 pub mod known_hosts;

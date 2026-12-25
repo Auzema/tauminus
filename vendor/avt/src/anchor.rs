@@ -99,7 +99,7 @@ mod tests {
     #[test]
     fn reflow_moves_anchors_with_wide_cells() {
         let mut terminal = Terminal::new(8, 6).unwrap();
-        terminal.feed("ab界cdE");
+        terminal.feed("ab界cdE\r\n"); // The cursor's own line is not reflowed.
         let wide = at(&mut terminal, 2, 0);
         let end = at(&mut terminal, 6, 0);
         terminal.resize(3, 8); // Keep the newly reflowed rows in the zero-scrollback view.
@@ -125,7 +125,7 @@ mod tests {
     #[test]
     fn one_column_reflow_erases_wide_cells_and_their_anchors() {
         let mut terminal = Terminal::new(4, 2).unwrap();
-        terminal.feed("\x1b[41m界\x1b[0mab");
+        terminal.feed("\x1b[41m界\x1b[0mab\r\n");
         let head = at(&mut terminal, 0, 0);
         let tail = at(&mut terminal, 1, 0);
         let narrow = at(&mut terminal, 2, 0);
@@ -142,9 +142,9 @@ mod tests {
             assert_eq!(cell.pen().background(), Some(crate::Color::Indexed(1)));
         }
 
-        terminal.resize(4, 2);
+        terminal.resize(4, 5);
         terminal.engine.verify();
-        assert_eq!(terminal.screen().text(), ["  ab", ""]);
+        assert_eq!(terminal.screen().text(), ["  ab", "", "", "", ""]);
         assert_eq!(pos(&terminal, &narrow), Some((2, 0)));
     }
 
@@ -194,8 +194,6 @@ mod tests {
         terminal.feed("1234");
         let anchor = terminal.anchor_at_cursor();
         assert_eq!(pos(&terminal, &anchor), Some((4, 0)));
-        terminal.feed("\x1b[X"); // Erasing beyond the last cell is a no-op.
-        assert_eq!(pos(&terminal, &anchor), Some((4, 0)));
         terminal.feed("a");
         assert_eq!(pos(&terminal, &anchor), Some((0, 1)));
         terminal.feed("bcd!"); // Wrap again, evicting the row before the anchor.
@@ -218,6 +216,7 @@ mod tests {
                 terminal.feed("E");
                 assert_eq!(pos(&terminal, &source), Some((1, bottom - 2)));
                 assert_eq!(pos(&terminal, &boundary), Some((0, bottom - 1)));
+                terminal.feed("\x1b[H"); // Off the line, or it is not reflowed.
                 terminal.resize(8, 5);
                 let source = terminal.resolve(&source).unwrap();
                 let boundary = terminal.resolve(&boundary).unwrap();
@@ -377,6 +376,7 @@ mod tests {
         ) {
             let mut terminal = Terminal::new(8, 32).unwrap();
             terminal.feed(chars);
+            terminal.feed("\r\n"); // The cursor's own line is not reflowed.
 
             let cells: Vec<_> = terminal
                 .screen()

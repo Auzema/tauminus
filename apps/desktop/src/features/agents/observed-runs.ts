@@ -25,7 +25,7 @@ const EMPTY: ObservedRunsSnapshot = { runs: [], byPane: new Map() };
 
 /** What the runs read of a pane's terminal. */
 interface RunTerminal {
-  readonly sessionId: number | undefined;
+  readonly sessionId: string | undefined;
   readonly spec: { readonly kind: string };
   getStatus(): { readonly kind: string };
   subscribe(listener: () => void): () => void;
@@ -49,7 +49,7 @@ const RECONNECTING = new Set(["cached", "starting"]);
  */
 function paneBindings(
   workspace: RunWorkspace,
-  last: WeakMap<RunTerminal, number> = new WeakMap(),
+  last: WeakMap<RunTerminal, string> = new WeakMap(),
 ): PaneBinding[] {
   return workspace.getSnapshot().tabs.flatMap((tab) =>
     paneIds(tab.root).map((pane) => {
@@ -63,6 +63,7 @@ function paneBindings(
         pane,
         sessionId,
         live,
+        away: status === "away",
         lastSessionId:
           terminal && status !== undefined && RECONNECTING.has(status)
             ? last.get(terminal)
@@ -80,7 +81,7 @@ export class ObservedRuns {
   #snapshot = EMPTY;
   /** The snapshot the listeners were last told of; a read alone never moves it. */
   #published = EMPTY;
-  readonly #lastSession = new WeakMap<RunTerminal, number>();
+  readonly #lastSession = new WeakMap<RunTerminal, string>();
   #stops: (() => void)[] = [];
   #terminals = new Map<RunTerminal, () => void>();
 

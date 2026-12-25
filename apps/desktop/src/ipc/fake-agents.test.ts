@@ -38,7 +38,7 @@ it("refuses a phone answer when a hook replaces the terminal's question", async 
   const question = seedPhoneQuestion();
   const write = vi.fn<(input: string) => Promise<void>>().mockResolvedValue(undefined);
   const output = vi.fn<(bytes: Uint8Array) => void>();
-  const answer = connectFakeQuestion(question, { id: 2, write }, output);
+  const answer = connectFakeQuestion(question, { id: "2", write }, output);
   fakeAgents.report(question.key, { source: "hook" });
   await expect(answer(question.key, "1", "y")).rejects.toMatchObject({ code: "not_allowed" });
   expect(write).not.toHaveBeenCalled();
@@ -51,8 +51,8 @@ it("acknowledges the offered answer only on its current fixture stream after the
   const oldWrite = vi.fn<(input: string) => Promise<void>>().mockResolvedValue(undefined);
   const write = vi.fn<(input: string) => Promise<void>>().mockResolvedValue(undefined);
   const output = vi.fn<(bytes: Uint8Array) => void>();
-  const retired = connectFakeQuestion(question, { id: 1, write: oldWrite }, output);
-  const answer = connectFakeQuestion(question, { id: 2, write }, output);
+  const retired = connectFakeQuestion(question, { id: "1", write: oldWrite }, output);
+  const answer = connectFakeQuestion(question, { id: "2", write }, output);
 
   await expect(retired(key, "1", "y")).rejects.toMatchObject({ code: "not_allowed" });
   await expect(answer({ ...key, instance: "plain:21" }, "1", "y")).rejects.toMatchObject({
@@ -87,13 +87,13 @@ it("preserves a lost link before attach and while an accepted answer is in fligh
   });
   const write = vi.fn<(input: string) => Promise<void>>().mockReturnValue(pending);
   fakeAgents.loseLink(key.hostId);
-  const stale = connectFakeQuestion(question, { id: 1, write }, output);
+  const stale = connectFakeQuestion(question, { id: "1", write }, output);
   await expect(stale(key, "1", "y")).rejects.toMatchObject({ code: "not_allowed" });
   expect(row()).toMatchObject({ activity: "needsInput", stale: true });
   expect(write).not.toHaveBeenCalled();
 
   fakeAgents.report(key, { activity: "needsInput" });
-  const answer = connectFakeQuestion(question, { id: 2, write }, output);
+  const answer = connectFakeQuestion(question, { id: "2", write }, output);
   const sent = answer(key, "1", "y");
   fakeAgents.loseLink(key.hostId);
   release?.();
@@ -191,9 +191,9 @@ const sendCases: [string, Partial<AgentRowView>, string | null][] = [
 
 it.each(sendCases)("matches the user-send gate for %s", async (_name, patch, reason) => {
   const key = agents.openPlain(request);
-  agents.bindSession(1, key);
+  agents.bindSession("1", key);
   agents.report(key, patch);
-  expect(agents.gateUserSend(1)).toEqual(
+  expect(agents.gateUserSend("1")).toEqual(
     reason === null
       ? { kind: "allowed" }
       : { kind: "skipped", reason, confirmation: null, busy: false },
@@ -201,16 +201,16 @@ it.each(sendCases)("matches the user-send gate for %s", async (_name, patch, rea
 });
 
 it("refuses an explicit send without a known agent row", async () => {
-  expect(agents.gateUserSend(1)).toEqual({
+  expect(agents.gateUserSend("1")).toEqual({
     kind: "skipped",
     reason: unknown,
     confirmation: null,
     busy: false,
   });
   const key = agents.openPlain(request);
-  agents.bindSession(1, key);
+  agents.bindSession("1", key);
   agents.remove(key);
-  expect(agents.gateUserSend(1)).toEqual({
+  expect(agents.gateUserSend("1")).toEqual({
     kind: "skipped",
     reason: "the terminal session is no longer open",
     confirmation: null,

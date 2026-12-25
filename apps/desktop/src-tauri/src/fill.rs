@@ -31,7 +31,7 @@ impl From<FillError> for CommandError {
             FillError::Session(error) => error.into(),
             FillError::Vault(error) => error.into(),
             FillError::Trust(error) => error.into(),
-            FillError::Stale | FillError::NoPrompt => {
+            FillError::Stale | FillError::NoPrompt | FillError::Away => {
                 Self::new(ErrorCode::Cancelled, error.to_string())
             }
             FillError::NoHost | FillError::NoIdentity => {

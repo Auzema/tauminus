@@ -146,7 +146,7 @@ export function tabActions(
           {
             label: recording ? "Stop recording" : "Start recording",
             icon: <RecordMark />,
-            ...(shell.workspace.terminal(tab.focused)?.getStatus().kind === "running"
+            ...(recording || shell.workspace.terminal(tab.focused)?.getStatus().kind === "running"
               ? { run: () => void shell.terminalTools.toggleRecording(tab.focused) }
               : { reason: "Only a running session can be recorded" }),
           },

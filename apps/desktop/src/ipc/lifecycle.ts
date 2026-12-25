@@ -22,7 +22,8 @@ export interface LifecycleClient {
   requestClose(): Promise<void>;
   restore(): Promise<void>;
   requestQuit(): Promise<void>;
-  confirmQuit(): Promise<void>;
+  /** Ends the sessions `end` too, which would go on without the app. */
+  confirmQuit(end?: readonly string[]): Promise<void>;
 }
 
 async function unwrap<T>(
@@ -65,7 +66,7 @@ export const tauriLifecycle: LifecycleClient = {
   async requestQuit() {
     await commands.appQuitRequest();
   },
-  async confirmQuit() {
-    await commands.appQuitConfirm();
+  async confirmQuit(end = []) {
+    await commands.appQuitConfirm([...end]);
   },
 };

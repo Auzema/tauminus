@@ -271,10 +271,12 @@ const LAYER_RULES: &[(&str, &[&str])] = &[
         ],
     ),
     // The helper that runs on a host for agent status, the journal,
-    // supervised Codex and agent runs (ADR 0045): a binary of its own that
-    // depends on no adapter, the app crate or an async runtime. nix: peer
-    // credentials, flock and umask through safe wrappers. rustix provides
-    // Linux pidfds and socket messages with owned descriptors. serde and
+    // supervised Codex, agent runs (ADR 0045) and held sessions (ADR 0053): a
+    // binary of its own that depends on no adapter, the app crate or an async
+    // runtime. avt: the screen of a held session. nix: peer credentials,
+    // flock, umask, signals and the terminal through safe wrappers. rustix
+    // provides Linux pidfds, socket messages and terminal control with owned
+    // descriptors. serde and
     // serde_json: the journal and the Codex app-server messages. sha2: the
     // run ticket digest. On Windows only: windows-sys for the job object,
     // the socket folder's ACL and the pinned Codex image, uds_windows for the
@@ -284,6 +286,7 @@ const LAYER_RULES: &[(&str, &[&str])] = &[
     (
         "tauminus-guard",
         &[
+            "avt",
             "embed-resource",
             "getrandom",
             "nix",

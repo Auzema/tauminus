@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use crate::anchor::{Anchor, Mark};
 use crate::cell::Cell;
-use crate::line::{CellBudget, Line};
+use crate::line::{CellBudget, Line, Reflow};
 use crate::pen::Pen;
 
 #[derive(Debug)]
@@ -16,10 +16,25 @@ pub(crate) struct Buffer {
     pub cols: usize,
     pub rows: usize,
     scrollback_limit: Option<usize>,
+    // Rows above the screen, kept here or not, that a saved cursor counts.
+    counted: usize,
+    // How many of them were evicted.
+    gone: usize,
     trim_needed: bool,
+    // Rows a resize took off the top before it reflowed the rest.
+    trimmed: VecDeque<Line>,
     // The first retained row continues the last evicted row's logical line.
     front_wrapped: bool,
+    // Evicted dense rows, reused by the next scroll instead of allocating.
+    spare: Vec<Line>,
+    // The last blank row used, copied over rows being cleared. Copying a row
+    // is several times faster than filling it cell by cell.
+    blank: Vec<Cell>,
 }
+
+// Ordinary output scrolls one row at a time. More would keep the memory of a
+// burst for the life of the terminal.
+const SPARE_ROWS: usize = 4;
 
 pub(crate) enum EraseMode {
     NextChars(usize),
@@ -31,11 +46,10 @@ pub(crate) enum EraseMode {
     WholeLine,
 }
 
-type LogicalPosition = (usize, usize);
-type RelativePosition = (usize, isize);
 type VisualPosition = (usize, usize);
 
 impl Buffer {
+    #[cfg(test)]
     pub fn new(cols: usize, rows: usize, scrollback_limit: Option<usize>, pen: Pen) -> Self {
         Self::with_budget(cols, rows, scrollback_limit, pen, None)
     }
@@ -53,7 +67,7 @@ impl Buffer {
         }
         let mut lines = VecDeque::with_capacity(rows);
         lines.extend(std::iter::repeat_n(blank, rows));
-        lines.reserve(scrollback_limit.unwrap_or(1000));
+        lines.reserve(scrollback_limit.map_or(1000, |limit| limit.min(10_000)));
         Buffer {
             lines,
             budget,
@@ -61,8 +75,13 @@ impl Buffer {
             cols,
             rows,
             scrollback_limit,
+            counted: 0,
+            gone: 0,
             trim_needed: false,
+            trimmed: VecDeque::new(),
             front_wrapped: false,
+            spare: Vec::new(),
+            blank: Vec::new(),
         }
     }
 
@@ -79,7 +98,7 @@ impl Buffer {
     pub fn unpack(&mut self) {
         self.edited = None;
         self.budget = None;
-        for line in &mut self.lines {
+        for line in self.trimmed.iter_mut().chain(&mut self.lines) {
             line.unpack();
         }
     }
@@ -102,7 +121,7 @@ impl Buffer {
         let mut text = Vec::new();
         let mut current = String::new();
 
-        for line in &self.lines {
+        for line in self.lines() {
             current.extend(line.chars());
 
             if !line.wrapped {
@@ -123,10 +142,19 @@ impl Buffer {
         self[row + 1].marks.extend(marks);
     }
 
+    /// Ends the line at `row`: the next row no longer continues it.
+    pub fn unwrap_row(&mut self, row: usize) {
+        let offset = self.view_offset();
+        self.lines[offset + row].wrapped = false;
+    }
+
     pub fn wrap_and_scroll_up(&mut self, range: Range<usize>, pen: &Pen) {
         let row = range.end - 1;
+        // The row below the margins still continues whatever is above it.
+        let below = range.end < self.rows && self[row].wrapped;
         let marks = self.wrap(row);
         self.scroll_up_preserving_bottom_wrap(range, 1, pen);
+        self[row].wrapped = below;
         self[row].marks.extend(marks);
     }
 
@@ -138,8 +166,11 @@ impl Buffer {
     }
 
     pub fn anchor_at(&mut self, col: usize, row: isize) -> Option<Anchor> {
-        let index = self.view_offset().checked_add_signed(row)?;
-        let line = self.lines.get_mut(index)?;
+        let index = self.scrollback_len().checked_add_signed(row)?;
+        let line = match index.checked_sub(self.trimmed.len()) {
+            Some(index) => self.lines.get_mut(index)?,
+            None => &mut self.trimmed[index],
+        };
 
         if col > line.len() {
             return None;
@@ -157,9 +188,9 @@ impl Buffer {
     }
 
     pub fn resolve(&self, anchor: &Anchor) -> Option<(usize, isize)> {
-        for (row, line) in self.lines.iter().enumerate() {
+        for (row, line) in self.lines().enumerate() {
             if let Some(col) = line.anchor_column(anchor) {
-                return Some((col, row as isize - self.view_offset() as isize));
+                return Some((col, row as isize - self.scrollback_len() as isize));
             }
         }
 
@@ -173,18 +204,26 @@ impl Buffer {
 
     pub fn delete(&mut self, (col, row): VisualPosition, mut n: usize, pen: &Pen) {
         n = n.min(self.cols - col);
-        let line = &mut self[row];
-        line.delete(col, n, pen);
-        line.wrapped = false;
+        self[row].delete(col, n, pen);
     }
 
-    fn disconnect_incoming_wrap(&mut self, row: usize) {
-        let index = self.view_offset() + row;
-        if index == 0 {
-            self.front_wrapped = false;
-        } else {
-            self.lines[index - 1].wrapped = false;
+    /// Whether the row at `row` continues the one above it.
+    pub fn incoming_wrap(&self, row: usize) -> bool {
+        match (self.view_offset() + row).checked_sub(1) {
+            Some(above) => self.lines[above].wrapped,
+            None => self.front_wrapped,
         }
+    }
+
+    pub fn set_incoming_wrap(&mut self, row: usize, continues: bool) {
+        match (self.view_offset() + row).checked_sub(1) {
+            Some(above) => self.lines[above].wrapped = continues,
+            None => self.front_wrapped = continues,
+        }
+    }
+
+    pub fn disconnect_incoming_wrap(&mut self, row: usize) {
+        self.set_incoming_wrap(row, false);
     }
 
     pub fn erase(&mut self, (col, row): VisualPosition, mode: EraseMode, pen: &Pen) {
@@ -199,6 +238,9 @@ impl Buffer {
             }
 
             FromCursorToEndOfView => {
+                if col == 0 {
+                    self.disconnect_incoming_wrap(row);
+                }
                 let range = col..self.cols;
                 let line = &mut self[row];
                 line.wrapped = false;
@@ -207,12 +249,18 @@ impl Buffer {
             }
 
             FromStartOfViewToCursor => {
+                self.disconnect_incoming_wrap(0);
+                self.disconnect_incoming_wrap(row);
+                if col + 1 >= self.cols {
+                    self[row].wrapped = false;
+                }
                 let range = 0..(col + 1).min(self.cols);
                 self[row].clear(range, pen);
                 self.clear(0..row, pen);
             }
 
             WholeView => {
+                self.disconnect_incoming_wrap(0);
                 self.clear(0..self.rows, pen);
             }
 
@@ -238,11 +286,45 @@ impl Buffer {
     }
 
     pub fn scroll_up(&mut self, range: Range<usize>, n: usize, pen: &Pen) {
-        if range.end < self.rows {
-            self[range.end - 1].wrapped = false;
+        if range.start > 0 {
+            self.delete_rows(range, n, pen);
+            return;
         }
-
+        if range.end == self.rows {
+            self.scroll_up_preserving_bottom_wrap(range, n, pen);
+            return;
+        }
+        let last = range.end - 1;
+        let below = std::mem::take(&mut self[last].wrapped);
         self.scroll_up_preserving_bottom_wrap(range, n, pen);
+        self[last].wrapped |= below;
+    }
+
+    /// Moves the rows of `range` up by `n` without keeping the ones that
+    /// leave, even at the top of the screen.
+    pub fn delete_rows(&mut self, range: Range<usize>, n: usize, pen: &Pen) {
+        let (start, end) = (range.start, range.end);
+        let n = n.min(end - start);
+        if n == 0 {
+            return;
+        }
+        let below = end < self.rows && self[end - 1].wrapped;
+        self.rotate_up(range, n, pen);
+        if n < end - start {
+            self[end - n - 1].wrapped = false;
+        }
+        self[end - 1].wrapped = below;
+    }
+
+    /// xterm.js marks the row that continues, this buffer the row that is
+    /// continued, so the mark of the row that comes to `range.start` moves to
+    /// the row above.
+    fn rotate_up(&mut self, range: Range<usize>, n: usize, pen: &Pen) {
+        let (start, end) = (range.start, range.end);
+        let continues = n < end - start && self[start + n - 1].wrapped;
+        self.visible_rows_mut(range).rotate_left(n);
+        self.clear(end - n..end, pen);
+        self.set_incoming_wrap(start, continues);
     }
 
     // Callers decide whether the old bottom row continues into the newly exposed row.
@@ -254,18 +336,15 @@ impl Buffer {
             if range.end == self.rows {
                 self.extend(n, self.cols, pen);
             } else {
-                let line = self.blank_line(self.cols, *pen);
                 let index = self.lines.len() - self.rows + range.end;
 
                 for _ in 0..n {
-                    self.lines.insert(index, line.clone());
+                    let line = self.spare_line(pen);
+                    self.lines.insert(index, line);
                 }
             }
         } else {
-            self[range.start - 1].wrapped = false;
-            let end = range.end;
-            self.visible_rows_mut(range).rotate_left(n);
-            self.clear((end - n)..end, pen);
+            self.rotate_up(range, n, pen);
         }
 
         self.trim_needed = true;
@@ -290,12 +369,7 @@ impl Buffer {
     /// Moves the occupied screen prefix into history, including blank rows that
     /// finish a soft-wrapped line. Trailing ordinary blank rows stay on screen.
     pub fn scroll_out(&mut self, pen: &Pen) {
-        let previous_wrapped = self
-            .view_offset()
-            .checked_sub(1)
-            .map_or(self.front_wrapped, |row| self.lines[row].wrapped);
-
-        let end = self.occupied_prefix_len(previous_wrapped);
+        let end = self.occupied_prefix_len(self.incoming_wrap(0));
 
         if end > 0 {
             self.scroll_up(0..self.rows, end, pen);
@@ -305,14 +379,17 @@ impl Buffer {
     pub fn scroll_down(&mut self, range: Range<usize>, mut n: usize, pen: &Pen) {
         let (start, end) = (range.start, range.end);
         n = n.min(end - start);
+        if n == 0 {
+            return;
+        }
+        // The row at `start` keeps the mark that it continues, as in `rotate_up`.
+        let continues = n < end - start && self.incoming_wrap(start);
+        let below = end < self.rows && self[end - 1].wrapped;
         self.visible_rows_mut(range).rotate_right(n);
         self.clear(start..start + n, pen);
-
-        if start > 0 {
-            self[start - 1].wrapped = false;
-        }
-
-        self[end - 1].wrapped = false;
+        self.set_incoming_wrap(start, false);
+        self[start + n - 1].wrapped = continues;
+        self[end - 1].wrapped = below;
     }
 
     pub fn resize(
@@ -320,66 +397,77 @@ impl Buffer {
         new_cols: usize,
         new_rows: usize,
         mut cursor: VisualPosition,
+        saved_row: &mut usize,
         reflow_enabled: bool,
     ) -> VisualPosition {
         debug_assert!(cursor.0 <= self.cols && cursor.1 < self.rows);
 
+        // The order and the odd cases follow xterm.js, whose screen a client
+        // shows: a cursor report from this model must name the cell the user
+        // sees the cursor in.
         self.finish_edit();
+        self.gone = self.gone();
         let old_cols = self.cols;
-        let mut old_rows = self.rows;
+        let old_rows = self.rows;
+        cursor.0 = cursor.0.min(new_cols - 1);
+
+        match new_rows.cmp(&old_rows) {
+            Ordering::Less => {
+                let height_delta = old_rows - new_rows;
+                let below_cursor = old_rows - 1 - cursor.1;
+                let excess = height_delta.min(below_cursor);
+
+                if excess > 0 {
+                    self.lines.truncate(self.lines.len() - excess);
+                    self.lines.back_mut().unwrap().wrapped = false;
+                }
+
+                cursor.1 -= height_delta - excess;
+
+                // History shrinks before the reflow, not after it: rows that
+                // join would otherwise make room for some of it.
+                let above = self.gone + self.lines.len() - new_rows;
+                self.trim_history(new_rows);
+                self.gone = self.gone_above(new_rows);
+                let base = self.gone + self.kept(self.lines.len() - new_rows);
+                *saved_row = saved_row.saturating_sub(above - base);
+            }
+
+            Ordering::Greater => {
+                let height_delta = new_rows - old_rows;
+                // Rows below the cursor mean the screen is not full, so
+                // history stays where it is.
+                let pulled = if cursor.1 == old_rows - 1 {
+                    (self.lines.len() - old_rows).min(height_delta)
+                } else {
+                    0
+                };
+                cursor.1 += pulled;
+
+                if height_delta > pulled {
+                    self.extend(height_delta - pulled, old_cols, &Pen::default());
+                }
+            }
+
+            Ordering::Equal => (),
+        }
 
         if new_cols != old_cols && reflow_enabled {
-            let cursor_log_pos = self.logical_position(cursor, old_cols, old_rows);
-            let budget = self.budget.clone();
-            let old = std::mem::take(&mut self.lines);
-            let reflowed = Reflow {
-                iter: old.into_iter().map(|mut line| {
-                    line.unpack();
-                    line
-                }),
-                cols: new_cols,
-                rest: None,
-            };
-            for mut line in reflowed {
-                if let Some(budget) = &budget {
-                    // Narrowing wrapped text can produce many more physical
-                    // rows than either viewport before scrollback eviction.
-                    if self.lines.len() >= 2 * old_rows.max(new_rows) {
-                        budget.exhaust();
-                    }
-                    line.pack(budget);
-                    if !budget.available() {
-                        *self = Self::with_budget(
-                            new_cols,
-                            new_rows,
-                            Some(0),
-                            Pen::default(),
-                            Some(budget.clone()),
-                        );
-                        return (0, 0);
-                    }
+            // The rows that are not kept cannot be wrapped again. A saved row
+            // among them stays where it was.
+            let gone = self.gone;
+            let above = *saved_row < gone;
+            let mut row = saved_row.saturating_sub(gone);
+            let done = self.reflow(new_cols, new_rows, cursor.1, &mut row);
+            if !above {
+                *saved_row = gone + row;
+            }
+            match done {
+                Some(row) => cursor.1 = row,
+                None => {
+                    *saved_row = 0;
+                    return (0, 0);
                 }
-                self.lines.push_back(line);
-            }
-
-            for line in &mut self.lines {
-                line.clip_marks();
-            }
-
-            let line_count = self.lines.len();
-
-            if line_count < old_rows {
-                self.extend(old_rows - line_count, new_cols, &Pen::default());
-            }
-
-            let cursor_rel_pos = self.relative_position(cursor_log_pos, new_cols, old_rows);
-            cursor.0 = cursor_rel_pos.0;
-
-            if cursor_rel_pos.1 >= 0 {
-                cursor.1 = cursor_rel_pos.1 as usize;
-            } else {
-                cursor.1 = 0;
-                old_rows += (-cursor_rel_pos.1) as usize;
             }
         } else if new_cols != old_cols {
             for line in &mut self.lines {
@@ -389,43 +477,13 @@ impl Buffer {
                     line.pack(budget);
                 }
             }
-
-            cursor.0 = cursor.0.min(new_cols - 1);
         }
 
-        let line_count = self.lines.len();
-        debug_assert!(old_rows <= line_count);
-
-        match new_rows.cmp(&old_rows) {
-            Ordering::Less => {
-                let height_delta = old_rows - new_rows;
-                let inverted_cursor_row = old_rows - 1 - cursor.1;
-                let excess = height_delta.min(inverted_cursor_row);
-
-                if excess > 0 {
-                    self.lines.truncate(line_count - excess);
-                    self.lines.back_mut().unwrap().wrapped = false;
-                }
-
-                cursor.1 -= height_delta - excess;
-            }
-
-            Ordering::Greater => {
-                let mut height_delta = new_rows - old_rows;
-                let scrollback_size = line_count - old_rows;
-                let cursor_row_shift = scrollback_size.min(height_delta);
-                height_delta -= cursor_row_shift;
-
-                cursor.1 += cursor_row_shift;
-
-                if height_delta > 0 {
-                    self.extend(height_delta, new_cols, &Pen::default());
-                }
-            }
-
-            Ordering::Equal => (),
+        for line in &mut self.lines {
+            line.mark_all_used();
         }
 
+        self.spare.clear();
         self.cols = new_cols;
         self.rows = new_rows;
         self.trim_needed = true;
@@ -433,56 +491,130 @@ impl Buffer {
         cursor
     }
 
-    fn logical_position(&self, pos: VisualPosition, cols: usize, rows: usize) -> LogicalPosition {
-        let vis_row_offset = self.lines.len() - rows;
-        let mut log_col_offset = 0;
-        let abs_row = pos.1 + vis_row_offset;
-        let mut log_row = 0;
-
-        for line in self.lines.iter().take(abs_row) {
-            if line.wrapped {
-                log_col_offset += cols;
-            } else {
-                log_col_offset = 0;
-                log_row += 1;
-            }
-        }
-
-        (pos.0 + log_col_offset, log_row)
-    }
-
-    fn relative_position(
-        &self,
-        pos: LogicalPosition,
+    /// Wraps every line again at the new width, except the one the cursor is
+    /// in: the program redraws that one itself. Returns the cursor's row, or
+    /// `None` when the packed budget ran out and the buffer was replaced.
+    fn reflow(
+        &mut self,
         cols: usize,
         rows: usize,
-    ) -> RelativePosition {
-        let mut rel_col = pos.0;
-        let mut rel_row = 0;
-        let mut r = 0;
+        mut row: usize,
+        saved_row: &mut usize,
+    ) -> Option<usize> {
+        struct Row {
+            line: Line,
+            continues: bool,
+            added: bool,
+        }
 
-        while r < pos.1 {
-            debug_assert!(
-                rel_row + 1 < self.lines.len(),
-                "logical cursor row must survive reflow"
-            );
+        let budget = self.budget.clone();
+        let counted = self.counted;
+        let mut base = self.lines.len() - rows;
+        let narrower = cols < self.cols;
+        // Rows of the finished buffer, last first.
+        let mut done: Vec<Row> = Vec::with_capacity(self.lines.len());
+        // Rows gone from the end of the screen to make room for new ones.
+        let mut dropped = 0;
+        let mut removed = 0;
 
-            if !self.lines[rel_row].wrapped {
-                r += 1;
+        // From the bottom, as xterm.js does: rows added below move the
+        // cursor before the lines above it are looked at.
+        while !self.lines.is_empty() {
+            let end = self.lines.len();
+            let mut start = end - 1;
+            while start > 0 && self.lines[start - 1].wrapped {
+                start -= 1;
             }
-
-            rel_row += 1;
+            let mut group = self.lines.split_off(start);
+            let count = group.len();
+            let first = done.len();
+            let has_cursor = (start..end).contains(&(base + row));
+            if count == 1 {
+                group[0].unpack();
+            }
+            let fits = count == 1 && group[0].text_len() <= cols;
+            let rows_of_group: &mut dyn Iterator<Item = Line> = if has_cursor || fits {
+                &mut group.into_iter().map(|mut line| {
+                    line.unpack();
+                    if has_cursor {
+                        line.resize(cols);
+                    } else {
+                        line.fit(cols);
+                    }
+                    line
+                })
+            } else {
+                // A wider screen loses the rows without text at the end.
+                while !narrower && group.len() > 1 && group.back().unwrap().text_len() == 0 {
+                    group.pop_back();
+                }
+                &mut Reflow::new(group, cols)
+            };
+            for (i, mut line) in rows_of_group.enumerate() {
+                line.clip_marks();
+                if let Some(budget) = &budget {
+                    // Narrowing wrapped text can produce many more physical
+                    // rows than either viewport before scrollback eviction.
+                    if done.len() >= 2 * self.rows.max(rows) + dropped {
+                        budget.exhaust();
+                    }
+                    line.pack(budget);
+                    if !budget.available() {
+                        *self = Self::with_budget(
+                            cols,
+                            rows,
+                            Some(0),
+                            Pen::default(),
+                            Some(budget.clone()),
+                        );
+                        self.counted = counted;
+                        return None;
+                    }
+                }
+                done.push(Row {
+                    line,
+                    continues: i > 0,
+                    added: i >= count,
+                });
+            }
+            let now = done.len() - first;
+            done[first..].reverse();
+            removed += count.saturating_sub(now);
+            for _ in count..now {
+                if base == 0 && row < rows - 1 {
+                    row += 1;
+                    dropped += 1;
+                } else if self.kept(base + 1) > base {
+                    // With the history full, xterm.js does not count further.
+                    base += 1;
+                }
+            }
+            if narrower && !has_cursor && !fits {
+                *saved_row =
+                    (*saved_row + now.saturating_sub(count)).min(self.kept(base) + rows - 1);
+            }
         }
 
-        while rel_col >= cols && self.lines[rel_row].wrapped {
-            rel_col -= cols;
-            rel_row += 1;
+        // The rows that make room are the last ones from before the resize,
+        // even when that takes them out of the middle of a line.
+        let mut below_continues = false;
+        for mut row in done {
+            if dropped > 0 && !row.added {
+                dropped -= 1;
+                continue;
+            }
+            row.line.wrapped = below_continues;
+            below_continues = row.continues;
+            self.lines.push_front(row.line);
         }
-
-        rel_col = rel_col.min(cols - 1);
-        let rel_row_offset = self.lines.len() - rows;
-
-        (rel_col, (rel_row as isize - rel_row_offset as isize))
+        if !narrower {
+            *saved_row = saved_row.saturating_sub(removed);
+            row = row.saturating_sub(removed.saturating_sub(base));
+        }
+        if self.lines.len() < rows {
+            self.extend(rows - self.lines.len(), cols, &Pen::default());
+        }
+        Some(row)
     }
 
     pub fn view(&self) -> impl ExactSizeIterator<Item = &Line> {
@@ -490,7 +622,7 @@ impl Buffer {
     }
 
     pub fn lines(&self) -> impl Iterator<Item = &Line> {
-        self.lines.iter()
+        self.trimmed.iter().chain(&self.lines)
     }
 
     fn view_offset(&self) -> usize {
@@ -504,8 +636,89 @@ impl Buffer {
         &mut self.lines.make_contiguous()[offset + range.start..offset + range.end]
     }
 
+    pub fn scrollback_len(&self) -> usize {
+        self.trimmed.len() + self.view_offset()
+    }
+
+    /// How many of `rows` rows of scrollback stay once the excess is evicted.
+    fn kept(&self, rows: usize) -> usize {
+        self.scrollback_limit.map_or(rows, |limit| rows.min(limit))
+    }
+
+    /// Where the screen starts for a saved cursor, whose row counts from the
+    /// top of the scrollback.
+    pub fn saved_row_base(&self) -> usize {
+        self.gone() + self.kept(self.view_offset())
+    }
+
+    pub fn counted(&self) -> usize {
+        self.counted
+    }
+
+    /// How many counted rows are not kept. Under a higher limit rows are kept
+    /// again, and then fewer of these count.
+    pub fn gone(&self) -> usize {
+        self.gone_above(self.rows)
+    }
+
+    /// The same for a screen of `rows`.
+    fn gone_above(&self, rows: usize) -> usize {
+        let kept = self.kept(self.lines.len() - rows);
+        self.gone.min(self.counted.saturating_sub(kept))
+    }
+
+    pub fn set_gone(&mut self, rows: usize) {
+        self.gone = rows.min(self.counted);
+    }
+
+    /// Counts up to `rows` rows above the screen for a saved cursor, though
+    /// fewer are kept.
+    pub fn count_scrollback(&mut self, rows: usize) {
+        self.counted = rows;
+    }
+
+    /// Forgets the rows above the screen; `pop_evicted` never returns them.
+    pub fn clear_scrollback(&mut self) {
+        self.finish_edit();
+        if let Some(last) = self.lines.drain(..self.view_offset()).next_back() {
+            self.front_wrapped = last.wrapped;
+        }
+        self.gone = 0;
+    }
+
+    /// The rows over a lower limit stay until `pop_evicted` takes them.
+    /// Returns how many rows count no more, which moves a saved row.
+    pub fn set_scrollback_limit(&mut self, limit: usize) -> usize {
+        self.gone = self.gone();
+        let base = self.saved_row_base();
+        self.scrollback_limit = Some(limit);
+        self.trim_needed = true;
+        self.trim_history(self.rows);
+        base.saturating_sub(self.saved_row_base())
+    }
+
+    /// Takes the rows over the limit off a screen of `rows`, for
+    /// `pop_evicted` to return first.
+    fn trim_history(&mut self, rows: usize) {
+        let Some(limit) = self.scrollback_limit else {
+            return;
+        };
+        let over = self.lines.len().saturating_sub(rows.saturating_add(limit));
+        if over > 0 {
+            // The edited row is known by its index, which is about to change.
+            self.finish_edit();
+            self.front_wrapped = self.lines[over - 1].wrapped;
+            self.trimmed.extend(self.lines.drain(..over));
+            self.gone += over.min(self.counted.saturating_sub(self.gone + limit));
+        }
+    }
+
     pub fn pop_evicted(&mut self) -> Option<Line> {
         if self.trim_needed {
+            if let Some(line) = self.trimmed.pop_front() {
+                return Some(line);
+            }
+
             if self
                 .scrollback_limit
                 .is_some_and(|limit| self.lines.len() - self.rows > limit)
@@ -513,6 +726,9 @@ impl Buffer {
                 self.finish_edit();
                 let line = self.lines.pop_front()?;
                 self.front_wrapped = line.wrapped;
+                if self.saved_row_base() < self.counted {
+                    self.gone += 1;
+                }
 
                 return Some(line);
             }
@@ -537,19 +753,57 @@ impl Buffer {
             return;
         }
         let offset = self.view_offset();
+        self.prepare_blank(pen);
 
         for line in self
             .lines
             .range_mut(offset + range.start..offset + range.end)
         {
-            line.reset(*pen);
+            line.reset(&self.blank);
         }
     }
 
+    fn prepare_blank(&mut self, pen: &Pen) {
+        let cell = Cell::blank(*pen);
+        if self.blank.len() != self.cols || self.blank.first() != Some(&cell) {
+            self.blank.clear();
+            self.blank.resize(self.cols, cell);
+        }
+    }
+
+    /// Takes back a row `pop_evicted` returned.
+    pub fn recycle(&mut self, mut line: Line) {
+        // An anchor in an evicted row is gone now, not when the row is reused.
+        line.marks.clear();
+        if self.budget.is_none() && self.spare.len() < SPARE_ROWS && line.len() == self.cols {
+            self.spare.push(line);
+        }
+    }
+
+    /// A blank row of the current width, from an evicted one if there is any.
+    fn spare_line(&mut self, pen: &Pen) -> Line {
+        while let Some(mut line) = self.spare.pop() {
+            if line.len() == self.cols && self.budget.is_none() {
+                self.prepare_blank(pen);
+                line.reset(&self.blank);
+                return line;
+            }
+        }
+        self.blank_line(self.cols, *pen)
+    }
+
+    /// Appends blank rows. `cols` can differ from the current width while
+    /// resizing, when no spare row fits.
     fn extend(&mut self, n: usize, cols: usize, pen: &Pen) {
-        let line = self.blank_line(cols, *pen);
-        let filler = std::iter::repeat_n(line, n);
-        self.lines.extend(filler);
+        if cols != self.cols || self.budget.is_some() {
+            let line = self.blank_line(cols, *pen);
+            self.lines.extend(std::iter::repeat_n(line, n));
+            return;
+        }
+        for _ in 0..n {
+            let line = self.spare_line(pen);
+            self.lines.push_back(line);
+        }
     }
 
     #[cfg(test)]
@@ -604,65 +858,12 @@ impl IndexMut<usize> for Buffer {
     }
 }
 
-struct Reflow<I>
-where
-    I: Iterator<Item = Line>,
-{
-    pub iter: I,
-    pub cols: usize,
-    pub rest: Option<Line>,
-}
-
-impl<I: Iterator<Item = Line>> Iterator for Reflow<I> {
-    type Item = Line;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        use std::cmp::Ordering::*;
-
-        while let Some(mut line) = self.rest.take().or_else(|| self.iter.next()) {
-            match self.cols.cmp(&line.len()) {
-                Less => {
-                    self.rest = line.contract(self.cols);
-
-                    return Some(line);
-                }
-
-                Equal => {
-                    return Some(line);
-                }
-
-                Greater => match self.iter.next() {
-                    Some(next_line) => {
-                        self.rest = line.extend(next_line, self.cols);
-
-                        if line.len() == self.cols {
-                            return Some(line);
-                        }
-
-                        self.rest = Some(line);
-                    }
-
-                    None => {
-                        line.expand(self.cols);
-                        line.wrapped = false;
-
-                        return Some(line);
-                    }
-                },
-            }
-        }
-
-        None
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{Buffer, VisualPosition};
     use crate::line::Line;
     use crate::pen::Pen;
     use pretty_assertions::assert_eq;
-    use proptest::prelude::*;
 
     #[test]
     fn text() {
@@ -726,10 +927,10 @@ mod tests {
         assert_eq!(line(&buf[1]), "aa  ");
         assert_eq!(line(&buf[2]), "bb  ");
         assert_eq!(line(&buf[3]), "cccc");
-        assert_eq!(line(&buf[4]), "    ");
+        assert_eq!(line(&buf[4]), "    ⏎");
         assert_eq!(line(&buf[5]), "cccc⏎");
         assert_eq!(line(&buf[6]), "cc  ");
-        assert_eq!(buf.text().join("\n"), "aaaaaaaaaa\nbb\ncccc\n\ncccccc");
+        assert_eq!(buf.text().join("\n"), "aaaaaaaaaa\nbb\ncccc\n    cccccc");
         assert_eq!(buf.lines.len(), 8);
         assert!(buf.lines[0].wrapped);
 
@@ -739,14 +940,14 @@ mod tests {
 
         buf.scroll_up(1..content.len(), 1, &pen);
 
-        assert_eq!(line(&buf[0]), "aaaa");
+        assert_eq!(line(&buf[0]), "aaaa⏎");
         assert_eq!(line(&buf[1]), "aa  ");
         assert_eq!(line(&buf[2]), "bb  ");
         assert_eq!(line(&buf[3]), "cccc⏎");
         assert_eq!(line(&buf[4]), "cccc⏎");
         assert_eq!(line(&buf[5]), "cc  ");
         assert_eq!(line(&buf[6]), "    ");
-        assert_eq!(buf.text().join("\n"), "aaaa\naa\nbb\ncccccccccc\n");
+        assert_eq!(buf.text().join("\n"), "aaaaaa\nbb\ncccccccccc\n");
         assert_eq!(buf.lines.len(), 7);
 
         // no scrollback limit
@@ -854,10 +1055,10 @@ mod tests {
 
         let (view, cursor) = resize_buffer(20, content.clone(), 4, 7, (0, 0));
 
-        assert_eq!(cursor, (0, 2));
+        assert_eq!(cursor, (0, 0));
         assert_eq!(
             view,
-            vec!["ssss", "ssss", "aa  ", "bbbb", "bbbb", "bb  ", "cc  "]
+            vec!["aa  ", "bbbb", "bbbb", "bb  ", "cc  ", "    ", "    "]
         );
 
         // cursor at the bottom, no scrollback
@@ -894,10 +1095,10 @@ mod tests {
 
         let (view, cursor) = resize_buffer(20, content.clone(), 4, 7, (0, 3));
 
-        assert_eq!(cursor, (0, 5));
+        assert_eq!(cursor, (0, 3));
         assert_eq!(
             view,
-            vec!["ssss", "ssss", "aa  ", "bbbb", "bbbb", "bb  ", "cc  "]
+            vec!["aa  ", "bbbb", "bbbb", "bb  ", "cc  ", "    ", "    "]
         );
     }
 
@@ -922,7 +1123,7 @@ mod tests {
 
         let (view, cursor) = resize_buffer(20, content.clone(), 6, 5, (0, 0));
 
-        assert_eq!(cursor, (0, 1));
+        assert_eq!(cursor, (0, 0));
         assert_eq!(view, vec!["ssss  ", "aa    ", "bbbbbb", "bbbb  ", "cc    "]);
 
         // cursor at the bottom, no scrollback
@@ -943,15 +1144,15 @@ mod tests {
 
         let (view, cursor) = resize_buffer(0, content.clone(), 6, 5, (1, 2));
 
-        assert_eq!(cursor, (5, 1));
-        assert_eq!(view, vec!["aa    ", "bbbbbb", "bbbb  ", "cc    ", "      "]);
+        assert_eq!(cursor, (1, 2));
+        assert_eq!(view, vec!["aa    ", "bbbb  ", "bbbb  ", "bb    ", "cc    "]);
 
         // cursor in the middle, with scrollback
 
         let (view, cursor) = resize_buffer(20, content.clone(), 6, 5, (1, 2));
 
-        assert_eq!(cursor, (5, 2));
-        assert_eq!(view, vec!["ssss  ", "aa    ", "bbbbbb", "bbbb  ", "cc    "]);
+        assert_eq!(cursor, (1, 2));
+        assert_eq!(view, vec!["aa    ", "bbbb  ", "bbbb  ", "bb    ", "cc    "]);
     }
 
     #[test]
@@ -968,7 +1169,7 @@ mod tests {
 
         let (view, cursor) = resize_buffer(0, content.clone(), 2, 5, (0, 0));
 
-        assert_eq!(cursor, (0, 0));
+        assert_eq!(cursor, (0, 2));
         assert_eq!(view, vec!["aa", "bb", "bb", "bb", "bb"]);
 
         // cursor at the top, with scrollback
@@ -976,7 +1177,7 @@ mod tests {
         let (view, cursor) = resize_buffer(20, content.clone(), 2, 5, (0, 0));
 
         assert_eq!(cursor, (0, 0));
-        assert_eq!(view, vec!["aa", "bb", "bb", "bb", "bb"]);
+        assert_eq!(view, vec!["bb", "bb", "bb", "bb", "cc"]);
 
         // cursor at the bottom, no scrollback
 
@@ -996,15 +1197,15 @@ mod tests {
 
         let (view, cursor) = resize_buffer(0, content.clone(), 2, 5, (1, 2));
 
-        assert_eq!(cursor, (1, 1));
-        assert_eq!(view, vec!["bb", "bb", "bb", "bb", "cc"]);
+        assert_eq!(cursor, (1, 2));
+        assert_eq!(view, vec!["aa", "bb", "bb", "bb", "cc"]);
 
         // cursor in the middle, with scrollback
 
         let (view, cursor) = resize_buffer(20, content.clone(), 2, 5, (1, 2));
 
-        assert_eq!(cursor, (1, 1));
-        assert_eq!(view, vec!["bb", "bb", "bb", "bb", "cc"]);
+        assert_eq!(cursor, (1, 2));
+        assert_eq!(view, vec!["aa", "bb", "bb", "bb", "cc"]);
 
         // cursor in the middle, no scrollback, last lines wrapped
 
@@ -1022,28 +1223,8 @@ mod tests {
             (1, 2),
         );
 
-        assert_eq!(cursor, (1, 0));
-        assert_eq!(view, vec!["bb", "b ", "cc", "cc", "cc"]);
-    }
-
-    proptest! {
-        #[test]
-        fn prop_cursor_translation(scrollback_size in 0..20usize, wrapped in prop::collection::vec(prop::bool::ANY, 5), col in 0..10usize, row in 0..5usize) {
-            let cols = 10;
-            let rows = 5;
-            let mut buffer = Buffer::new(cols, rows, None, Pen::default());
-            buffer.add_scrollback(scrollback_size);
-
-            for (i, w) in wrapped.iter().enumerate() {
-                if *w {
-                    buffer.wrap(i);
-                }
-            }
-
-            let rel_cur = buffer.logical_position((col, row), cols, rows);
-
-            assert_eq!(buffer.relative_position(rel_cur, cols, rows), (col, row as isize));
-        }
+        assert_eq!(cursor, (1, 4));
+        assert_eq!(view, vec!["bb", "bb", "bb", "b ", "cc"]);
     }
 
     fn resize_buffer(
@@ -1054,7 +1235,7 @@ mod tests {
         mut cursor: VisualPosition,
     ) -> (Vec<String>, VisualPosition) {
         let mut buffer = buffer(&content, None, scrollback_size);
-        cursor = buffer.resize(new_cols, new_rows, cursor, true);
+        cursor = buffer.resize(new_cols, new_rows, cursor, &mut 0, true);
 
         let view = buffer.view().map(|line| line.text()).collect::<Vec<_>>();
 

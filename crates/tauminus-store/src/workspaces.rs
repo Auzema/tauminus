@@ -18,7 +18,7 @@ use tauminus_app::workspaces::{
 use tauminus_domain::workspace::{
     Conversation, Direction, PaneLaunch, PaneTree, Transport, UnavailableReason,
 };
-use tauminus_domain::{Encoding, Parity, SerialFlow, SerialSettings, StopBits};
+use tauminus_domain::{Encoding, Parity, SerialFlow, SerialSettings, SessionId, StopBits};
 
 const VERSION: u32 = 1;
 /// Most splits a legacy tab may nest, as the webview held it.
@@ -46,6 +46,13 @@ enum Node {
     Pane(Launch),
     NamedPane {
         name: String,
+        launch: Launch,
+    },
+    /// A pane whose session may still be there, by its id's hex digits.
+    LivePane {
+        session: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
         launch: Launch,
     },
     Split {
@@ -222,10 +229,24 @@ impl PaneTreeCodec for JsonPaneTrees {
 
 fn node_of(tree: &PaneTree) -> Node {
     match tree {
-        PaneTree::Pane { launch, name: None } => Node::Pane(launch_of(launch)),
+        PaneTree::Pane {
+            launch,
+            name,
+            session: Some(session),
+        } => Node::LivePane {
+            session: session.hex(),
+            name: name.clone(),
+            launch: launch_of(launch),
+        },
+        PaneTree::Pane {
+            launch,
+            name: None,
+            session: None,
+        } => Node::Pane(launch_of(launch)),
         PaneTree::Pane {
             launch,
             name: Some(name),
+            session: None,
         } => Node::NamedPane {
             name: name.clone(),
             launch: launch_of(launch),
@@ -324,6 +345,17 @@ fn tree_of(node: Node) -> Result<PaneTree, String> {
         Node::NamedPane { name, launch } => PaneTree::Pane {
             launch: launch_from(launch)?,
             name: Some(name),
+            session: None,
+        },
+        // An id that does not read names no session: the pane opens anew.
+        Node::LivePane {
+            session,
+            name,
+            launch,
+        } => PaneTree::Pane {
+            launch: launch_from(launch)?,
+            name,
+            session: SessionId::parse(&session),
         },
         Node::Split {
             direction,

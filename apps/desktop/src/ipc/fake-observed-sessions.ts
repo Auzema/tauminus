@@ -23,7 +23,7 @@ export class FakeObservedSessions implements ObservedSessionsClient {
   current: ObservedAgentSnapshotView = EMPTY;
   local: ObserverCapabilityView = { status: "unsupported", reason: "disabled" };
   /** Claims by session; a session not listed has none. */
-  readonly detectors = new Map<number, PaneDetectorView>();
+  readonly detectors = new Map<string, PaneDetectorView>();
   readonly calls = { watch: 0, snapshot: 0, release: [] as number[], capability: 0, detector: 0 };
   /** While set, a snapshot waits for {@link releaseSnapshot}. */
   holdSnapshots = false;
@@ -68,7 +68,7 @@ export class FakeObservedSessions implements ObservedSessionsClient {
     );
   }
 
-  detector(sessionId: number): Promise<PaneDetectorView | null> {
+  detector(sessionId: string): Promise<PaneDetectorView | null> {
     this.calls.detector += 1;
     if (this.local.status === "unsupported" && this.local.reason === "disabled")
       return Promise.resolve({ detector: "legacy", reason: "disabled" });

@@ -8,13 +8,28 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Added
+
+- Terminals and agents go on when Tauminus quits, crashes or updates, on macOS
+  and Linux ([ADR 0053](docs/adr/0053-session-holders.md)). They come back in
+  their tabs with their screen, colours and scrollback, and with what was
+  printed meanwhile. Quit names them and offers to end them.
+  - On a saved host with the guard helper they also go on without a network. The
+    host's page says why a terminal there is not kept.
+  - **Updates & dependencies** moves running terminals to a new version of the
+    helper without stopping what runs in them.
+  - **History after a restart** sets how much scrollback a new terminal keeps.
+  - On Windows a terminal still ends with the app
+    ([#1143](https://github.com/KKloudTarus/tauminus/issues/1143)).
+
 ### Removed
 
 - The tmux and Herdr integrations
   ([#1079](https://github.com/KKloudTarus/tauminus/issues/1079),
   [ADR 0052](docs/adr/0052-remove-tmux-and-herdr.md)).
   - Tauminus no longer finds, attaches to, creates or installs tmux or Herdr
-    sessions. An SSH terminal or remote agent now ends with its connection.
+    sessions. An SSH terminal or remote agent on a host without the guard helper
+    now ends with its connection.
   - Agents can no longer create worktrees or start workers. Task worktrees you
     create stay.
   - Sessions already on your hosts keep running. Open a terminal on the host and
@@ -27,11 +42,15 @@ and this project adheres to
 
 ### Fixed
 
+- Reloading the window no longer ends the terminals in it. Each tab shows its
+  running session again, with its screen, title, folder and command blocks.
+  The scrollback above the screen comes back only in a terminal that is kept.
 - Tauminus now shows an agent CLI started from `pwsh` in a local terminal on
   Linux. An agent inside a background job of that shell is not shown
   ([#1152](https://github.com/KKloudTarus/tauminus/issues/1152)).
 - Closing an SSH, Mosh or Telnet tab says that the connection ends and the
-  remote process is unverified, instead of promising that the process ends
+  remote process is unverified, instead of promising that the process ends.
+  For a terminal that is kept on its host it says that the process ends
   ([#1159](https://github.com/KKloudTarus/tauminus/issues/1159)).
 - Command-block copy waits for the clipboard write and reports a copy that
   failed, instead of announcing a copy that left older text on the clipboard

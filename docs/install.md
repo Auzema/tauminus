@@ -75,8 +75,10 @@ accepts Codex 0.175.0 only. On a saved host, agents run in supervised mode only.
 Full access is available on This computer only, after you confirm it in a
 system dialog.
 
-A host needs no extra software for terminals. An SSH terminal or remote agent
-ends with its connection ([ADR 0052](adr/0052-remove-tmux-and-herdr.md)).
+A host needs no extra software for terminals. Without the guard helper on the
+host, an SSH terminal or remote agent ends with its connection. With it, most of
+them go on when the connection is lost or the app quits
+([ADR 0053](adr/0053-session-holders.md)).
 
 ## Install
 

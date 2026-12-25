@@ -52,10 +52,16 @@ function isWorkspace(value: unknown): value is WorkspaceSpec {
 }
 
 function logical(saved: WorkspaceSpec | null) {
+  // Hydration deliberately creates new runtime IDs, those of the panes' sessions
+  // too; compare the stored launch data and map selection through distinct
+  // titles, never rewrite a fixture.
+  const tabs: unknown = JSON.parse(
+    JSON.stringify(saved?.tabs.map(({ id: _id, ...tab }) => tab) ?? [], (key, value: unknown) =>
+      key === "session" ? undefined : value,
+    ),
+  );
   return {
-    // Hydration deliberately creates new runtime IDs; compare the stored launch
-    // data and map selection through distinct titles, never rewrite a fixture.
-    tabs: saved?.tabs.map(({ id: _id, ...tab }) => tab),
+    tabs,
     active: saved?.tabs.find((tab) => tab.id === saved.activeTab)?.title,
     selections: saved?.selections?.map((choice) => ({
       projectId: choice.projectId,

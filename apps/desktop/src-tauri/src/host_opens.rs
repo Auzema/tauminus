@@ -116,11 +116,11 @@ pub(crate) fn page_reloaded<R: tauri::Runtime>(webview: &tauri::Webview<R>) {
     webview
         .state::<Arc<crate::ssh::PromptBroker>>()
         .cancel_all();
-    let closed = webview
+    let kept = webview
         .state::<Arc<tauminus_app::SessionManager>>()
-        .close_all();
-    if closed > 0 {
-        tracing::info!(closed, "page reloaded; closed orphaned sessions");
+        .page_gone();
+    if kept > 0 {
+        tracing::info!(kept, "page reloaded; its sessions wait for the next one");
     }
 }
 

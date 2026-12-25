@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use tauminus_domain::{
     Encoding, SavedHost, SessionId, SessionKind, SessionMeta, SessionOptions, SshTarget,
@@ -11,9 +10,10 @@ use tauminus_domain::{
 use thiserror::Error;
 
 use crate::connections::{DialPermit, Login};
+use crate::held_host::{HostShells, NotKept};
 use crate::ports::{
-    ConnectError, Credentials, KeyReplacement, OutputSink, Prompter, ScriptOutcome, SshConnector,
-    TerminalStream,
+    ConnectError, Credentials, HeldNote, KeyReplacement, OutputSink, Prompter, ScriptOutcome,
+    SshConnection, SshConnector, TerminalStream,
 };
 use crate::session::{SessionError, SessionManager};
 
@@ -30,6 +30,8 @@ pub enum SshOpenError {
 pub struct SshSessions {
     connector: Arc<dyn SshConnector>,
     sessions: Arc<SessionManager>,
+    /// Keeps terminals on their hosts, once that is possible.
+    kept: Arc<OnceLock<HostShells>>,
 }
 
 impl std::fmt::Debug for SshSessions {
@@ -43,7 +45,14 @@ impl SshSessions {
         Self {
             connector,
             sessions,
+            kept: Arc::default(),
         }
+    }
+
+    /// From now on a shell goes on without this app where its host has the
+    /// helper (ADR 0053). Only the first call counts.
+    pub fn keep_with(&self, shells: HostShells) {
+        let _ = self.kept.set(shells);
     }
 
     /// Signs in to `login` once and closes the connection: the test of a
@@ -99,10 +108,10 @@ impl SshSessions {
         host: SavedHost,
         size: TerminalSize,
         agent: bool,
-        connect: impl Future<Output = Result<TerminalStream, ConnectError>>,
+        connect: impl AsyncFnOnce(SessionId) -> Result<TerminalStream, ConnectError>,
     ) -> Result<SessionId, SshOpenError> {
         let slot = self.sessions.reserve()?;
-        let stream = connect.await?;
+        let stream = connect(slot.id()).await?;
         Ok(self.sessions.attach(
             slot.with_size(size),
             stream,
@@ -110,6 +119,7 @@ impl SshSessions {
             SessionMeta {
                 kind: SessionKind::Ssh,
                 host: Some(host),
+                opened_from: None,
                 transfers: target.session.encoding == Encoding::Utf8,
                 agent,
                 software_flow: false,
@@ -128,7 +138,7 @@ impl SshSessions {
         prompter: Arc<dyn Prompter>,
     ) -> Result<SessionId, SshOpenError> {
         let target = &login.target;
-        self.open_for(target, sink, login.saved(), size, false, async {
+        self.open_for(target, sink, login.saved(), size, false, async |id| {
             let connection = dial
                 .connect(
                     login,
@@ -137,9 +147,34 @@ impl SshSessions {
                     target.session.forward_agent,
                 )
                 .await?;
-            connection.open_shell(size, &target.session).await
+            self.shell(id, &login.saved(), connection, &target.session, size)
+                .await
         })
         .await
+    }
+
+    /// The host's shell, kept there if that can be. Whatever is wrong with
+    /// keeping it, the user gets a terminal.
+    async fn shell(
+        &self,
+        id: SessionId,
+        host: &SavedHost,
+        connection: Arc<dyn SshConnection>,
+        options: &SessionOptions,
+        size: TerminalSize,
+    ) -> Result<TerminalStream, ConnectError> {
+        if let Some(kept) = self.kept.get() {
+            let own = Arc::clone(&connection);
+            let note = HeldNote::default();
+            match kept.open(id, host, own, options, size, &note).await {
+                Ok(stream) => return Ok(stream),
+                Err(NotKept::Failed(error)) => return Err(error),
+                Err(NotKept::Plain(why)) => {
+                    tracing::info!(host = %host.id, why, "this terminal ends with the app");
+                }
+            }
+        }
+        connection.open_shell(size, options).await
     }
 
     /// As [`SshSessions::open_saved`], for an agent session: no agent
@@ -156,7 +191,7 @@ impl SshSessions {
     ) -> Result<SessionId, SshOpenError> {
         let target = &login.target;
         let options = agent_options(&target.session);
-        self.open_for(target, sink, login.saved(), size, true, async {
+        self.open_for(target, sink, login.saved(), size, true, async |_| {
             let connection = dial
                 .connect(login, prompter, Arc::clone(&login.credentials), false)
                 .await?;
@@ -190,7 +225,7 @@ mod tests {
     struct Quiet;
 
     impl OutputSink for Quiet {
-        fn send_output(&self, _batch: Vec<u8>) -> Result<(), SinkClosed> {
+        fn send_output(&self, _: u64, _batch: Vec<u8>) -> Result<(), SinkClosed> {
             Ok(())
         }
 

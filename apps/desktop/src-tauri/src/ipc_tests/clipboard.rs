@@ -75,8 +75,8 @@ fn saved_credentials_stay_private_when_clipboard_access_changes() {
             let denied = json!({"kind":"denied","hostId":host});
             let mut os = arboard::Clipboard::new().unwrap();
             os.set_text(PRIVATE_CLIP).unwrap();
-            assert_eq!(read(first.get()), denied);
-            assert_eq!(write(first.get()), denied);
+            assert_eq!(read(first.hex()), denied);
+            assert_eq!(write(first.hex()), denied);
             assert!(
                 os.get_text().unwrap() == PRIVATE_CLIP,
                 "denied write changed the selection"
@@ -92,22 +92,22 @@ fn saved_credentials_stay_private_when_clipboard_access_changes() {
             call(
                 &app,
                 "clipboard_allow_session",
-                json!({"sessionId":first.get(),"access":"write"}),
+                json!({"sessionId":first.hex(),"access":"write"}),
             )
             .unwrap();
-            assert_eq!(write(first.get()), json!({"kind":"allowed"}));
+            assert_eq!(write(first.hex()), json!({"kind":"allowed"}));
             assert_eq!(os.get_text().unwrap(), "public terminal copy");
             assert_eq!(
                 call(&app, "clipboard_read_text", json!({})).unwrap(),
                 "public terminal copy"
             );
-            assert_eq!(read(first.get()), denied);
-            assert_eq!(write(second.get()), denied);
+            assert_eq!(read(first.hex()), denied);
+            assert_eq!(write(second.hex()), denied);
 
             let allowed = call(
                 &app,
                 "clipboard_allow_host",
-                json!({"sessionId":first.get(),"access":"read"}),
+                json!({"sessionId":first.hex(),"access":"read"}),
             )
             .unwrap();
             assert_eq!(allowed["hostId"], host);
@@ -116,10 +116,10 @@ fn saved_credentials_stay_private_when_clipboard_access_changes() {
                 json!({"text":"both"})
             );
             assert_eq!(
-                read(second.get()),
+                read(second.hex()),
                 json!({"kind":"allowed","payload":payload})
             );
-            assert_eq!(write(second.get()), json!({"kind":"allowed"}));
+            assert_eq!(write(second.hex()), json!({"kind":"allowed"}));
             assert_eq!(os.get_text().unwrap(), "public terminal copy");
         },
     );

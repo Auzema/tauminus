@@ -23,7 +23,7 @@ use tauri::State;
 use tauri::ipc::Channel;
 use tokio::sync::Notify;
 
-use crate::ipc::{CommandError, ErrorCode};
+use crate::ipc::{CommandError, ErrorCode, SessionHandle};
 use crate::projects::invalid;
 use crate::serial::{FlowSpec, ParitySpec, SerialSpec};
 
@@ -197,6 +197,9 @@ pub(crate) enum PaneTreeSpec {
         launch: PaneLaunchSpec,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
+        /// The session the pane shows, to attach to while it lasts.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<SessionHandle>,
     },
     Split {
         direction: SplitDirectionSpec,
@@ -256,6 +259,10 @@ pub(crate) struct WorkspaceSpec {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct LoadedWorkspaceView {
     pub(crate) workspace: WorkspaceSpec,
+    /// It was saved since the app started: a page before this one had it open.
+    pub(crate) current: bool,
+    /// A page of this run of the app loaded it before.
+    pub(crate) again: bool,
     /// Saved hosts that panes name but that are gone. Show those panes in
     /// an error state; never open a local shell in their place.
     pub(crate) missing_hosts: Vec<String>,
@@ -380,9 +387,14 @@ fn launch_of(spec: PaneLaunchSpec) -> Result<PaneLaunch, CommandError> {
 /// bounds what reaches here.
 fn tree_of(spec: PaneTreeSpec) -> Result<PaneTree, CommandError> {
     Ok(match spec {
-        PaneTreeSpec::Pane { launch, name } => PaneTree::Pane {
+        PaneTreeSpec::Pane {
+            launch,
+            name,
+            session,
+        } => PaneTree::Pane {
             launch: launch_of(launch)?,
             name,
+            session: session.map(Into::into),
         },
         PaneTreeSpec::Split {
             direction,
@@ -518,9 +530,14 @@ fn launch_spec(launch: PaneLaunch) -> PaneLaunchSpec {
 
 fn tree_spec(tree: PaneTree) -> PaneTreeSpec {
     match tree {
-        PaneTree::Pane { launch, name } => PaneTreeSpec::Pane {
+        PaneTree::Pane {
+            launch,
+            name,
+            session,
+        } => PaneTreeSpec::Pane {
             launch: launch_spec(launch),
             name,
+            session: session.map(Into::into),
         },
         PaneTree::Split {
             direction,
@@ -581,6 +598,8 @@ fn workspace_spec(doc: WorkspaceDoc) -> WorkspaceSpec {
 fn loaded_view(loaded: LoadedWorkspace) -> LoadedWorkspaceView {
     LoadedWorkspaceView {
         workspace: workspace_spec(loaded.doc),
+        current: loaded.current,
+        again: loaded.again,
         missing_hosts: loaded.missing_hosts,
         unreadable_tabs: loaded.unreadable_tabs,
         failed_tabs: loaded

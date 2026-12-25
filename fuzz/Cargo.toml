@@ -24,6 +24,11 @@ tauminus-app = { path = "../crates/tauminus-app" }
 tauminus-domain = { path = "../crates/tauminus-domain" }
 
 [[bin]]
+name = "hold_frame"
+path = "fuzz_targets/hold_frame.rs"
+doc = false
+
+[[bin]]
 name = "hook_journal"
 path = "fuzz_targets/hook_journal.rs"
 doc = false
@@ -42,3 +47,7 @@ doc = false
 name = "git_status"
 path = "fuzz_targets/git_status.rs"
 doc = false
+
+# The same terminal model as the root workspace.
+[patch.crates-io]
+avt = { path = "../vendor/avt" }

@@ -397,3 +397,24 @@ describe("TriggerWatcher", () => {
     watcher.dispose();
   });
 });
+
+it("does not answer the prompt of a redrawn screen again when a resize moves its row", async () => {
+  vi.useFakeTimers();
+  try {
+    const fire = vi.fn<TriggerSource["fire"]>(async () => []);
+    const { term, watcher, write } = setup({ triggers: [SEND], rows: 10, source: { fire } });
+    await parse(write, `${"w".repeat(60)}\r\nContinue? [y/N] `);
+    watcher.skip();
+    // The write of the screen itself starts the wait, and the pane is wider.
+    term.resize(80, 10);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(term.buffer.active.cursorY).toBe(1);
+    expect(fire).not.toHaveBeenCalled();
+    // A prompt after it is read, one that says the same too.
+    await parse(write, "n\r\nContinue? [y/N] ");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(fire).toHaveBeenCalledExactlyOnceWith(1, ["Continue? [y/N] "]);
+  } finally {
+    vi.useRealTimers();
+  }
+});

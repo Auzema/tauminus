@@ -24,6 +24,7 @@ pub mod forge;
 mod forward;
 pub mod git_status;
 mod history;
+pub mod hold;
 pub mod host_install;
 mod host_status;
 mod hosts;

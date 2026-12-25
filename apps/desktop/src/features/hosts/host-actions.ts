@@ -8,7 +8,12 @@ import { type PaneId, paneIds } from "@/features/workspace/layout.ts";
 import { HOME_PROJECT, type Tab } from "@/features/workspace/workspace.ts";
 import type { HostSessions } from "@/features/hosts/host-axes.ts";
 import type { AddHostMode } from "@/features/hosts/add-host.ts";
-import { type HostImpact, computeHostImpact } from "@/features/hosts/host-impact.ts";
+import {
+  type HostImpact,
+  type KeptSessionsState,
+  computeHostImpact,
+  keptWithoutTab,
+} from "@/features/hosts/host-impact.ts";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
 import { describeRule } from "@/features/forwards/rules.ts";
 import type { ConnectionView, HostView, LocalShellView } from "@/ipc/index.ts";
@@ -139,6 +144,7 @@ export class HostActions {
       else if (status.kind === "starting") opening += 1;
       else if (
         status.kind === "cached" ||
+        status.kind === "away" ||
         (status.kind === "exited" && status.lost) ||
         (status.kind === "failed" && status.afterLoss)
       ) {
@@ -223,7 +229,7 @@ export class HostActions {
       if (savedHostId(terminal.spec) !== hostId) return;
       const status = terminal.getStatus();
       if (status.kind === "running") connected = true;
-      if (status.kind === "cached") {
+      if (status.kind === "cached" || status.kind === "away") {
         const connection = connectionOf(status.link);
         if (connection?.kind === "connected") {
           connected = true;
@@ -394,12 +400,44 @@ export class HostActions {
   }
 
   /**
-   * What deleting host `id` touches now: its tabs, the live sessions in
-   * them, the tunnels that listen and the transfers that are not finished.
-   * `transfers` is what the last read of them said. O(T + P) for T tabs and
-   * P panes.
+   * The sessions open tabs show. A terminal that a switch of workspaces took
+   * out of its tab is not among them, nor one that could not get back to its
+   * session: no tab counts these.
    */
-  hostImpact(id: string, transfers: QuitTransfersState): HostImpact {
+  #shownSessions(): Set<string> {
+    const shown = new Set<string>();
+    this.#app.workspace.forEachTerminal((terminal) => {
+      if (terminal.keptSession !== undefined && !terminal.mayStillRun)
+        shown.add(terminal.keptSession);
+    });
+    return shown;
+  }
+
+  /**
+   * Reads which terminals host `id` keeps running without a tab. One that has
+   * a tab now is left out for good: closing that tab ends it.
+   */
+  async readKeptSessions(id: string): Promise<KeptSessionsState> {
+    try {
+      const list = (await this.#app.tabs.sessionClient.list?.()) ?? [];
+      return { kind: "ready", sessions: keptWithoutTab(list, id, this.#shownSessions()) };
+    } catch (error) {
+      return { kind: "error", message: messageOf(error) };
+    }
+  }
+
+  /**
+   * What deleting host `id` touches now: its tabs, the live sessions in
+   * them, the terminals it keeps without a tab, the tunnels that listen and
+   * the transfers that are not finished.
+   * `transfers` and `keptSessions` are what the last read of them said.
+   * O(T + P) for T tabs and P panes.
+   */
+  hostImpact(
+    id: string,
+    transfers: QuitTransfersState,
+    keptSessions: KeptSessionsState,
+  ): HostImpact {
     const names = this.#app.tabNames.getSnapshot();
     const tabs = this.#hostPanes(id).map(({ tab, panes, closes }) => ({
       id: tab.id,
@@ -407,7 +445,7 @@ export class HostActions {
       closes,
       panes: panes.map((paneId) => {
         const pane = this.#app.tabs.closingPane(paneId);
-        return { spec: pane.spec, live: pane.live };
+        return { spec: pane.spec, live: pane.live, kept: pane.kept };
       }),
     }));
     const rules = this.#app.hosts.getSnapshot().view.hosts.find((host) => host.id === id)?.forwards;
@@ -423,6 +461,8 @@ export class HostActions {
       hostOf: (spec) => sessionHost(spec)?.id,
       tunnels,
       transfers,
+      keptSessions,
+      shown: this.#shownSessions(),
     });
   }
 

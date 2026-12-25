@@ -78,7 +78,7 @@ function controlByte(key: string): string | undefined {
   return code >= 65 && code <= 95 ? String.fromCharCode(code - 64) : undefined;
 }
 
-function questionFor(rows: readonly ListedAgent[] | undefined, session: number | undefined) {
+function questionFor(rows: readonly ListedAgent[] | undefined, session: string | undefined) {
   if (session === undefined) return undefined;
   return rows?.find(
     (row) =>
@@ -88,7 +88,7 @@ function questionFor(rows: readonly ListedAgent[] | undefined, session: number |
       row.activity === "needsInput" &&
       row.inputKind === "question" &&
       (row.source === "osc7501" || row.source === "hook") &&
-      row.answers?.session === String(session) &&
+      row.answers?.session === session &&
       row.answers.keys.length > 0,
   );
 }

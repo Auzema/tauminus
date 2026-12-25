@@ -467,7 +467,7 @@ fn workbench_restores_only_public_project_and_workspace_state() {
     let restored = call(&app, "workspace_load", json!({})).unwrap();
     assert_eq!(
         restored,
-        json!({"workspace": workspace, "missingHosts": [], "unreadableTabs": [], "failedTabs": []})
+        json!({"workspace": workspace, "current": true, "again": false, "missingHosts": [], "unreadableTabs": [], "failedTabs": []})
     );
     assert_eq!(events.try_iter().count(), 0);
 }

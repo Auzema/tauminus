@@ -28,8 +28,8 @@ it("keeps drafts during local export and retries only the selected host log afte
   await vault.lock();
   const recordings = fakeRecordings(() => !vault.unlocked());
   recordings.seed("Local log", "[0]");
-  const remote = await recordings.start(1, { cols: 80, rows: 24 }, "Lab log", lab.id, null);
-  await recordings.stop(1);
+  const remote = await recordings.start("1", { cols: 80, rows: 24 }, "Lab log", lab.id, null);
+  await recordings.stop("1");
   const read = vi.spyOn(recordings, "read");
   const settings = fakeSettings();
   const shell = new Workbench({

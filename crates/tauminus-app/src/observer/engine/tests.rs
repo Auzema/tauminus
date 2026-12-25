@@ -15,7 +15,7 @@ const CLAUDE: u32 = 10;
 const CODEX: u32 = 20;
 
 fn sid(n: u64) -> SessionId {
-    SessionId::new(n)
+    SessionId::new(n.into())
 }
 
 fn one_shot(cli: &str, pid: u32) -> ForegroundRead {

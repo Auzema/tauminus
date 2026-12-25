@@ -285,7 +285,7 @@ it("keeps the submitted targets and values visible and fixed until lookup finish
 });
 
 it("broadcasts to two peers and names the third peer that now needs input", async () => {
-  let denied: number | undefined;
+  let denied: string | undefined;
   const shell = make((id) =>
     id === denied
       ? { kind: "skipped", reason: "Waiting for an answer", confirmation: null, busy: false }
@@ -317,9 +317,9 @@ it("broadcasts to two peers and names the third peer that now needs input", asyn
 });
 it("reports each of three snippet targets and rechecks a single confirmation once", async () => {
   const hosts = fakeHosts();
-  let denied: number | undefined;
+  let denied: string | undefined;
   const token = { key: { hostId: null, instance: "agent", runtimeId: "1" }, stamp: "question-1" };
-  const calls: number[] = [];
+  const calls: string[] = [];
   const gate: AgentsClient["gateInput"] = (session) => {
     denied ??= session;
     return session === denied
@@ -799,7 +799,7 @@ it.each([false, true])(
     });
     const gate = vi.fn<AgentsClient["gateInput"]>(() => (pending ? held : allowed));
     let drop!: () => void;
-    const writes: { session: number; text: string }[] = [];
+    const writes: { session: string; text: string }[] = [];
     const sessions: SessionClient = {
       async open(target, size, events) {
         drop = () => events.onExit(null, true);

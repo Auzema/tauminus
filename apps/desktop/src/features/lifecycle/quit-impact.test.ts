@@ -51,6 +51,49 @@ const quit = (tabs: Tab[], retained: { tab: Tab; terminal: { spec: SessionSpec }
     transfers: [],
   });
 
+it("counts no tab whose session may still run, since quitting stops nothing there", () => {
+  const input = {
+    tabs: [agentTab("a", null), agentTab("remote", "gpu")],
+    specOf: (paneId: string) => agent(paneId.startsWith("remote") ? "gpu" : null),
+    hosts: [host],
+    activeForwards: 0,
+    transfers: [],
+  };
+  const unknown = computeQuitImpact({
+    ...input,
+    unknownOf: () => true,
+    retained: [{ tab: agentTab("b", null), terminal: { spec: agent(null), mayStillRun: true } }],
+  });
+  expect([unknown.localTabs, unknown.kept, unknown.plainSshByHost]).toEqual([0, [], []]);
+  const split: Tab = {
+    ...agentTab("a", null),
+    root: {
+      kind: "split",
+      id: "s",
+      direction: "row",
+      children: [
+        { kind: "pane", id: "a-pane" },
+        { kind: "pane", id: "b-pane" },
+      ],
+      sizes: [0.5, 0.5],
+    },
+  };
+  const beside = { ...input, tabs: [split], unknownOf: (paneId: string) => paneId === "a-pane" };
+  expect(computeQuitImpact(beside).localTabs).toBe(1);
+});
+
+it("counts a terminal on a host once, though its tab stands among the local ones", () => {
+  const tab: Tab = { ...agentTab("remote", null), kind: "terminal" };
+  const ofSpec = (spec: SessionSpec) => {
+    const input = { tabs: [tab], specOf: () => spec, hosts: [host] };
+    const result = computeQuitImpact({ ...input, activeForwards: 0, transfers: [] });
+    return [result.localTabs, result.plainSshByHost.length];
+  };
+  expect(ofSpec({ kind: "host", hostId: "gpu", label: "gpu", target: null })).toEqual([0, 1]);
+  // These have no line of their own, so the tab still has to say it.
+  expect(ofSpec({ kind: "telnet", hostId: "gpu", label: "gpu" })).toEqual([1, 0]);
+});
+
 describe("plain agents", () => {
   it("lists a saved-host agent as a plain SSH session on its host", () => {
     const result = quit([agentTab("remote1", "gpu"), agentTab("remote2", "gpu")]);
@@ -70,6 +113,49 @@ describe("plain agents", () => {
     expect(result.plainSshByHost).toEqual([{ hostId: "gpu", hostName: "gpu", count: 1 }]);
   });
 });
+
+describe("terminals a host keeps", () => {
+  it.each([null, "gpu"])(
+    "are kept and not counted among the SSH sessions that end (tab of %s)",
+    (tabHost) => {
+      const there = { paneId: "remote1-pane", title: "db", fullAccess: false };
+      const result = computeQuitImpact({
+        tabs: [agentTab("remote1", tabHost), agentTab("remote2", "gpu")],
+        specOf: () => agent("gpu"),
+        keptOf: (paneId) => (paneId === there.paneId ? there : undefined),
+        retained: [
+          { tab: agentTab("remote3", "gpu"), terminal: { spec: agent("gpu"), outlivesApp: true } },
+        ],
+        hosts: [host],
+        activeForwards: 0,
+        transfers: [],
+      });
+      expect(result.kept).toEqual([
+        there,
+        { paneId: "remote3-pane", title: "Terminal", fullAccess: false },
+      ]);
+      expect(result.plainSshByHost).toEqual([{ hostId: "gpu", hostName: "gpu", count: 1 }]);
+      expect(result.localTabs).toBe(0);
+    },
+  );
+});
+
+it("says that a kept agent of a workspace that is not shown has full access", () => {
+  const asked = { paneId: "p7", title: "Codex", fullAccess: true };
+  const terminal = { spec: agent(null), outlivesApp: true };
+  const result = computeQuitImpact({
+    tabs: [],
+    specOf: () => undefined,
+    keptOf: (paneId, _tab, detached) =>
+      paneId === "p7" && detached === terminal ? asked : undefined,
+    retained: [{ paneId: "p7", tab: agentTab("local1", null), terminal }],
+    hosts: [],
+    activeForwards: 0,
+    transfers: [],
+  });
+  expect(result.kept).toEqual([asked]);
+});
+
 const doc = (projectId: string, dirty: boolean, saving = false) => ({
   projectId,
   projectName: `Project ${projectId}`,

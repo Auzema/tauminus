@@ -51,6 +51,29 @@ fn every_kind_of_pane_round_trips() {
     assert_eq!(JsonPaneTrees.decode(&text).unwrap(), tree);
 }
 
+/// A pane keeps the session it showed. One saved before that names none, and
+/// an id that does not read is no session either: the pane still opens.
+#[test]
+fn a_pane_keeps_its_session_id_and_reads_back_without_one() {
+    let live = |name: Option<&str>| PaneTree::Pane {
+        launch: PaneLaunch::Local { folder: None },
+        name: name.map(Into::into),
+        session: Some(SessionId::new(0xfeed)),
+    };
+    for tree in [live(None), live(Some("Logs"))] {
+        let text = JsonPaneTrees.encode(&tree);
+        assert!(text.contains("0000000000000000000000000000feed"), "{text}");
+        assert_eq!(JsonPaneTrees.decode(&text).unwrap(), tree);
+    }
+    let odd = JsonPaneTrees
+        .encode(&live(None))
+        .replace("0000000000000000000000000000feed", "7");
+    assert_eq!(
+        JsonPaneTrees.decode(&odd).unwrap(),
+        PaneTree::pane(PaneLaunch::Local { folder: None })
+    );
+}
+
 #[test]
 fn the_window_shares_of_an_earlier_build_are_ignored_and_not_written_again() {
     let tree = PaneTree::pane(PaneLaunch::Local { folder: None });

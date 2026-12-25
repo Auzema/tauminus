@@ -33,7 +33,7 @@ fn a_saved_host_agent_delivers_its_key_and_screen_to_the_webview() {
         .manage(Arc::new(HelperConnector(Arc::clone(&remote))) as Arc<dyn SshConnector>)
         .channel_interceptor(move |_, CallbackFn(id), _, body| {
             let payload = match body {
-                InvokeResponseBody::Raw(bytes) => Ok(bytes.clone()),
+                InvokeResponseBody::Raw(bytes) => Ok(super::output_of(bytes)),
                 InvokeResponseBody::Json(text) => Err(serde_json::from_str::<Value>(text).unwrap()),
             };
             let _ = send.send((id, payload));
@@ -87,9 +87,12 @@ fn a_saved_host_agent_delivers_its_key_and_screen_to_the_webview() {
     )
     .unwrap();
     canaries.check_json("opened agent", &opened);
-    let session = opened["session"].as_u64().unwrap();
+    let session = opened["session"].as_str().unwrap().to_owned();
     assert_eq!(opened["key"]["hostId"], host);
     assert_eq!(opened["key"]["runtimeId"], "pty");
+    // What brings a kept session back to its host finds it by this.
+    let sessions = call(&app, "session_list", json!({})).unwrap();
+    assert_eq!(sessions[0]["hostId"], host, "{sessions}");
     let commands = remote.record(|host| host.agents.clone());
     assert_eq!(commands.len(), 1);
     canaries.check("agent command", commands[0].as_bytes());

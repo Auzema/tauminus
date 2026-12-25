@@ -242,7 +242,7 @@ mod tests {
     struct Quiet;
 
     impl OutputSink for Quiet {
-        fn send_output(&self, _batch: Vec<u8>) -> Result<(), SinkClosed> {
+        fn send_output(&self, _: u64, _batch: Vec<u8>) -> Result<(), SinkClosed> {
             Ok(())
         }
 
@@ -292,6 +292,7 @@ mod tests {
                 )
                 .unwrap(),
             }),
+            opened_from: None,
             transfers: false,
             agent: false,
             software_flow: false,

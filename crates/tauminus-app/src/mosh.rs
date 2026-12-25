@@ -97,6 +97,7 @@ impl MoshSessions {
             SessionMeta {
                 kind: SessionKind::Mosh,
                 host: Some(login.saved()),
+                opened_from: None,
                 transfers: false,
                 agent: false,
                 software_flow: false,

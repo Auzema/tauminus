@@ -21,6 +21,8 @@
 #[cfg(any(unix, windows))]
 mod codex;
 #[cfg(unix)]
+mod hold;
+#[cfg(unix)]
 mod journal;
 #[cfg(target_os = "linux")]
 mod run_receiver;
@@ -64,6 +66,8 @@ enum Mode {
     RunReceiver,
     #[cfg(target_os = "linux")]
     RunRequest(Vec<u8>),
+    #[cfg(unix)]
+    Hold(hold::Task),
     Status,
     /// `from` is the reader's stored position, `None` to read from the start.
     Journal {
@@ -110,6 +114,10 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Option<Mode> {
             return Some(Mode::RunRequest(packet.into_bytes()));
         }
         _ => {}
+    }
+    #[cfg(unix)]
+    if hold::Task::knows(mode.to_str()?) {
+        return hold::Task::parse(mode.to_str()?, args).map(Mode::Hold);
     }
     let codex = mode == "codex-supervised";
     let mut executable = None;
@@ -178,7 +186,7 @@ pub fn main_entry() -> ExitCode {
         say(
             io::stderr(),
             format_args!(
-                "usage: tauminus-guard <codex-supervised --codex P [-- ARGS] | status | journal [--generation N --offset N] | version>"
+                "usage: tauminus-guard <codex-supervised --codex P [-- ARGS] | status | journal [--generation N --offset N] | hold | hold-list [--folder P] | hold-forget [--folder P] ID | hold-stop [--folder P] ID | hold-connect [--folder P] ID | version>"
             ),
         );
         return ExitCode::from(USAGE);
@@ -220,6 +228,7 @@ fn run(mode: Mode) -> ExitCode {
         Mode::RunReceiver => run_exit(run_receiver::receiver().is_ok()),
         #[cfg(target_os = "linux")]
         Mode::RunRequest(packet) => run_receiver::request_exit(&packet),
+        Mode::Hold(task) => task.run(),
         Mode::Version => {
             say(
                 io::stdout(),

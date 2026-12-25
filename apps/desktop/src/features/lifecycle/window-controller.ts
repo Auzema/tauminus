@@ -8,11 +8,15 @@ import {
   effectiveCloseBehavior,
   effectiveMinimizeBehavior,
 } from "@/features/settings-dialog/readers.ts";
+import { specAgent } from "@/features/agents/pane-agent.ts";
 import {
+  type DetachedTerminal,
+  type KeptTerminal,
   type QuitImpact,
   type QuitTransfersState,
   computeQuitImpact,
 } from "@/features/lifecycle/quit-impact.ts";
+import type { Tab } from "@/features/workspace/workspace.ts";
 import type { WindowState, WorkbenchOptions } from "@/app/window-state.ts";
 import type { Workbench } from "@/app/workbench.ts";
 
@@ -230,9 +234,11 @@ export class WindowLifecycle {
     });
   }
 
-  confirmQuit(): void {
+  /** Also ends `kept`, terminals that go on without the app: those the question named. */
+  confirmQuit(kept: readonly KeptTerminal[] = []): void {
     this.#dismissQuitDialog();
-    void this.#app.lifecycle?.confirmQuit().catch((error: unknown) => {
+    const end = kept.flatMap(({ session }) => session ?? []);
+    void this.#app.lifecycle?.confirmQuit(end).catch((error: unknown) => {
       console.warn("quit confirm failed", error);
     });
   }
@@ -271,6 +277,24 @@ export class WindowLifecycle {
     }
   }
 
+  /** Whether nobody can say yet what runs for a pane. */
+  unknownOf(paneId: string): boolean {
+    const terminal = this.#app.workspace.terminal(paneId);
+    return terminal?.mayStillRun === true || terminal?.seeking === true;
+  }
+
+  /** How the terminal in a pane goes on without the app, if it does. */
+  keptOf(paneId: string, tab: Tab, detached?: DetachedTerminal): KeptTerminal | undefined {
+    const terminal = detached ?? this.#app.workspace.terminal(paneId);
+    if (!terminal?.outlivesApp) return undefined;
+    return {
+      paneId,
+      session: terminal.sessionId,
+      title: tab.name ?? (terminal.title || terminal.defaultTitle || "Terminal"),
+      fullAccess: specAgent(this.#app, terminal.spec)?.launchMode === "yolo",
+    };
+  }
+
   /**
    * The current Quit impact without the editor's unsaved files, which this
    * controller cannot see. The Quit dialog and the restart confirmation use
@@ -287,6 +311,8 @@ export class WindowLifecycle {
       tabs: this.#app.workspace.getSnapshot().tabs,
       retained: this.#app.workspace.getRetainedTerminals(),
       specOf: (paneId) => this.#app.workspace.terminal(paneId)?.spec,
+      unknownOf: (paneId) => this.unknownOf(paneId),
+      keptOf: (paneId, tab, detached) => this.keptOf(paneId, tab, detached),
       hosts: this.#app.hosts.getSnapshot().view.hosts,
       activeForwards,
       transfers: this.#state.quitTransfers,

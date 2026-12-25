@@ -33,7 +33,7 @@ impl Terminator for Noop {
 }
 struct Sink(mpsc::UnboundedSender<Vec<u8>>);
 impl OutputSink for Sink {
-    fn send_output(&self, data: Vec<u8>) -> Result<(), SinkClosed> {
+    fn send_output(&self, _: u64, data: Vec<u8>) -> Result<(), SinkClosed> {
         self.0.send(data).map_err(|_| SinkClosed)
     }
     fn send_exit(&self, _: Option<u32>) {}
@@ -221,16 +221,20 @@ async fn reconnect_requires_the_runtime_that_issued_the_watch_target() {
         drop(host);
         drop(original);
 
-        // The replacement serves the same address and certificate, reuses the
-        // same numeric session and explicitly grants the same device access.
+        // The replacement serves the same address and certificate and
+        // explicitly grants the same device access. The old grant is made to
+        // name its session, as if the session had kept its id.
         let replacement = Arc::new(SessionManager::new(SessionConfig::default()));
         let mut live = session(&replacement);
-        assert_eq!(live.id, original_id);
         let host = Host {
             service: make_host(replacement),
             listener,
         };
         let fresh = host.service.allow(&cert(PHONE), live.id).unwrap();
+        let old = WatchTarget {
+            session: live.id,
+            ..old
+        };
         live.emit(b"replacement-only history").await;
         let (stale, worker) = host.peer("localhost", PHONE, PHONE_KEY, old).await;
         assert!(stale.is_err());

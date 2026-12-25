@@ -495,7 +495,8 @@ impl CommandBuilder {
     }
 
     /// Convert the CommandBuilder to a `std::process::Command` instance.
-    pub(crate) fn as_command(&self) -> anyhow::Result<std::process::Command> {
+    /// The command with its program found, for a caller that starts it itself.
+    pub fn as_command(&self) -> anyhow::Result<std::process::Command> {
         use std::os::unix::process::CommandExt;
 
         let home = self.get_home_dir()?;

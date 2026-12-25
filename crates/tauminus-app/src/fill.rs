@@ -54,6 +54,8 @@ pub enum FillError {
     NoPrompt,
     #[error("the session showed more since the prompt was read: look again")]
     Stale,
+    #[error("the host is out of reach: fill the password again once it is back")]
+    Away,
     #[error(transparent)]
     Trust(#[from] crate::trust::TrustError),
     #[error(transparent)]
@@ -210,6 +212,10 @@ impl Fill {
             .fetch(SecretSlot::Password)
             .await?
             .ok_or(FillError::NoPassword)?;
+        // It would wait, and arrive wherever the program is by then.
+        if self.sessions.away(id)? {
+            return Err(FillError::Away);
+        }
         // Checked again past the awaits: output may have come.
         if self.prompt(id, &saved)? != received || !self.sessions.mark_filled(id, received)? {
             return Err(FillError::Stale);

@@ -19,11 +19,11 @@ export interface ZmodemClient {
   /** Where every session's transfer events go; called once. */
   listen(handler: (event: ZmodemView) => void): Promise<void>;
   /** The answer to offer number `offer` from `sz`; the backend ignores any other. */
-  receive(session: number, offer: number, accept: boolean): Promise<void>;
+  receive(session: string, offer: number, accept: boolean): Promise<void>;
   /** Opens the file dialog for offer `offer` from `rz`; false when nothing was chosen. */
-  choose(session: number, offer: number): Promise<boolean>;
+  choose(session: string, offer: number): Promise<boolean>;
   /** Stops the transfer, or declines the offer. */
-  cancel(session: number): Promise<void>;
+  cancel(session: string): Promise<void>;
   /** Opens the folder received files go to. */
   reveal(): Promise<void>;
 }

@@ -26,6 +26,7 @@ interface AppUpdateSectionProps {
 
 const EMPTY_IMPACT: QuitImpact = {
   localTabs: 0,
+  kept: [],
   unsavedFiles: [],
   activeForwards: 0,
   activeTransfers: 0,
@@ -76,6 +77,7 @@ export function AppUpdateSection({
   const hasLocalImpact =
     impact.unsavedFiles.length > 0 ||
     impact.localTabs > 0 ||
+    impact.kept.length > 0 ||
     impact.activeForwards > 0 ||
     impact.plainSshByHost.length > 0 ||
     impact.transfersStatus.kind !== "ready" ||
@@ -203,6 +205,9 @@ export function AppUpdateSection({
                     ))}
                     {impact.localTabs > 0 && (
                       <li>{plural(impact.localTabs, "local terminal and agent tab")} stop</li>
+                    )}
+                    {impact.kept.length > 0 && (
+                      <li>{plural(impact.kept.length, "terminal")} go on and come back</li>
                     )}
                     {impact.transfersStatus.kind === "loading" && (
                       <li>Checking active SFTP transfers…</li>

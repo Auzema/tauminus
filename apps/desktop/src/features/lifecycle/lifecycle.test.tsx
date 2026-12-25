@@ -38,7 +38,7 @@ import type {
 } from "@/ipc/index.ts";
 
 import { QuitDialog } from "./QuitDialog.tsx";
-import { computeQuitImpact } from "./quit-impact.ts";
+import { computeQuitImpact, type QuitImpact } from "./quit-impact.ts";
 
 const shells: Workbench[] = [];
 afterEach(() => {
@@ -68,13 +68,13 @@ function makeHost(id: string, label: string): HostView {
 
 function makeFakeSessions() {
   let nextId = 1;
-  const closed: number[] = [];
+  const closed: string[] = [];
   const client: SessionClient = {
     async localShells() {
       return [];
     },
     async open(): Promise<TerminalSession> {
-      const id = nextId++;
+      const id = String(nextId++);
       return {
         id,
         async write() {},
@@ -216,6 +216,15 @@ function asHtml(el: Element): HTMLElement {
   if (!(el instanceof HTMLElement)) throw new Error("expected an HTMLElement");
   return el;
 }
+
+const localTab = (id: string) => ({
+  id,
+  host: null,
+  project: "home",
+  kind: "terminal" as const,
+  root: { kind: "pane" as const, id: `${id}-pane` },
+  focused: `${id}-pane`,
+});
 
 describe("window lifecycle, tray, Close and Quit (#145)", () => {
   it("Close with the default setting hides the window, keeps sessions and shows the tray icon", async () => {
@@ -708,6 +717,49 @@ describe("window lifecycle, tray, Close and Quit (#145)", () => {
       "0 local terminal and agent tabs",
       "1 plain SSH session on edited-box",
     ]);
+  });
+
+  it("names the terminals that go on, and ends them only when asked", async () => {
+    const impact = computeQuitImpact({
+      tabs: ["build", "agent", "plain"].map(localTab),
+      specOf: () => ({ kind: "local", project: "home" }),
+      keptOf: (paneId, { id }) =>
+        id === "plain" ? undefined : { paneId, title: id, fullAccess: id === "agent" },
+      hosts: [],
+      activeForwards: 0,
+      transfers: [],
+    });
+    expect(impact.localTabs).toBe(1);
+    const quit = vi.fn<(end: QuitImpact["kept"]) => void>();
+    const view = await render(
+      <QuitDialog impact={impact} onKeepRunning={() => {}} onConfirmQuit={quit} />,
+    );
+    const kept = page.getByRole("region", { name: "Goes on without the app" });
+    const names = kept.getByRole("listitem").elements();
+    expect(names.map((item) => item.textContent)).toEqual(["build", "agentfull access"]);
+    await expect.element(page.getByText("1 local terminal and agent tab")).toBeVisible();
+    const leave = page.getByRole("button", { name: "Quit tauminus" });
+    const end = page.getByRole("button", { name: "Quit and end terminals" });
+    await expect.element(page.getByRole("button", { name: "Cancel" })).toHaveFocus();
+    await expect.element(leave).toHaveClass("tm-btn-danger");
+    await leave.click();
+    await end.click();
+    expect(quit.mock.calls).toEqual([[[]], [impact.kept]]);
+
+    // Nothing stops: the dialog names no loss.
+    await view.rerender(
+      <QuitDialog
+        impact={{ ...impact, localTabs: 0 }}
+        onKeepRunning={() => {}}
+        onConfirmQuit={quit}
+      />,
+    );
+    await expect
+      .element(page.getByRole("region", { name: "Stops on This computer" }))
+      .not.toBeInTheDocument();
+    // Only the button that ends something warns.
+    await expect.element(leave).not.toHaveClass("tm-btn-danger");
+    await expect.element(end).toHaveClass("tm-btn-danger");
   });
 
   it("keeps focus in Add host after Keep running dismisses Quit", async () => {

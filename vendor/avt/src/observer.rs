@@ -13,7 +13,7 @@ pub use shell::{
 };
 pub use transcript::Transcript;
 
-use crate::{Anchor, Line, Operation, Position, Terminal};
+use crate::{Anchor, Cursor, Line, Operation, Position, Sequence, Terminal};
 use std::ops::Range;
 
 /// Read-only terminal inspection with permission to register tracking metadata.
@@ -59,6 +59,11 @@ pub trait Observer {
 
     fn begin(&mut self, _context: &mut Observation<'_>) {}
     fn before(&mut self, _context: &mut Observation<'_>, _operation: &Operation) {}
+
+    /// A control sequence the application finished, before it takes effect,
+    /// including those this terminal does not act on: queries, modes it does
+    /// not model, titles. Only parsed text reports sequences, not `execute`.
+    fn sequence(&mut self, _cursor: Cursor, _sequence: &Sequence<'_>) {}
 
     /// Actual geometry changes from caller-requested resize actions. Runs
     /// before dirty notifications referring to the new dimensions. An
@@ -109,6 +114,10 @@ impl<O: Observer + ?Sized> Observer for &mut O {
         (**self).before(context, operation);
     }
 
+    fn sequence(&mut self, cursor: Cursor, sequence: &Sequence<'_>) {
+        (**self).sequence(cursor, sequence);
+    }
+
     fn resized(&mut self, cols: usize, rows: usize) {
         (**self).resized(cols, rows);
     }
@@ -141,6 +150,11 @@ impl<A: Observer, B: Observer> Observer for (A, B) {
     fn before(&mut self, context: &mut Observation<'_>, operation: &Operation) {
         self.0.before(context, operation);
         self.1.before(context, operation);
+    }
+
+    fn sequence(&mut self, cursor: Cursor, sequence: &Sequence<'_>) {
+        self.0.sequence(cursor, sequence);
+        self.1.sequence(cursor, sequence);
     }
 
     fn resized(&mut self, cols: usize, rows: usize) {

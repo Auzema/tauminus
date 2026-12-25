@@ -493,6 +493,8 @@ function WorkbenchView({ shell, inspector, editor }: RootProps) {
     tabs,
     retained,
     specOf: (paneId) => workspace.terminal(paneId)?.spec,
+    unknownOf: (paneId) => shell.windowLifecycle.unknownOf(paneId),
+    keptOf: (paneId, tab, detached) => shell.windowLifecycle.keptOf(paneId, tab, detached),
     hosts: hostSnapshot.view.hosts,
     activeForwards: forwardsSnapshot
       ? Array.from(forwardsSnapshot.running.values()).filter((f) => f.port !== null).length
@@ -896,7 +898,7 @@ function WorkbenchView({ shell, inspector, editor }: RootProps) {
         <QuitDialog
           impact={shutdownImpact}
           onKeepRunning={() => shell.windowLifecycle.closeQuitDialog()}
-          onConfirmQuit={() => shell.windowLifecycle.confirmQuit()}
+          onConfirmQuit={(end) => shell.windowLifecycle.confirmQuit(end)}
         />
       )}
       {hostTools && (

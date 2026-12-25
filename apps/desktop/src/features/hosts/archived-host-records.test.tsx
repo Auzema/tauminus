@@ -37,7 +37,7 @@ it("retrieves saved commands and exports or deletes a single recording after its
     root: document.documentElement,
     clipboard: undefined,
   });
-  const capture = async (session: number, title: string, host: string | null) => {
+  const capture = async (session: string, title: string, host: string | null) => {
     const item = await recordings.start(session, { cols: 80, rows: 24 }, title, host, null);
     fakeOutputTaps.get(session)!(title + " output\r\n");
     await recordings.stop(session);
@@ -56,9 +56,9 @@ it("retrieves saved commands and exports or deletes a single recording after its
       command: "inspect local",
       output: "local command output",
     });
-    const archived = await capture(80, "Archived recording", retired.id);
-    const sibling = await capture(81, "Another recording", retired.id);
-    const local = await capture(82, "Local recording", null);
+    const archived = await capture("80", "Archived recording", retired.id);
+    const sibling = await capture("81", "Another recording", retired.id);
+    const local = await capture("82", "Local recording", null);
     await shell.hosts.load();
     await shell.hosts.deleteHost(retired.id);
     expect(shell.hosts.getSnapshot().view.hosts.some((h) => h.id === retired.id)).toBe(false);

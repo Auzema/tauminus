@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use tauminus_domain::{SessionId, SessionKind, SessionMeta, TelnetTarget, TerminalSize};
+use tauminus_domain::{HostId, SessionId, SessionKind, SessionMeta, TelnetTarget, TerminalSize};
 
 use crate::ports::{OutputSink, TelnetConnector};
 use crate::session::SessionManager;
@@ -34,6 +34,7 @@ impl TelnetSessions {
     /// first, so a full session table fails before any network work.
     pub async fn open(
         &self,
+        host: HostId,
         target: &TelnetTarget,
         size: TerminalSize,
         sink: impl OutputSink,
@@ -44,7 +45,10 @@ impl TelnetSessions {
             slot.with_size(size),
             stream,
             sink,
-            SessionMeta::of(SessionKind::Telnet),
+            SessionMeta {
+                opened_from: Some(host),
+                ..SessionMeta::of(SessionKind::Telnet)
+            },
         ))
     }
 }

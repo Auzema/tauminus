@@ -875,8 +875,72 @@ without waiting for EOF, so a `nohup` job holding the PTY does not keep a
 finished session open. Signals are sent only while a lock shows the shell has
 not been reaped, and reaping happens only under that lock, so a pid that the
 kernel has released and reused is never signalled. Dropping a terminator
-terminates as well, so no shell outlives its session. A webview reload closes
-every session.
+terminates as well, so no shell outlives its session.
+
+Closing a tab ends its session. Quitting ends those that are not kept (see
+"Kept sessions"). Nothing the page does by accident ends one: see the next
+section.
+
+### Kept sessions
+
+On macOS and Linux, and on saved hosts with the guard helper, a terminal belongs
+to a holder: a process of the helper, one per session, that outlives the app
+([ADR 0053](adr/0053-session-holders.md)). The parts are:
+
+- `tauminus-domain`, `hold`: the frames, the launch and the proofs both sides
+  share. No I/O.
+- `tauminus-guard`, `hold`: the holder. One loop over `poll`, no async runtime.
+- `tauminus-app`, `held`: the driver of one session in the app. It connects,
+  resumes from the last offset, numbers the keys, and gives the session the
+  same `TerminalStream` that a plain terminal has. `held_host` does it on saved
+  hosts and keeps a record of each session there.
+- `tauminus-pty`, `held`: starts holders on this computer and lists them. It
+  gives the passive observer a probe root for a kept shell as for any other.
+
+The driver connects again after any break and gives up only when the holder is
+surely gone (its lock is free, or its host lists the same folder without it),
+when ten answers in a row were refused, or after an hour on this computer and 30
+days on a host. Until then the session is out of reach. The session never sees the connection: it gets output, a repaint,
+or word that the holder is out of reach.
+
+### Views and sessions
+
+A session does not need a page. When the webview reloads, or its channel
+refuses output, the session loses its view and goes on: the pump reads the
+stream as before, the screen model and the taps get every byte, and nothing
+throttles the program. An exit nobody saw is kept with the last screen until
+a view asks. It keeps its session slot too, so sessions that wait and sessions
+that run share one limit; of the sessions whose end was seen, the latest 64
+are kept until their tabs close.
+
+- **Ids.** A `SessionId` is 128 random bits, written as 32 hex digits. The
+  saved workspace keeps the id beside each pane, so a page finds its session
+  after a reload, and an id from an earlier run never names a new session.
+- **Offsets.** Every output frame is 8 bytes, the offset of its first byte in
+  the session's output (little-endian), then the bytes. A checkpoint carries
+  the offset it stands for, and the next frame starts there.
+- **Attaching.** `session_attach` gives a session to a new view: its size,
+  state, title, folder and shell marks, then a checkpoint, then live output.
+  The pump answers between two batches, so there is no gap and no repeat.
+  The newest view wins. An older one gets nothing more, and its
+  acknowledgements, which name their view, no longer count. An unknown id is
+  `not_found`; attaching never starts a process.
+- **Exits.** Tauri keeps the order within a channel only, and the page fetches
+  a large message apart, so an exit can arrive before a checkpoint sent ahead
+  of it. The exit says how many checkpoints and output bytes came first, and
+  the page holds it until it has them.
+- **Finding.** `session_list` names every session with its host, agent and
+  end. The restored workspace gives each to the pane that was saved with it,
+  and opens a tab for one no pane names.
+- **Opens in flight.** A page that goes cancels its host opens. An open that
+  finishes after that has no page to tell, so its session ends at once.
+
+A checkpoint is a replay. It goes to xterm.js and nowhere else: triggers,
+recordings, history, password fill, notifications and the clipboard see live
+output only, and xterm.js answers terminal queries only for live output. A
+checkpoint has the screen and the modes. For a session that goes on without the
+app ([ADR 0053](adr/0053-session-holders.md)) it also has the scrollback, as far
+as the holder keeps it. For any other session it has none.
 
 ### Agent screens
 
@@ -1048,6 +1112,7 @@ whose probe is unsupported, macOS until #1052). Remote panes have neither.
 | Shared state | Protected by |
 |---|---|
 | Session registry (`HashMap<SessionId, SessionEntry>`) | `std::sync::Mutex`, never held across `.await` or a process launch |
+| Ended sessions (`EndedSessions`) | `std::sync::Mutex`, taken after the registry's, never before it |
 | Session count | `tokio::sync::Semaphore`; the permit lives in each pump task |
 | Acknowledged bytes, close signal (`SessionControl`) | `AtomicUsize` and two `Notify`s, read by the pump |
 | Batcher and flow control state | Owned by one pump task, no lock |

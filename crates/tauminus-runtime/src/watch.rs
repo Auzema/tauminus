@@ -4,8 +4,9 @@
 //! Read-only session transport for a host that has provisioned peer certificates.
 //! The host owns its listener and assigns grants locally. TLS authenticates both
 //! ends. The client's only request is the host-issued runtime instance followed
-//! by its big-endian session number. The response is a length-prefixed tail and
-//! live chunks in v2. In v3, a checkpoint precedes ordered bytes and grid changes.
+//! by its big-endian 128-bit session id. The response is a length-prefixed tail
+//! and live chunks in v4. In v5, a checkpoint precedes ordered bytes and grid
+//! changes. v2 and v3 were the same with a 64-bit id.
 //! A quiet or blocked subscription expires; its grant can reconnect.
 
 use std::{
@@ -36,14 +37,14 @@ use tokio_rustls::{
 mod screen;
 pub use screen::{CheckpointUnavailable, WatchScreen, WatchScreenFrame};
 
-const SCREEN_PROTOCOL: &[u8] = b"tauminus.watch.v3";
-const PROTOCOL: &[u8] = b"tauminus.watch.v2";
+const SCREEN_PROTOCOL: &[u8] = b"tauminus.watch.v5";
+const PROTOCOL: &[u8] = b"tauminus.watch.v4";
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_PEER_WATCHES: usize = 4;
 
 /// Issued by the trusted host when it grants access. Keep both fields when
-/// reconnecting: session numbers start over when the session manager restarts.
+/// reconnecting: a grant ends with the run of the app that gave it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WatchTarget {
     pub instance: [u8; 16],
@@ -295,7 +296,7 @@ impl WatchHost {
             if instance != self.instance {
                 return Err(denied());
             }
-            let session = SessionId::new(socket.read_u64().await?);
+            let session = SessionId::new(socket.read_u128().await?);
             Ok((socket, session, screen))
         })
         .await??;
@@ -471,7 +472,7 @@ async fn connect(
         return Err(denied());
     }
     stream.write_all(&target.instance).await?;
-    stream.write_u64(target.session.get()).await?;
+    stream.write_u128(target.session.get()).await?;
     stream.flush().await?;
     Ok(stream)
 }

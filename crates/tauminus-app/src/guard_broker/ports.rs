@@ -24,6 +24,13 @@ pub enum Target {
 }
 
 impl Target {
+    pub const ALL: [Self; 4] = [
+        Self::LinuxX86_64,
+        Self::LinuxAarch64,
+        Self::MacX86_64,
+        Self::MacAarch64,
+    ];
+
     /// The target for `uname -s` and `uname -m`, `None` for any other. O(1).
     #[must_use]
     pub fn from_uname(system: &str, machine: &str) -> Option<Self> {

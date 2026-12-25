@@ -987,6 +987,7 @@ describe("Workbench restore outcome", () => {
         expect(store.saved?.tabs[0]?.tree).toEqual({
           kind: "pane",
           launch: { ...launch, ...(explicit ? { folder: "/fixed" } : {}) },
+          session: first.workspace.terminal(first.workspace.activeTab!.focused)!.keptSession,
         }),
       );
       first.dispose();
@@ -1410,6 +1411,7 @@ describe("Workbench restore outcome", () => {
     const { client, repair } = tornStore(store, () => true);
 
     const fresh = shell();
+    store.relaunch();
     await fresh.savedWorkspaces.restoreWorkspace(client, false);
     expect(fresh.start.getSnapshot().restore).toEqual({ kind: "held" });
     await fresh.savedWorkspaces.restoreSession();
@@ -1723,6 +1725,7 @@ describe("Workbench workspaces", () => {
     const saves = store.saves;
 
     const fresh = shell();
+    store.relaunch();
     await fresh.savedWorkspaces.restoreWorkspace(store, false);
     expect(fresh.workspace.getSnapshot().tabs).toHaveLength(1);
     expect(fresh.workspace.focusedSpec()).toEqual({ kind: "local", project: "home" });
@@ -1737,6 +1740,7 @@ describe("Workbench workspaces", () => {
 
     // A later launch still finds it.
     const again = shell();
+    store.relaunch();
     await again.savedWorkspaces.restoreWorkspace(store, false);
     expect(again.start.getSnapshot().restore).toEqual({ kind: "held" });
   });
@@ -1751,6 +1755,7 @@ describe("Workbench workspaces", () => {
     await settle();
 
     const fresh = shell();
+    store.relaunch();
     await fresh.savedWorkspaces.restoreWorkspace(store, false);
     const launched = fresh.workspace.activeTab!.id;
     await fresh.savedWorkspaces.restoreSession();
@@ -1777,6 +1782,7 @@ describe("Workbench workspaces", () => {
     await settle();
 
     const fresh = shell();
+    store.relaunch();
     await fresh.savedWorkspaces.restoreWorkspace(store, false);
     const launched = fresh.workspace.activeTab!;
     expect(launched.root.kind).toBe("pane");
@@ -1799,6 +1805,7 @@ describe("Workbench workspaces", () => {
     // Each launch opens a terminal, and Restore session brings back the rest.
     const launchAndRestore = async (): Promise<void> => {
       const next = shell();
+      store.relaunch();
       await next.savedWorkspaces.restoreWorkspace(store, false);
       await next.savedWorkspaces.restoreSession();
       await settle();
@@ -1821,6 +1828,7 @@ describe("Workbench workspaces", () => {
     const kept = structuredClone(store.saved);
 
     const fresh = shell();
+    store.relaunch();
     await fresh.savedWorkspaces.restoreWorkspace(store, false);
     const launch = fresh.workspace.activeTab!;
     const launchPane = launch.root.kind === "pane" ? launch.root.id : "";
@@ -1862,6 +1870,7 @@ describe("Workbench workspaces", () => {
     await settle();
 
     const fresh = shell();
+    store.relaunch();
     await fresh.savedWorkspaces.restoreWorkspace(store, false);
     // Leave room for the 2 saved panes only by the launch shell giving way.
     while (fresh.workspace.paneCount < MAX_PANES - 1) {
@@ -1891,6 +1900,7 @@ describe("Workbench workspaces", () => {
     await settle();
 
     const fresh = shell(hosts);
+    store.relaunch();
     await fresh.savedWorkspaces.restoreWorkspace(store, false);
     // Launch connects nothing: the held host pane is not open.
     expect(fresh.workspace.getSnapshot().tabs).toHaveLength(1);
@@ -1918,6 +1928,7 @@ describe("Workbench workspaces", () => {
     };
 
     const fresh = shell();
+    store.relaunch();
     await fresh.savedWorkspaces.restoreWorkspace(torn, false);
     expect(fresh.start.getSnapshot().restore).toEqual({ kind: "held" });
     await fresh.savedWorkspaces.restoreSession();
@@ -1931,6 +1942,7 @@ describe("Workbench workspaces", () => {
   it("saves as usual when the person chose a new terminal and nothing was saved", async () => {
     const store = fakeWorkspace();
     const app = shell();
+    store.relaunch();
     await app.savedWorkspaces.restoreWorkspace(store, false);
     expect(app.start.getSnapshot().restore).toEqual({ kind: "none" });
     app.workspace.newTab(HOME_TERMINAL);

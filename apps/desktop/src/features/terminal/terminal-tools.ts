@@ -59,7 +59,7 @@ export class TerminalTools {
   readonly outputsClient: CommandOutputsClient | undefined;
 
   /** Asks the backend to keep a pane's commands' full output; it decides. */
-  watchOutputs(session: number, size: GridSize): void {
+  watchOutputs(session: string, size: GridSize): void {
     this.outputsClient
       ?.watch(session, size)
       .catch((error: unknown) => console.warn("full output watch failed", error));
@@ -390,11 +390,12 @@ export class TerminalTools {
     const controller = pane ? this.#app.workspace.terminal(pane) : undefined;
     if (!client || !controller || !pane) return;
     const session = controller.sessionId;
-    if (session === undefined || controller.getStatus().kind !== "running") {
+    const recorded = controller.getRecording();
+    if (session === undefined || (!recorded && controller.getStatus().kind !== "running")) {
       this.#app.hosts.notify("Only a running session can be recorded");
       return;
     }
-    if (controller.getRecording()) {
+    if (recorded) {
       try {
         await client.stop(session);
         if (controller.sessionId === session) controller.setRecording(undefined);
@@ -441,8 +442,29 @@ export class TerminalTools {
           "Recordings are sealed to the vault: create one first (Open the vault)",
         );
       } else {
-        this.#app.hosts.notify(`Could not start recording: ${messageOf(error)}`);
+        // It may record already, unknown to a page that could not ask.
+        await this.resumeRecordings();
+        if (!controller.getRecording())
+          this.#app.hosts.notify(`Could not start recording: ${messageOf(error)}`);
       }
+    }
+  }
+
+  /** Marks the panes whose sessions were being recorded before this page came. */
+  async resumeRecordings(): Promise<void> {
+    if (!this.#app.recordings) return;
+    try {
+      const active = await this.#app.recordings.active();
+      if (active.length === 0) return;
+      const bySession = new Map(active.map((one) => [one.session, one.recording]));
+      this.#app.workspace.forEachTerminal((controller) => {
+        const kept = controller.keptSession;
+        const recording = kept === undefined ? undefined : bySession.get(kept);
+        if (recording) controller.setRecording(recording);
+      });
+      this.#watchRecordings();
+    } catch (error) {
+      console.warn("could not read the active recordings", error);
     }
   }
 
@@ -471,7 +493,8 @@ export class TerminalTools {
         .then((active) => {
           const live = new Set(active.map((a) => a.session));
           for (const controller of recording) {
-            if (controller.sessionId === undefined || !live.has(controller.sessionId)) {
+            const session = controller.keptSession;
+            if (session === undefined || !live.has(session)) {
               controller.setRecording(undefined);
             }
           }
@@ -485,7 +508,7 @@ export class TerminalTools {
     return this.historyClient;
   }
 
-  putHistoryOnInput(pane: PaneId | undefined, session: number | undefined, text: string): void {
+  putHistoryOnInput(pane: PaneId | undefined, session: string | undefined, text: string): void {
     const controller = pane === undefined ? undefined : this.#app.workspace.terminal(pane);
     if (
       !controller ||

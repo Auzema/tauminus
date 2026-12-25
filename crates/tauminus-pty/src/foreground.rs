@@ -63,6 +63,29 @@ pub(crate) fn in_front(leader: Option<i32>, shell: Option<i32>) -> Foreground {
     classify_executable(&exe, || std::fs::File::open(dir.join("cmdline")).ok())
 }
 
+/// The same for the shell `shell` alone, whose terminal another process holds.
+#[cfg(target_os = "linux")]
+pub(crate) fn of_shell(shell: i32) -> Foreground {
+    let stat = std::fs::read_to_string(format!("/proc/{shell}/stat")).unwrap_or_default();
+    in_front(terminal_group(&stat), Some(shell))
+}
+
+/// The foreground group in a process's `stat` line. The program's name is in
+/// parentheses and may hold anything.
+#[cfg(any(target_os = "linux", test))]
+fn terminal_group(stat: &str) -> Option<i32> {
+    let (_, after) = stat.rsplit_once(')')?;
+    after.split_whitespace().nth(5)?.parse().ok()
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) use macos::of_shell;
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+pub(crate) fn of_shell(_shell: i32) -> tauminus_app::ports::Foreground {
+    tauminus_app::ports::Foreground::Idle
+}
+
 /// Classifies a process by its resolved executable path. Claude Code's own
 /// installer runs a binary named after its version, reached through a
 /// `claude` symlink, so the name alone would miss it.
@@ -346,6 +369,14 @@ mod tests {
             descendants(&tree(&[(10, 12, "shell.exe"), (12, 10, "other.exe")]), 10),
             Foreground::Running
         );
+    }
+
+    #[test]
+    fn a_program_name_cannot_forge_its_terminals_group() {
+        let line = "7 (a) 1 2 3 4 99 (x) y) S 1 7 7 34816 41 4194304 0";
+        assert_eq!(terminal_group(line), Some(41));
+        assert_eq!(terminal_group(""), None);
+        assert_eq!(terminal_group("7 (sh) S 1"), None);
     }
 
     #[test]

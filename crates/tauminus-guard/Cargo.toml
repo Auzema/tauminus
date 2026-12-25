@@ -5,7 +5,7 @@
 name = "tauminus-guard"
 description = "The helper the desktop installs on a host: the agent status journal, supervised Codex and agent run requests (ADR 0045)"
 # A different helper release installs alongside earlier helper binaries.
-version = "0.0.6"
+version = "0.0.7"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -13,6 +13,8 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The screen model a session holder keeps (ADR 0053). Vendored, no I/O.
+avt = "=0.19.0"
 serde.workspace = true
 serde_json.workspace = true
 # SHA-256 of a run channel ticket. Already in the tree through the app crate.
@@ -22,12 +24,11 @@ tauminus-domain.workspace = true
 # Peer credentials, flock and umask through safe wrappers, so the crate keeps
 # `unsafe_code` denied. 0.31 is already in the tree through russh-cryptovec.
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.31.3", default-features = false, features = ["fs", "poll", "signal", "socket", "uio", "user"] }
+nix = { version = "0.31.3", default-features = false, features = ["event", "fs", "poll", "process", "resource", "signal", "socket", "term", "time", "uio", "user"] }
 
-# Safe, owned descriptors for Linux pidfds and accepted sockets.
+# Safe, owned descriptors for Linux pidfds, sockets and terminals.
 # The workspace already locks this maintained Apache-2.0/MIT dependency.
-[target.'cfg(target_os = "linux")'.dependencies]
-rustix = { version = "=1.1.6", default-features = false, features = ["std", "fs", "net", "process"] }
+rustix = { version = "=1.1.6", default-features = false, features = ["std", "fs", "net", "process", "termios"] }
 
 [target.'cfg(windows)'.dependencies]
 getrandom = "0.4.3"
@@ -49,6 +50,8 @@ tempfile = "3"
 # binary does not link them.
 tauminus-agents.workspace = true
 tauminus-app.workspace = true
+# Starts and finds holders as the desktop does (ADR 0053).
+tauminus-pty.workspace = true
 tauminus-ssh.workspace = true
 tauminus-store.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "process", "rt-multi-thread", "sync", "time"] }

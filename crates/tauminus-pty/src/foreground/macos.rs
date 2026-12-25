@@ -41,6 +41,21 @@ pub(crate) fn in_front(leader: Option<i32>, shell: Option<i32>, tty: Option<&Pat
     else {
         return Foreground::Running;
     };
+    on_terminal(pid, shell, tty)
+}
+
+/// The same for the shell `shell` alone, whose terminal another process holds.
+pub(crate) fn of_shell(shell: i32) -> Foreground {
+    let Some(it) = member(shell) else {
+        return Foreground::Idle;
+    };
+    match i32::try_from(it.foreground) {
+        Ok(pid) if pid > 0 && pid != shell => on_terminal(pid, Some(shell), it.tty),
+        _ => Foreground::Idle,
+    }
+}
+
+fn on_terminal(pid: i32, shell: Option<i32>, tty: u32) -> Foreground {
     let Some(before) = member(pid) else {
         return Foreground::Running;
     };

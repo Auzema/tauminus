@@ -24,17 +24,17 @@ impl Tabs {
         }
     }
 
-    pub fn expand(&mut self, start: usize, end: usize) {
-        // start is the first newly visible column. It is itself a tab
-        // stop when a grid grows from a width divisible by eight.
-        for t in (start.next_multiple_of(8)..end).step_by(8) {
-            self.0.push(t);
-        }
-    }
-
-    pub fn contract(&mut self, pos: usize) {
-        let index = self.0.partition_point(|t| t < &pos);
+    /// Fits the stops to a grid of `cols` columns. Default stops follow the
+    /// last one there is, as in xterm.js, so a grid whose stops were cleared
+    /// gets them back.
+    pub fn resize(&mut self, cols: usize) {
+        let index = self.0.partition_point(|t| *t < cols);
+        let next_is_stop = self.0.get(index) == Some(&cols);
         self.0.truncate(index);
+        if !next_is_stop {
+            let last = self.0.last().copied().unwrap_or(0);
+            self.0.extend((last + 8..cols).step_by(8));
+        }
     }
 
     pub fn clear(&mut self) {
@@ -84,7 +84,7 @@ mod tests {
     fn growing_at_a_tab_boundary_installs_the_first_new_stop() {
         for width in [79, 80, 81] {
             let mut tabs = Tabs::new(width);
-            tabs.expand(width, 400);
+            tabs.resize(400);
             assert_eq!(tabs, Tabs::new(400));
         }
     }

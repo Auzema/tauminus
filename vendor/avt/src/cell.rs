@@ -1,32 +1,29 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use crate::pen::Pen;
 
-/// Combining scalars stored in the cell itself.
-const INLINE_MARKS: usize = 8;
-
-/// The most combining scalars one cell keeps, inline and in overflow
-/// together. A further mark is dropped and the checkpoint is declined.
+/// The most combining scalars one cell keeps. A further mark is dropped and
+/// the checkpoint is declined.
 pub const MAX_COMBINING_MARKS: usize = 32;
 
-/// Terminals that can hold overflow marks at the same time. Each claims a
-/// slot on its first overflow mark and frees it when it is dropped or reset.
-const OVERFLOW_SLOTS: usize = 64;
+/// Terminals that can hold clusters of two or more marks at the same time.
+/// Each claims a slot on its first such cluster and frees it when it is
+/// dropped or reset. The table grows as slots are claimed.
+const CLUSTER_SLOTS: usize = 4096;
 
-/// Overflow nodes one terminal may hold. Each node holds one mark and its
+/// Nodes one terminal may hold. Each node holds one mark and its
 /// predecessor, so a cluster that grows by one mark adds one node and equal
-/// clusters of the same terminal share their nodes. A terminal that fills
-/// its own store declines its checkpoint; other terminals are unaffected.
-const MAX_OVERFLOW_NODES: usize = 2048;
+/// clusters of the same terminal share their nodes. A terminal that fills its
+/// own store sweeps the nodes no cell names; other terminals are unaffected.
+const MAX_CLUSTER_NODES: usize = 4096;
 
-/// A full cell's last slot refers to a node of its terminal's store with a
-/// scalar from plane 15 or 16: the slot in the high bits, the node in the
-/// low eleven. Private use scalars have width 1, so `is_combining` never
-/// accepts one and no printed mark is mistaken for a reference.
-const OVERFLOW_BASE: u32 = 0xF_0000;
-const NODE_BITS: u32 = 11;
+/// A cell's marks in one word: 0 for none, a scalar for a single mark, or,
+/// with the top bit set, a slot and a node of that slot's store. No scalar
+/// has the top bit.
+const REFERENCE: u32 = 1 << 31;
+const NODE_BITS: u32 = 12;
 
 #[derive(Clone, Copy)]
 struct Node {
@@ -40,6 +37,8 @@ struct Node {
 struct Store {
     nodes: Vec<Node>,
     index: HashMap<(Option<u16>, char), u16>,
+    /// Swept nodes, ready for reuse.
+    free: Vec<u16>,
 }
 
 impl Store {
@@ -48,18 +47,48 @@ impl Store {
         if let Some(&id) = self.index.get(&(parent, mark)) {
             return Some(id);
         }
-        if self.nodes.len() >= MAX_OVERFLOW_NODES {
-            return None;
-        }
         let depth = parent.map_or(1, |parent| self.nodes[usize::from(parent)].depth + 1);
-        let id = u16::try_from(self.nodes.len()).ok()?;
-        self.nodes.push(Node {
+        let node = Node {
             parent,
             mark,
             depth,
-        });
+        };
+        let id = if let Some(id) = self.free.pop() {
+            self.nodes[usize::from(id)] = node;
+            id
+        } else {
+            if self.nodes.len() >= MAX_CLUSTER_NODES {
+                return None;
+            }
+            let id = u16::try_from(self.nodes.len()).ok()?;
+            self.nodes.push(node);
+            id
+        };
         self.index.insert((parent, mark), id);
         Some(id)
+    }
+
+    /// Frees every node no chain in `live` passes through. Returns how many
+    /// nodes are free for reuse.
+    fn sweep(&mut self, live: impl Iterator<Item = u16>) -> usize {
+        let mut used = vec![false; self.nodes.len()];
+        for id in live {
+            let mut next = Some(id);
+            while let Some(id) = next {
+                match used.get_mut(usize::from(id)) {
+                    Some(seen) if !*seen => *seen = true,
+                    // The rest of the chain is marked already.
+                    _ => break,
+                }
+                next = self.nodes[usize::from(id)].parent;
+            }
+        }
+        self.index.retain(|_, id| used[usize::from(*id)]);
+        self.free = (0..self.nodes.len())
+            .filter(|&id| !used[id])
+            .filter_map(|id| u16::try_from(id).ok())
+            .collect();
+        self.free.len()
     }
 
     fn depth(&self, id: u16) -> usize {
@@ -87,21 +116,29 @@ impl Store {
 
 /// The store of each claimed slot, so a reference can be read from a cell
 /// alone. Lock order: this table, then a store; never both held at once.
+#[derive(Default)]
 struct Slots {
     stores: Vec<Option<Arc<Mutex<Store>>>>,
-    /// Where the next claim starts looking, so a freed slot is reused last.
-    next: usize,
+    /// Freed slots, the one freed longest ago first.
+    free: VecDeque<usize>,
+}
+
+impl Slots {
+    fn claim(&mut self, store: Arc<Mutex<Store>>) -> Option<usize> {
+        if self.stores.len() < CLUSTER_SLOTS && self.free.len() < 64 {
+            self.stores.push(Some(store));
+            return Some(self.stores.len() - 1);
+        }
+        let slot = self.free.pop_front()?;
+        self.stores[slot] = Some(store);
+        Some(slot)
+    }
 }
 
 fn slots() -> MutexGuard<'static, Slots> {
     static SLOTS: OnceLock<Mutex<Slots>> = OnceLock::new();
     SLOTS
-        .get_or_init(|| {
-            Mutex::new(Slots {
-                stores: vec![None; OVERFLOW_SLOTS],
-                next: 0,
-            })
-        })
+        .get_or_init(Mutex::default)
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
 }
@@ -110,11 +147,11 @@ fn locked(store: &Mutex<Store>) -> MutexGuard<'_, Store> {
     store.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// One terminal's overflow marks. It claims a slot on the first mark that
-/// needs one; dropping it, as a reset or the end of the terminal does, frees
-/// the slot and every node. Cells must not be read after their terminal is
-/// gone: a reference into a freed slot shows only the inline marks, or the
-/// marks of the terminal that claimed the slot since.
+/// One terminal's clusters of two or more marks. It claims a slot on the
+/// first one; dropping it, as a reset or the end of the terminal does, frees
+/// the slot and every node. A cell copied out of its terminal must not be read
+/// after the terminal is gone or has executed more input: a reference into a
+/// freed slot or a swept node shows no marks, or those of a later cluster.
 #[derive(Default)]
 pub(crate) struct Overflow {
     claimed: Option<(usize, Arc<Mutex<Store>>)>,
@@ -133,66 +170,76 @@ impl Overflow {
     /// every slot is held by another live terminal.
     fn claim(&mut self) -> Option<(usize, Arc<Mutex<Store>>)> {
         if self.claimed.is_none() {
-            let mut table = slots();
-            let start = table.next;
-            let free = (0..OVERFLOW_SLOTS)
-                .map(|offset| (start + offset) % OVERFLOW_SLOTS)
-                .find(|&slot| table.stores[slot].is_none())?;
             let store = Arc::new(Mutex::new(Store::default()));
-            table.stores[free] = Some(Arc::clone(&store));
-            table.next = (free + 1) % OVERFLOW_SLOTS;
-            self.claimed = Some((free, store));
+            let slot = slots().claim(Arc::clone(&store))?;
+            self.claimed = Some((slot, store));
         }
         self.claimed
             .as_ref()
             .map(|(slot, store)| (*slot, Arc::clone(store)))
+    }
+
+    /// Frees the nodes none of `cells` names. Returns whether that made
+    /// enough room for the next sweep to be far away: a screen that keeps the
+    /// store nearly full must not cause a sweep on every mark.
+    pub(crate) fn sweep<'a>(&mut self, cells: impl Iterator<Item = &'a Cell>) -> bool {
+        let Some((slot, store)) = &self.claimed else {
+            return false;
+        };
+        let live = cells.filter_map(|cell| match referenced(cell.3) {
+            Some((from, id)) if from == *slot => Some(id),
+            _ => None,
+        });
+        locked(store).sweep(live) >= MAX_CLUSTER_NODES / 4
     }
 }
 
 impl Drop for Overflow {
     fn drop(&mut self) {
         if let Some((slot, _)) = self.claimed.take() {
-            slots().stores[slot] = None;
+            let mut table = slots();
+            table.stores[slot] = None;
+            table.free.push_back(slot);
         }
     }
 }
 
-fn reference(slot: usize, id: u16) -> char {
+fn reference(slot: usize, id: u16) -> u32 {
     let slot = u32::try_from(slot).expect("a slot index fits in u32");
-    char::from_u32(OVERFLOW_BASE + (slot << NODE_BITS) + u32::from(id))
-        .expect("planes 15 and 16 hold every slot and node")
+    REFERENCE | (slot << NODE_BITS) | u32::from(id)
 }
 
-/// The slot and node a reference names.
-fn referenced(slot: char) -> Option<(usize, u16)> {
-    let code = u32::from(slot).checked_sub(OVERFLOW_BASE)?;
+/// The slot and node a cell's mark word names, if it is a reference.
+fn referenced(marks: u32) -> Option<(usize, u16)> {
+    if marks & REFERENCE == 0 {
+        return None;
+    }
+    let code = marks & !REFERENCE;
     let node = u16::try_from(code & ((1 << NODE_BITS) - 1)).ok()?;
     let slot = usize::try_from(code >> NODE_BITS).ok()?;
-    (slot < OVERFLOW_SLOTS && usize::from(node) < MAX_OVERFLOW_NODES).then_some((slot, node))
+    Some((slot, node))
 }
 
-/// The overflow marks a reference names, in printed order.
-fn overflow_marks(slot: usize, id: u16) -> Vec<char> {
-    let store = slots().stores[slot].clone();
+/// The marks a reference names, in printed order.
+fn cluster_marks(slot: usize, id: u16) -> Vec<char> {
+    let store = slots().stores.get(slot).cloned().flatten();
     store.map_or_else(Vec::new, |store| locked(&store).marks(id))
 }
 
+/// A base scalar, its place in a wide pair, its pen and its combining marks.
 #[derive(Debug, Copy, Clone)]
-pub struct Cell(char, Occupancy, Pen, [char; INLINE_MARKS]);
+pub struct Cell(char, Occupancy, Pen, u32);
 
 impl Cell {
-    /// The marks after the base, inline and overflow, when the cell holds a
-    /// reference; `None` for a cell whose marks all fit inline.
-    fn overflowed(&self) -> Option<Vec<char>> {
-        let (slot, id) = referenced(self.3[INLINE_MARKS - 1])?;
-        let mut marks = self.3[..INLINE_MARKS - 1].to_vec();
-        marks.extend(overflow_marks(slot, id));
-        Some(marks)
+    /// The marks after the base when the cell holds a reference.
+    fn cluster(&self) -> Option<Vec<char>> {
+        let (slot, id) = referenced(self.3)?;
+        Some(cluster_marks(slot, id))
     }
 }
 
-/// Cells of different terminals refer to different stores, so a cell with
-/// overflow marks compares and hashes by the marks it names.
+/// Cells of different terminals refer to different stores, so a cell with a
+/// reference compares and hashes by the marks it names.
 impl PartialEq for Cell {
     fn eq(&self, other: &Self) -> bool {
         if (self.0, self.1, self.2) != (other.0, other.1, other.2) {
@@ -201,7 +248,7 @@ impl PartialEq for Cell {
         if self.3 == other.3 {
             return true;
         }
-        match (self.overflowed(), other.overflowed()) {
+        match (self.cluster(), other.cluster()) {
             (Some(left), Some(right)) => left == right,
             _ => false,
         }
@@ -215,7 +262,7 @@ impl Hash for Cell {
         self.0.hash(state);
         self.1.hash(state);
         self.2.hash(state);
-        match self.overflowed() {
+        match self.cluster() {
             Some(marks) => {
                 true.hash(state);
                 marks.hash(state);
@@ -226,6 +273,16 @@ impl Hash for Cell {
             }
         }
     }
+}
+
+/// What became of a combining mark.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub(crate) enum Combined {
+    Kept,
+    /// The cluster already holds `MAX_COMBINING_MARKS`, or no slot is free.
+    Dropped,
+    /// The terminal's store has no node left; a sweep may free some.
+    StoreFull,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
@@ -247,19 +304,22 @@ impl Occupancy {
 
 impl Cell {
     pub(crate) fn new(ch: char, occupancy: Occupancy, pen: Pen) -> Self {
-        Cell(ch, occupancy, pen, ['\0'; INLINE_MARKS])
+        Cell(ch, occupancy, pen, 0)
     }
 
+    /// An erased cell. As in xterm.js it has the pen's background, not its
+    /// other attributes: inverse or underline would show without a glyph.
     pub(crate) fn blank(pen: Pen) -> Self {
+        let pen = pen.background_only();
         Self::new('\0', Occupancy::Single, pen)
     }
 
     pub(crate) fn is_default(&self) -> bool {
-        self.0 == '\0' && self.3[0] == '\0' && self.1 == Occupancy::Single && self.2.is_default()
+        self.0 == '\0' && self.3 == 0 && self.1 == Occupancy::Single && self.2.is_default()
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.0 == '\0' && self.3[0] == '\0'
+        self.0 == '\0' && self.3 == 0
     }
 
     pub(crate) fn glyph(&self) -> char {
@@ -276,55 +336,55 @@ impl Cell {
     }
 
     pub fn chars(&self) -> impl Iterator<Item = char> + '_ {
-        // A reference in the last slot stands for that slot's mark and every
-        // mark printed after it.
-        let (inline, overflow) = match referenced(self.3[INLINE_MARKS - 1]) {
-            Some((slot, id)) => (INLINE_MARKS - 1, overflow_marks(slot, id)),
-            None => (INLINE_MARKS, Vec::new()),
+        let single = if self.3 & REFERENCE == 0 && self.3 != 0 {
+            char::from_u32(self.3)
+        } else {
+            None
         };
         std::iter::once(self.char())
-            .chain(
-                self.3
-                    .iter()
-                    .copied()
-                    .take(inline)
-                    .take_while(|&ch| ch != '\0'),
-            )
-            .chain(overflow)
+            .chain(single)
+            .chain(self.cluster().unwrap_or_default())
     }
 
-    /// Adds a combining mark, keeping marks past the inline slots in
-    /// `overflow`, the store of this cell's terminal. Returns false when the
-    /// cluster already holds `MAX_COMBINING_MARKS`, the store is full, or no
-    /// slot is free; the mark is dropped.
-    pub(crate) fn combine(&mut self, ch: char, overflow: &mut Overflow) -> bool {
-        if let Some(slot) = self.3.iter_mut().find(|slot| **slot == '\0') {
-            *slot = ch;
-            return true;
+    /// Adds a combining mark. Two or more marks live in `overflow`, the store
+    /// of this cell's terminal.
+    pub(crate) fn combine(&mut self, ch: char, overflow: &mut Overflow) -> Combined {
+        if self.is_empty() {
+            // Nothing to join: the mark becomes the glyph.
+            self.0 = ch;
+            return Combined::Kept;
         }
-        let last = self.3[INLINE_MARKS - 1];
+        if self.3 == 0 {
+            self.3 = u32::from(ch);
+            return Combined::Kept;
+        }
         let Some((slot, store)) = overflow.claim() else {
-            return false;
+            return Combined::Dropped;
         };
         let mut store = locked(&store);
-        let parent = match referenced(last) {
+        let parent = match referenced(self.3) {
             // A reference from another terminal's store cannot be extended.
             Some((from, id)) if from == slot => id,
-            Some(_) => return false,
-            None => match store.intern(None, last) {
-                Some(id) => id,
-                None => return false,
-            },
+            Some(_) => return Combined::Dropped,
+            None => {
+                let Some(first) = char::from_u32(self.3) else {
+                    return Combined::Dropped;
+                };
+                match store.intern(None, first) {
+                    Some(id) => id,
+                    None => return Combined::StoreFull,
+                }
+            }
         };
-        if INLINE_MARKS - 1 + store.depth(parent) >= MAX_COMBINING_MARKS {
-            return false;
+        if store.depth(parent) >= MAX_COMBINING_MARKS {
+            return Combined::Dropped;
         }
         match store.intern(Some(parent), ch) {
             Some(id) => {
-                self.3[INLINE_MARKS - 1] = reference(slot, id);
-                true
+                self.3 = reference(slot, id);
+                Combined::Kept
             }
-            None => false,
+            None => Combined::StoreFull,
         }
     }
 
@@ -361,32 +421,52 @@ mod tests {
             .collect()
     }
 
+    fn clustered(marks: &[char], overflow: &mut Overflow) -> Cell {
+        let mut cell = Cell::new('x', Occupancy::Single, Pen::default());
+        for &mark in marks {
+            assert_eq!(cell.combine(mark, overflow), Combined::Kept);
+        }
+        cell
+    }
+
+    /// `count` clusters of two marks that share no node.
+    fn distinct(count: u32) -> impl Iterator<Item = [char; 2]> {
+        // `combine` stores any scalar it is given.
+        (0..count).map(|i| {
+            [
+                char::from_u32(0x4E00 + i).unwrap(),
+                char::from_u32(0x300).unwrap(),
+            ]
+        })
+    }
+
     #[test]
-    fn overflow_references_are_never_combining_marks() {
-        for slot in [0, 1, OVERFLOW_SLOTS - 1] {
-            for id in [0, 1, MAX_OVERFLOW_NODES - 1] {
+    fn a_cell_is_small() {
+        assert!(size_of::<Cell>() <= 20, "{}", size_of::<Cell>());
+    }
+
+    #[test]
+    fn references_and_single_marks_are_told_apart() {
+        for slot in [0, 1, CLUSTER_SLOTS - 1] {
+            for id in [0, 1, MAX_CLUSTER_NODES - 1] {
                 let id = u16::try_from(id).unwrap();
                 let reference = reference(slot, id);
-                assert!(!crate::is_combining(reference), "{reference:?}");
+                assert_eq!(char::from_u32(reference), None);
                 assert_eq!(referenced(reference), Some((slot, id)));
             }
         }
-        assert_eq!(referenced('\u{301}'), None);
-        assert_eq!(referenced('\0'), None);
+        assert_eq!(referenced(u32::from('\u{301}')), None);
+        assert_eq!(referenced(u32::from(char::MAX)), None);
+        assert_eq!(referenced(0), None);
     }
 
     #[test]
     fn a_cell_keeps_every_mark_up_to_the_limit_and_equal_clusters_compare_equal() {
         let marks = marks(MAX_COMBINING_MARKS);
         let (mut one, mut other) = (Overflow::default(), Overflow::default());
-        let mut first = Cell::new('x', Occupancy::Single, Pen::default());
-        let mut same = first;
-        let mut elsewhere = first;
-        for &mark in &marks {
-            assert!(first.combine(mark, &mut one));
-            assert!(same.combine(mark, &mut one));
-            assert!(elsewhere.combine(mark, &mut other));
-        }
+        let mut first = clustered(&marks, &mut one);
+        let same = clustered(&marks, &mut one);
+        let elsewhere = clustered(&marks, &mut other);
         assert_eq!(first, same);
         // Another terminal's store names the cluster with another reference.
         assert_ne!(first.3, elsewhere.3);
@@ -399,57 +479,54 @@ mod tests {
         assert_eq!(hash(&first), hash(&elsewhere));
         let expected: Vec<char> = std::iter::once('x').chain(marks.iter().copied()).collect();
         assert_eq!(first.chars().collect::<Vec<_>>(), expected);
-        assert!(!first.combine('\u{301}', &mut one));
+        assert_eq!(first.combine('\u{301}', &mut one), Combined::Dropped);
         assert_eq!(first.chars().collect::<Vec<_>>(), expected);
-        // Eight marks still fit inline, without a reference.
-        let mut inline = Cell::new('y', Occupancy::Single, Pen::default());
-        for &mark in &marks[..INLINE_MARKS] {
-            assert!(inline.combine(mark, &mut one));
-        }
-        assert_eq!(referenced(inline.3[INLINE_MARKS - 1]), None);
-        assert_eq!(inline.chars().count(), 1 + INLINE_MARKS);
+        // One mark stays in the cell.
+        let mut fresh = Overflow::default();
+        let single = clustered(&marks[..1], &mut fresh);
+        assert!(fresh.claimed.is_none());
+        assert_eq!(single.chars().collect::<Vec<_>>(), ['x', marks[0]]);
     }
 
     #[test]
-    fn one_terminal_filling_its_store_leaves_others_theirs_and_frees_it_when_dropped() {
+    fn a_full_store_sweeps_what_no_cell_names_and_leaves_other_terminals_alone() {
         let mut busy = Overflow::default();
-        // Distinct eighth and ninth marks: each cluster needs two new nodes.
-        let mut filled = false;
-        'fill: for eighth in 0x300..0x370 {
-            for ninth in 0x1DC0..0x1E00 {
-                let mut cell = Cell::new('x', Occupancy::Single, Pen::default());
-                for &mark in &marks(INLINE_MARKS - 1) {
-                    assert!(cell.combine(mark, &mut busy));
-                }
-                let eighth = char::from_u32(eighth).unwrap();
-                let ninth = char::from_u32(ninth).unwrap();
-                if !(cell.combine(eighth, &mut busy) && cell.combine(ninth, &mut busy)) {
-                    filled = true;
-                    break 'fill;
-                }
-            }
+        let half = u32::try_from(MAX_CLUSTER_NODES / 2).unwrap();
+        let cells: Vec<Cell> = distinct(half)
+            .map(|marks| clustered(&marks, &mut busy))
+            .collect();
+        let mut next = Cell::new('y', Occupancy::Single, Pen::default());
+        assert_eq!(next.combine('\u{302}', &mut busy), Combined::Kept);
+        assert_eq!(next.combine('\u{303}', &mut busy), Combined::StoreFull);
+
+        let mut other = Overflow::default();
+        assert_eq!(clustered(&marks(9), &mut other).chars().count(), 10);
+
+        // Every node is named: nothing to gain.
+        assert!(!busy.sweep(cells.iter()));
+        assert_eq!(next.combine('\u{303}', &mut busy), Combined::StoreFull);
+
+        let kept = &cells[..100];
+        assert!(busy.sweep(kept.iter()));
+        assert_eq!(next.combine('\u{303}', &mut busy), Combined::Kept);
+        assert_eq!(
+            next.chars().collect::<Vec<_>>(),
+            ['y', '\u{302}', '\u{303}']
+        );
+        for (cell, marks) in kept.iter().zip(distinct(100)) {
+            assert_eq!(cell.chars().skip(1).collect::<Vec<_>>(), marks);
+            assert_eq!(*cell, clustered(&marks, &mut busy), "kept nodes are shared");
         }
-        assert!(filled, "the busy terminal fills its own store");
-        let slot = busy.claimed.as_ref().unwrap().0;
+    }
 
-        let nine = |overflow: &mut Overflow| {
-            let mut cell = Cell::new('z', Occupancy::Single, Pen::default());
-            let added = marks(INLINE_MARKS)
-                .into_iter()
-                .chain(['\u{20D0}'])
-                .all(|mark| cell.combine(mark, overflow));
-            (added, cell)
-        };
-        let mut fresh = Overflow::default();
-        let (added, cell) = nine(&mut fresh);
-        assert!(added, "a second terminal keeps its own nine-mark cluster");
-        assert_eq!(cell.chars().count(), 1 + INLINE_MARKS + 1);
-
-        drop(busy);
-        assert!(slots().stores[slot].is_none(), "the slot is freed");
-        let mut later = Overflow::default();
-        let (added, cell) = nine(&mut later);
-        assert!(added);
-        assert_eq!(cell.chars().last(), Some('\u{20D0}'));
+    #[test]
+    fn a_dropped_terminal_frees_its_slot() {
+        let mut first = Overflow::default();
+        clustered(&marks(2), &mut first);
+        let slot = first.claimed.as_ref().unwrap().0;
+        let store = Arc::downgrade(&first.claimed.as_ref().unwrap().1);
+        assert!(slots().stores[slot].is_some());
+        drop(first);
+        assert!(store.upgrade().is_none(), "the nodes are freed");
     }
 }

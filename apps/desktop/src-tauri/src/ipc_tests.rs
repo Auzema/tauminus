@@ -28,6 +28,7 @@ mod git_sync;
 mod identity_delete;
 mod identity_install;
 mod inspector_reads;
+mod live_sessions;
 mod local_transfer;
 mod observed_agents;
 pub(crate) mod oversized_inputs;
@@ -627,6 +628,15 @@ fn identity_delete_preserves_the_identity_when_the_host_book_cannot_open() {
     assert_eq!(call(&app, "identities_list", json!({})).unwrap(), before);
 }
 
+/// The id of no session.
+const NO_SESSION: &str = "000000000000000000000000000f423f";
+
+/// The output in one frame of a session's output channel, without the
+/// eight bytes before it that say its offset.
+pub(crate) fn output_of(frame: &[u8]) -> Vec<u8> {
+    frame[size_of::<u64>()..].to_vec()
+}
+
 fn consent(app: &App<tauri::test::MockRuntime>) -> Arc<TestConsent> {
     Arc::clone(&*tauri::Manager::state::<Arc<TestConsent>>(app))
 }
@@ -657,7 +667,11 @@ fn attach_terminal(
             events,
             terminator: Box::new(NoProcess),
         },
-        crate::ipc::ChannelSink::new(output, tauri::ipc::Channel::new(|_| Ok(()))),
+        crate::ipc::ChannelSink::new(
+            output,
+            tauri::ipc::Channel::new(|_| Ok(())),
+            sessions.page(),
+        ),
         meta,
     );
     (session, send, writer)
@@ -705,11 +719,15 @@ fn foreground_ipc_reports_only_activity_and_a_known_badge() {
                     events,
                     terminator: Box::new(Fixture(state)),
                 },
-                crate::ipc::ChannelSink::new(Channel::new(|_| Ok(())), Channel::new(|_| Ok(()))),
+                crate::ipc::ChannelSink::new(
+                    Channel::new(|_| Ok(())),
+                    Channel::new(|_| Ok(())),
+                    sessions.page(),
+                ),
                 SessionMeta::local(),
             )
         });
-        let args = json!({"id": id.get()});
+        let args = json!({"id": id.hex()});
         assert_eq!(
             call(&app, "session_foreground", args).unwrap(),
             json!({"running": running, "agent": agent})
@@ -1082,7 +1100,7 @@ fn agent_input_gate_refuses_a_vanished_stream_over_ipc() {
     let skipped = call(
         &app,
         "agent_gate_input",
-        json!({"session": 999_999,"confirmed": null}),
+        json!({"session": NO_SESSION,"confirmed": null}),
     )
     .unwrap();
     assert_eq!(
@@ -1095,7 +1113,7 @@ fn agent_input_gate_refuses_a_vanished_stream_over_ipc() {
 fn agent_user_send_commands_use_the_managed_input_gate() {
     let (app, _dir) = app("agent-user-send");
     assert_eq!(
-        call(&app, "agent_gate_user_send", json!({"session": 999_999})),
+        call(&app, "agent_gate_user_send", json!({"session": NO_SESSION})),
         Ok(
             json!({"kind":"skipped", "reason":"the terminal session is no longer open","confirmation":null,"busy":false})
         )
@@ -1103,7 +1121,7 @@ fn agent_user_send_commands_use_the_managed_input_gate() {
     let error = call(
         &app,
         "agent_write_user_send",
-        json!({"session": 999_999, "data": "note", "guards": []}),
+        json!({"session": NO_SESSION, "data": "note", "guards": []}),
     )
     .unwrap_err();
     assert_eq!(error["code"], "not_found");
@@ -1260,24 +1278,24 @@ fn agent_input_guards_cross_ipc_and_a_bad_output_count_is_refused() {
         call(
             &app,
             "agent_input_changed",
-            json!({"session": 999_999, "epoch": 3}),
+            json!({"session": NO_SESSION, "epoch": 3}),
         ),
         Ok(json!(null))
     );
-    let guarded = json!({"session": 999_999, "epoch": 3, "seen": 12});
+    let guarded = json!({"session": NO_SESSION, "epoch": 3, "seen": 12});
     let gone = call(
         &app,
         "agent_write_input",
-        json!({"session": 999_999, "data": "ls\r", "confirmed": null, "guards": [guarded]}),
+        json!({"session": NO_SESSION, "data": "ls\r", "confirmed": null, "guards": [guarded]}),
     )
     .unwrap_err();
     assert_eq!(gone["code"], "not_found");
     for seen in [json!(-1), json!(1.5)] {
-        let bad = json!({"session": 999_999, "epoch": 3, "seen": seen});
+        let bad = json!({"session": NO_SESSION, "epoch": 3, "seen": seen});
         let error = call(
             &app,
             "agent_write_input",
-            json!({"session": 999_999, "data": "ls\r", "confirmed": null, "guards": [bad]}),
+            json!({"session": NO_SESSION, "data": "ls\r", "confirmed": null, "guards": [bad]}),
         )
         .unwrap_err();
         assert_eq!(error["code"], "invalid_argument", "{seen}");
@@ -2720,15 +2738,20 @@ fn triggers_fire_on_lines_and_notify_only_from_the_backend_s_own_text() {
 fn filling_a_password_names_a_session_and_nothing_else() {
     let (app, _dir) = app("fill");
     // No such session: refused before the vault is asked.
-    let missing = call(&app, "session_fill_offer", json!({"id": 999})).unwrap_err();
+    let missing = call(&app, "session_fill_offer", json!({"id": NO_SESSION})).unwrap_err();
     assert_eq!(missing["code"], "not_found");
-    let typed = call(&app, "session_fill_password", json!({"id": 999, "seen": 0})).unwrap_err();
+    let typed = call(
+        &app,
+        "session_fill_password",
+        json!({"id": NO_SESSION, "seen": 0}),
+    )
+    .unwrap_err();
     assert_eq!(typed["code"], "not_found");
     // What was seen is a count of bytes.
     let bad = call(
         &app,
         "session_fill_password",
-        json!({"id": 999, "seen": -1}),
+        json!({"id": NO_SESSION, "seen": -1}),
     )
     .unwrap_err();
     assert_eq!(bad["code"], "invalid_argument");
@@ -7188,7 +7211,7 @@ fn terminal_take_control_uses_the_displayed_session_and_grant_through_ipc() {
         grid_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
         json!({"cols":120, "rows":40})
     );
-    let handle = id.get();
+    let handle = id.hex();
     assert_eq!(
         call(
             &app,

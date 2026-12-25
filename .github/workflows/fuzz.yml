@@ -37,6 +37,7 @@ jobs:
       fail-fast: false
       matrix:
         target:
+          - hold_frame
           - hook_journal
           - osc_status
           - screen_rules

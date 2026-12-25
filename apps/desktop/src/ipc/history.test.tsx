@@ -45,7 +45,7 @@ describe("History on session exit", () => {
       async open(_spec, _size, events) {
         connections.push(events);
         return {
-          id: connections.length,
+          id: String(connections.length),
           write: async (data) => {
             writes.push(data);
           },

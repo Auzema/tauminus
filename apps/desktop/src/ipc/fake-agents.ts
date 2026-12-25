@@ -115,8 +115,8 @@ export class FakeAgents implements AgentsClient {
     return Promise.reject(new Error("No such hook entry"));
   }
   readonly #rows = new Map<string, AgentRowView>();
-  readonly #sessions = new Map<number, AgentKeyView>();
-  readonly #offers = new Map<number, AgentInputConfirmationView>();
+  readonly #sessions = new Map<string, AgentKeyView>();
+  readonly #offers = new Map<string, AgentInputConfirmationView>();
   #nextOffer = 0;
   readonly #listeners = new Set<(event: AgentListEventView) => void>();
   #next = 0;
@@ -150,7 +150,7 @@ export class FakeAgents implements AgentsClient {
   };
   confirmYolo: (() => boolean | Promise<boolean>) | undefined;
 
-  gateInput(session?: number, confirmed?: AgentInputConfirmationView | null): AgentInputGateView {
+  gateInput(session?: string, confirmed?: AgentInputConfirmationView | null): AgentInputGateView {
     if (!confirmed || session === undefined) return { kind: "allowed" };
     const current = this.gateUserSend(session, true);
     const offer = current.kind === "skipped" ? current.confirmation : null;
@@ -170,7 +170,7 @@ export class FakeAgents implements AgentsClient {
   }
 
   receiveUserSend(
-    session: number,
+    session: string,
     confirmed?: AgentInputConfirmationView,
     offerConfirmation = false,
   ): AgentInputGateView {
@@ -181,17 +181,17 @@ export class FakeAgents implements AgentsClient {
   }
 
   /** Associates a fake terminal session id with its agent record for user-send checks. */
-  bindSession(session: number, key: AgentKeyView): void {
+  bindSession(session: string, key: AgentKeyView): void {
     this.#offers.delete(session);
     this.#sessions.set(session, key);
   }
 
-  unbindSession(session: number): void {
+  unbindSession(session: string): void {
     this.#offers.delete(session);
     this.#sessions.delete(session);
   }
 
-  gateUserSend = (session: number, offerConfirmation = false): AgentInputGateView => {
+  gateUserSend = (session: string, offerConfirmation = false): AgentInputGateView => {
     const key = this.#sessions.get(session);
     if (!key) return skipUserSend("the agent's status is unknown");
     const row = this.#rows.get(agentKeyId(key));
@@ -476,7 +476,7 @@ export function connectFakeQuestion(
           row.source === "osc7501" &&
           !row.stale,
       );
-  const offer = { revision: "1", session: String(terminal.id), keys: question.keys };
+  const offer = { revision: "1", session: terminal.id, keys: question.keys };
   if (waiting()) {
     fakeAgents.report(question.key, { attached: true, answers: offer });
   }

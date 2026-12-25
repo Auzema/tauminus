@@ -50,9 +50,9 @@ interface AgentHarness {
   readonly git: FakeGitClient;
   readonly projects: FakeProjects;
   readonly hosts: ReturnType<typeof fakeHosts>;
-  readonly writesBySession: Map<number, string[]>;
-  readonly sessionsById: Map<number, TerminalSession>;
-  readonly disconnect: Map<number, () => void>;
+  readonly writesBySession: Map<string, string[]>;
+  readonly sessionsById: Map<string, TerminalSession>;
+  readonly disconnect: Map<string, () => void>;
   openAgent(options: {
     hostId: string | null;
     hostLabel: string;
@@ -66,7 +66,7 @@ interface AgentHarness {
 }
 
 /** Runs `during` once, after a send is admitted and before its bytes are written. */
-function beforeWrite(harness: AgentHarness, session: number, during: () => Promise<void>): void {
+function beforeWrite(harness: AgentHarness, session: string, during: () => Promise<void>): void {
   const inner = harness.sessionsById.get(session)!;
   const write = inner.writeUserSend!.bind(inner);
   let done = false;
@@ -97,9 +97,9 @@ function createHarness(options?: {
       { host: null, path: "/home/me/other" },
     ],
   });
-  const writesBySession = new Map<number, string[]>();
-  const sessionsById = new Map<number, TerminalSession>();
-  const disconnect = new Map<number, () => void>();
+  const writesBySession = new Map<string, string[]>();
+  const sessionsById = new Map<string, TerminalSession>();
+  const disconnect = new Map<string, () => void>();
   const pendingActivities = new Map<
     string,
     "idle" | "working" | "needsInput" | "unknown" | "starting"

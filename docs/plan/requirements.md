@@ -223,7 +223,7 @@ The sets are independent; one never stands in for another. An agent session alwa
 - 7.1-R1 Create, select, rename, reorder, close tabs; each tab belongs to exactly one host and project.
 - 7.1-R2 One shared tab row; panes live inside a tab. Split horizontally or vertically, resize, move focus, maximise and restore, close one pane.
 - 7.1-R3 Maximise then restore keeps the split ratio, selected tab, content and focus.
-- 7.1-R4 Closing a tab or pane ends a local process, or the connection to a host, whose remote process is then unverified. The question before it says so for each kind of session and offers no way to keep one running.
+- 7.1-R4 Closing a tab or pane ends a local process and a kept terminal, on a host too, or the connection to a host, whose remote process is then unverified. The question before it says so for each kind of session and offers no way to keep one running.
 - 7.1-R5 Duplicate tab names are told apart the way terminals do ("pwsh", "pwsh (2)").
 - 7.1-R6 A terminal pane shows only what the shell or CLI prints. No pane title bar; nothing injected into the terminal area. Pane-header actions (maximise, close pane, share, cancel the agent's task, connection state) live in the tab's menu, shortcuts and the status bar.
 - 7.1-R7 In a split, panes without focus are slightly dimmed; no frame is drawn around the focused pane.
@@ -317,7 +317,7 @@ The sets are independent; one never stands in for another. An agent session alwa
 
 ## 10 Session and app lifecycle (spec:667-722)
 
-- 10-R1 A local shell and an SSH session live as long as their process or connection. No session that Tauminus opens on a host outlives its connection: a remote process left behind is unverified and cannot be attached again.
+- 10-R1 A kept terminal ([ADR 0053](../adr/0053-session-holders.md)), and an agent in one, goes on when the app quits, crashes or updates, and on a saved host also when the connection is lost. Any other terminal lives as long as its process or connection: a remote process left behind is unverified and cannot be attached again.
 - 10-R2 *Withdrawn by [ADR 0052](../adr/0052-remove-tmux-and-herdr.md).* After reconnecting, verify the stored runtime instance and session ID before attaching. If either differs or the session is gone, keep the old tab and offer an explicit action to open a new session. If verification fails, keep the cached tab and show the error so the user can retry.
 - 10-R3 Once a runtime that keeps sessions exists, a session can continue from another device, as rights and its multi-client support allow. Restoring a layout is separate from checking, attaching or starting processes. Deferred to #987.
 - 10-R4 One user, several devices, one session: one device **controls** (sends input, sets size); the others **watch** until control moves. Deferred to #987.
@@ -325,20 +325,21 @@ The sets are independent; one never stands in for another. An agent session alwa
 - 10-R6 Moving focus on one device never changes another device's view. Deferred to #987.
 - 10-R7 Survival table (expected defaults):
 
-| Event | Local terminal or agent | SSH terminal or agent |
-|---|---|---|
-| Close the tab | Process ends | Connection closed; remote process ends |
-| Network lost | Unaffected | Connection lost; remote process unverified |
-| Quit the app | Process lost | Connection closed; remote process unverified |
-| Host reboot | Process lost | Process lost |
+| Event | Kept, on this computer or a host | Other local terminal or agent | Other SSH terminal or agent |
+|---|---|---|---|
+| Close the tab | Process ends; on a host out of reach, once it is back | Process ends | Connection closed; remote process ends |
+| Network lost | Goes on | Unaffected | Connection lost; remote process unverified |
+| Quit the app | Goes on, unless the user ends it in the dialog | Process lost | Connection closed; remote process unverified |
+| App crash or update | Goes on | Process lost | Connection closed; remote process unverified |
+| Host reboot | Process lost | Process lost | Process lost |
 
 - 10-R8 Every "lost" case keeps layout, tabs and metadata. The tab shows that the connection or session was lost and why, and offers a new session or Resume conversation when a reference exists. The process is Unverifiable until its host confirms what happened.
 - 10-R9 A tab whose folder no longer exists when restored stays in place with an error; it never moves to the home folder by itself.
 - 10-R10 **Agent sleep** (optional, off by default): stops an agent session that finished and saw no interaction for a user-set time, when the agent can be resumed. Opening the tab again resumes the conversation. Never applied to a session on screen, in Needs input, or controlled from another device. Ships for plain agents of this device (#810). The exclusion of a session controlled from another device is verified with #987.
 - 10-R11 Window buttons: **Minimize** goes to the taskbar (or the tray, by setting). **Close** goes to the tray by default; it can be set to quit with a confirmation. **Quit** exits for good, as its own action.
 - 10-R12 In the tray, connections, agents, transfers and forwarding keep running. Restoring the window keeps tabs and panes.
-- 10-R13 **Quit** lists what it affects: local terminals and agents, forwarding, transfers, SSH sessions and agents per host. It never says that a session on a host keeps running.
-- 10-R14 On the next launch: local shells and SSH terminals start new shells; a disconnected host shows its last known state; agents must be started again by the user.
+- 10-R13 **Quit** lists what it affects: local terminals and agents, forwarding, transfers, SSH sessions and agents per host. It names the kept terminals apart, says that they go on and offers to end them too, and says so of no other session.
+- 10-R14 On the next launch: kept terminals and agents are in their tabs again, with their screen and scrollback; other local shells and SSH terminals start new shells; a disconnected host shows its last known state; other agents must be started again by the user.
 
 ## 11 Files and the light editor (spec:724-768)
 
@@ -690,7 +691,7 @@ Each rule lists its source. Treat these as acceptance criteria on every issue.
 - S6 Every "lost" case keeps layout, tabs and metadata (10). A tab whose folder is gone stays in place with an error (3, 10).
 - S7 Reconnecting never changes the selected host, tab or pane (4.6). Input is locked in a pane showing old data (4.6).
 - S8 Losing the network or a permission keeps unsaved data and reports the cause (25.5). Editor edits survive failed saves and view changes (11).
-- S9 Close, Quit, app restart and Delete host list what they affect and never claim that a session survives (4.1, 7.1, 10, 22.3).
+- S9 Close, Quit, app restart and Delete host list what they affect and claim that a session survives only of a kept one (4.1, 7.1, 10, 22.3).
 - S10 A webview remount must not close a session: long-lived objects live outside React (ADR 0001).
 
 ## 2.3 Nothing happens on a host by itself

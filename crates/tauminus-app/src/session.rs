@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::collections::hash_map::RandomState;
+use std::collections::{HashMap, HashSet};
+use std::hash::BuildHasher as _;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
@@ -13,12 +15,12 @@ use tauminus_domain::{
 };
 use thiserror::Error;
 use tokio::sync::mpsc::error::TryRecvError;
-use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, broadcast, mpsc, oneshot, watch};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, broadcast, mpsc, watch};
 use tokio::time::Instant;
 use tracing::{debug, warn};
 
 use crate::ports::{
-    Foreground, InputDelivery, LaunchError, OutputSink, OutputTap, Secret, TerminalEvent,
+    Foreground, InputDelivery, LaunchError, OutputSink, OutputTap, Repaint, Secret, TerminalEvent,
     TerminalInput, TerminalStream, Terminator, TransferAnswer, TransferHost,
 };
 
@@ -55,6 +57,8 @@ impl Default for SessionConfig {
 pub enum SessionError {
     #[error("{0} does not exist or has ended")]
     NotFound(SessionId),
+    #[error("{0} is already here")]
+    Here(SessionId),
     #[error("cannot open more than {max} sessions")]
     LimitReached { max: usize },
     #[error("failed to start session")]
@@ -69,6 +73,8 @@ pub enum SessionError {
     ControlChanged,
     #[error("the live screen exceeds the checkpoint model's capacity")]
     ScreenCheckpointUnavailable,
+    #[error("another view shows this session now")]
+    ViewReplaced,
 }
 
 /// Host-issued proof of one control grant. A relay retains this on the
@@ -138,9 +144,15 @@ pub(crate) const AGENT_TAP_WAIT: Duration = Duration::from_secs(5);
 pub struct SessionSlot {
     _permit: OwnedSemaphorePermit,
     size: TerminalSize,
+    id: SessionId,
 }
 
 impl SessionSlot {
+    /// The id the session of this slot gets.
+    pub fn id(&self) -> SessionId {
+        self.id
+    }
+
     /// Records the dimensions used when starting this stream.
     #[must_use]
     pub fn with_size(mut self, size: TerminalSize) -> Self {
@@ -155,6 +167,12 @@ impl SessionSlot {
 /// The manager does not know how a stream was started. Use cases such as
 /// [`crate::LocalShells`] start a stream and [`attach`](Self::attach) it.
 ///
+/// A session outlives its view. When the view's channel closes or its page
+/// goes, the pump keeps reading the stream into the screen model with nobody
+/// watching, and [`attach_view`](Self::attach_view) gives a later view a
+/// checkpoint and then what follows it. A stream that ends unwatched keeps
+/// its last screen and exit code until a view asks or the session is closed.
+///
 /// Shared state:
 /// - `sessions` maps ids to live sessions under a `std` mutex. The lock is held
 ///   only to insert, look up, or remove an entry, never across an `.await`.
@@ -168,9 +186,16 @@ impl SessionSlot {
 #[derive(Debug)]
 pub struct SessionManager {
     config: SessionConfig,
-    next_id: AtomicU64,
     slots: Arc<Semaphore>,
+    /// Every id of this run, so that none is taken up a second time.
+    used: Mutex<HashSet<SessionId>>,
     sessions: Arc<Mutex<HashMap<SessionId, SessionEntry>>>,
+    /// Sessions whose stream ended and whose view may still ask how. Taken
+    /// after `sessions`.
+    ended: Arc<Mutex<EndedSessions>>,
+    /// Counts the pages the app's view has loaded: see [`Self::page_gone`].
+    /// Changed under the `sessions` lock.
+    page: AtomicU64,
     /// Where file transfers ask and keep files; none, and output is shown
     /// as it is.
     transfers: std::sync::OnceLock<Arc<dyn TransferHost>>,
@@ -192,7 +217,7 @@ pub trait TapMaker: Send + Sync + std::fmt::Debug + 'static {
 
 #[derive(Debug)]
 struct SessionEntry {
-    recover_screen: mpsc::Sender<oneshot::Sender<Result<(), SessionError>>>,
+    views: mpsc::Sender<ViewRequest>,
     control_revision: u32,
     local_generation: Arc<()>,
     input: mpsc::Sender<TerminalInput>,
@@ -268,9 +293,21 @@ struct SessionControl {
     released_wake: Notify,
     /// Acknowledged bytes not yet applied by the pump. A flood of small acks
     /// costs one wake-up.
-    acked_bytes: AtomicUsize,
+    acks: Mutex<Acks>,
     acked: Notify,
+    /// The number of the last view made for the session.
+    last_view: AtomicU32,
+    /// Views up to this number are gone, whether or not their channel says so.
+    views_gone: AtomicU32,
+    view_gone: Notify,
+    /// Someone sent the session a line.
+    line_sent: AtomicBool,
+    /// The session's host cannot be reached for now.
+    away: AtomicBool,
     closed: Notify,
+    /// The app ends after this close, so the session gets [`RELEASE_WAIT`]
+    /// and not the close grace: nobody would see to it later.
+    last_wait: AtomicBool,
     /// The agent slot of the taps was set: the pump of an agent's session
     /// stops holding its output.
     agent_tap_set: Notify,
@@ -302,6 +339,15 @@ struct SessionControl {
     /// typed means what comes next is the shell's.
     inputs: Arc<AtomicU64>,
 }
+
+/// Output one turn of the pump takes at most, past its last event.
+const MAX_BURST: usize = 64 * 1024;
+/// What each event counts for in a turn besides its bytes: many small ones
+/// take their time too.
+const MIN_BURST_STEP: usize = 256;
+
+/// Keys a shell takes as the end of a line: Enter, Ctrl+J and Ctrl+O.
+const SUBMITS: [u8; 3] = [b'\r', b'\n', 0x0f];
 
 /// Output a session keeps, from its end.
 pub const RECENT_OUTPUT: usize = 16 * 1024;
@@ -475,9 +521,11 @@ impl SessionManager {
     pub fn new(config: SessionConfig) -> Self {
         Self {
             config,
-            next_id: AtomicU64::new(1),
             slots: Arc::new(Semaphore::new(config.max_sessions)),
+            used: Mutex::default(),
             sessions: Arc::default(),
+            ended: Arc::new(Mutex::new(EndedSessions::new(config.max_sessions))),
+            page: AtomicU64::new(0),
             transfers: std::sync::OnceLock::new(),
             device_authorizer: Arc::default(),
             outputs: std::sync::OnceLock::new(),
@@ -560,18 +608,35 @@ impl SessionManager {
     }
 
     pub fn reserve(&self) -> Result<SessionSlot, SessionError> {
-        Arc::clone(&self.slots)
-            .try_acquire_owned()
-            .map(|permit| SessionSlot {
-                _permit: permit,
-                size: TerminalSize::default(),
-            })
-            .map_err(|_| SessionError::LimitReached {
-                max: self.config.max_sessions,
-            })
+        self.reserve_as(new_id())
     }
 
-    /// Starts moving `stream`'s output to `sink` until the stream ends.
+    /// The same for a session from before this run of the app.
+    ///
+    /// # Errors
+    /// As [`reserve`](Self::reserve), and [`SessionError::Here`] when this run
+    /// had it already: taken up again, it would have two connections that
+    /// push each other out.
+    pub fn reserve_as(&self, id: SessionId) -> Result<SessionSlot, SessionError> {
+        let slots = Arc::clone(&self.slots).try_acquire_owned();
+        let permit = slots.map_err(|_| SessionError::LimitReached {
+            max: self.config.max_sessions,
+        })?;
+        if !lock(&self.used).insert(id) {
+            return Err(SessionError::Here(id));
+        }
+        Ok(SessionSlot {
+            _permit: permit,
+            size: TerminalSize::default(),
+            id,
+        })
+    }
+
+    /// Starts moving `stream`'s output to `sink`, the session's first view
+    /// ([`FIRST_VIEW`]), until the stream ends.
+    ///
+    /// A sink whose page is gone opened this for nobody: no page knows the
+    /// id, so the session ends at once instead of running unseen.
     ///
     /// Must be called inside a tokio runtime: it spawns the session's pump.
     pub fn attach(
@@ -581,15 +646,55 @@ impl SessionManager {
         sink: impl OutputSink,
         meta: SessionMeta,
     ) -> SessionId {
+        let follower = sink.follower();
+        self.run(slot, stream, Some(Box::new(sink)), meta, follower)
+    }
+
+    /// Goes on with a session from before this run of the app, with no view
+    /// yet: [`attach_view`](Self::attach_view) shows it.
+    ///
+    /// Must be called inside a tokio runtime, as [`attach`](Self::attach).
+    pub fn attach_kept(
+        &self,
+        slot: SessionSlot,
+        stream: TerminalStream,
+        meta: SessionMeta,
+        follower: Option<Arc<dyn crate::ports::StreamFollower>>,
+    ) -> SessionId {
+        self.run(slot, stream, None, meta, follower)
+    }
+
+    /// Lists a session from before this run that is over, with `words` in
+    /// place of the last screen nobody has.
+    pub fn keep_ended(&self, slot: SessionSlot, meta: SessionMeta, words: &str, end: SessionEnd) {
+        let id = slot.id;
+        let mut screen = screen::ScreenHistory::new(slot.size);
+        screen.output(words.as_bytes());
+        lock(&self.ended).keep(id, screen, 0, meta, end, Some(slot));
+    }
+
+    fn run(
+        &self,
+        slot: SessionSlot,
+        stream: TerminalStream,
+        sink: Option<Box<dyn OutputSink>>,
+        meta: SessionMeta,
+        follower: Option<Arc<dyn crate::ports::StreamFollower>>,
+    ) -> SessionId {
         let TerminalStream {
             input,
             events,
             terminator,
         } = stream;
-        let id = SessionId::new(self.next_id.fetch_add(1, Ordering::Relaxed));
+        let id = slot.id;
+        let page = sink.as_ref().and_then(|sink| sink.page());
+        // A kept one has its screen to paint, whatever its agent's tap does.
+        let kept = sink.is_none();
         let terminator: Arc<dyn Terminator> = Arc::from(terminator);
+        if let Some(sink) = sink.as_ref().filter(|_| terminator.outlives()) {
+            sink.send_answered();
+        }
         let agent = meta.agent;
-        let kind = meta.kind;
         let feed = self.observer.get().cloned();
         // Claimed before the pump starts, so the feed hears the first byte,
         // and before the handle reaches the view.
@@ -603,6 +708,11 @@ impl SessionManager {
                 grid: slot.size,
                 observer: None,
             }),
+            acks: Mutex::new(Acks {
+                view: FIRST_VIEW,
+                bytes: 0,
+            }),
+            last_view: AtomicU32::new(FIRST_VIEW),
             ..SessionControl::default()
         });
         // In place before the pump starts: it hears the first byte.
@@ -613,70 +723,64 @@ impl SessionManager {
             (true, Some(host)) => Some(transfer_wire(id, host, &input, &control)),
             _ => None,
         };
-        let (recover_screen, recover_requests) = mpsc::channel(1);
-        lock(&self.sessions).insert(
-            id,
-            SessionEntry {
-                recover_screen,
-                control_revision: 0,
-                local_generation: Arc::new(()),
-                input,
-                control: Arc::clone(&control),
-                meta,
-                terminator: Arc::downgrade(&terminator),
-            },
-        );
+        let (views, view_requests) = mpsc::channel(1);
+        {
+            let mut sessions = lock(&self.sessions);
+            if page.is_none_or(|page| page == self.page.load(Ordering::Relaxed)) {
+                sessions.insert(
+                    id,
+                    SessionEntry {
+                        views,
+                        control_revision: 0,
+                        local_generation: Arc::new(()),
+                        input,
+                        control: Arc::clone(&control),
+                        meta: meta.clone(),
+                        terminator: Arc::downgrade(&terminator),
+                    },
+                );
+            } else {
+                debug!(%id, "the page that opened this session is gone; ending it");
+                control.closed.notify_one();
+            }
+        }
 
-        let pump = Pump {
-            recover_requests,
+        let mut pump = Pump {
+            view_requests,
             id,
+            meta,
             events,
-            sink: Some(sink),
+            view: sink.map(|sink| View {
+                number: FIRST_VIEW,
+                sink,
+            }),
+            delivered: 0,
             desktop_pending: Vec::new(),
             desktop_gapped: false,
             desktop_marks: Vec::new(),
             control,
             terminator,
             batcher: OutputBatcher::new(self.config.flush_bytes),
+            watermarks: self.config.watermarks,
             flow: FlowControl::new(self.config.watermarks),
             flush_interval: self.config.flush_interval,
             close_grace: self.config.close_grace,
             last_flush: None,
             closing: false,
             transfer,
-            awaiting_tap: agent,
+            awaiting_tap: agent && !kept,
         };
-        let registry = Arc::clone(&self.sessions);
-        let ending = Arc::clone(&pump.control);
-        let authorizer = Arc::clone(&self.device_authorizer);
+        let close = Close {
+            registry: Arc::clone(&self.sessions),
+            ended: Arc::clone(&self.ended),
+            authorizer: Arc::clone(&self.device_authorizer),
+            follower,
+            feed,
+            slot,
+        };
         tokio::spawn(async move {
-            pump.run().await;
-            // Taken out first: `end` may take a while to write its last lines.
-            let taps = {
-                let mut taps = lock(&ending.tap.0);
-                taps.ended = true;
-                [
-                    taps.recording.take(),
-                    taps.agent.take(),
-                    taps.outputs.take(),
-                ]
-            };
-            for tap in taps.into_iter().flatten() {
-                tap.end();
-            }
-            if let Some(feed) = &feed {
-                feed.ended(id, kind);
-            }
-            lock(&registry).remove(&id);
-            // Reported after the removal. An issuer that records a grant and
-            // then finds the session still listed is told here later.
-            if let Some(authorizer) = authorizer.get() {
-                authorizer.session_ended(id);
-            }
-            drop(slot);
-            ending.released.store(true, Ordering::Release);
-            ending.released_wake.notify_waiters();
-            debug!(%id, "session ended");
+            let end = pump.run().await;
+            close.after(pump, end).await;
         });
         debug!(%id, "session opened");
         id
@@ -822,6 +926,7 @@ impl SessionManager {
         complete: Option<crate::ports::ReportComplete>,
     ) -> Result<bool, SessionError> {
         let interrupt = text.contains(char::from(3));
+        let line = text.bytes().any(|b| SUBMITS.contains(&b));
         // Scanned before the lock; reported once the text is admitted.
         let lines = permit
             .observed
@@ -846,6 +951,9 @@ impl SessionManager {
             };
             if !interrupt {
                 entry.control.inputs.fetch_add(1, Ordering::Relaxed);
+            }
+            if line {
+                entry.control.line_sent.store(true, Ordering::Relaxed);
             }
             let observed = permit.observed.filter(|_| lines > 0);
             permit
@@ -967,6 +1075,11 @@ impl SessionManager {
         Ok(lock(&self.control(id)?.recent).last(RECENT_OUTPUT))
     }
 
+    /// Whether what keeps the session is out of reach, so that input waits.
+    pub fn away(&self, id: SessionId) -> Result<bool, SessionError> {
+        Ok(self.control(id)?.away.load(Ordering::Relaxed))
+    }
+
     /// Marks the output so far as filled at: `false` when it was already,
     /// with nothing shown since, so one prompt is filled once.
     pub fn mark_filled(&self, id: SessionId, at: u64) -> Result<bool, SessionError> {
@@ -1012,10 +1125,35 @@ impl SessionManager {
             .unwrap_or_default())
     }
 
-    /// Records that the view has processed `bytes` of output.
-    pub fn acknowledge(&self, id: SessionId, bytes: usize) -> Result<(), SessionError> {
+    /// Has the keeper of the session become one of `to` while it runs (see
+    /// [`Terminator::renew`]).
+    ///
+    /// # Errors
+    /// The reason. The session goes on as it is.
+    pub async fn renew(
+        &self,
+        id: SessionId,
+        to: Vec<tauminus_domain::hold::Upgrade>,
+    ) -> Result<(), String> {
+        let terminator = lock(&self.sessions)
+            .get(&id)
+            .and_then(|entry| entry.terminator.upgrade())
+            .ok_or("the session ended")?;
+        terminator.renew(to).await
+    }
+
+    /// Records that view `view` has processed `bytes` of output. One from a
+    /// view that was replaced counts for nothing: its bytes are not the ones
+    /// the current view has in flight.
+    pub fn acknowledge(&self, id: SessionId, view: u32, bytes: usize) -> Result<(), SessionError> {
         let control = self.control(id)?;
-        control.acked_bytes.fetch_add(bytes, Ordering::Relaxed);
+        {
+            let mut acks = lock(&control.acks);
+            if acks.view != view {
+                return Ok(());
+            }
+            acks.bytes = acks.bytes.saturating_add(bytes);
+        }
         control.acked.notify_one();
         Ok(())
     }
@@ -1052,13 +1190,43 @@ impl SessionManager {
 
     /// Ends the session. The stream is terminated even while output is
     /// paused; output already in flight and the exit notification still
-    /// reach the sink.
+    /// reach the sink. A session that ended already is forgotten.
     pub fn close(&self, id: SessionId) -> Result<(), SessionError> {
-        let entry = lock(&self.sessions)
-            .remove(&id)
-            .ok_or(SessionError::NotFound(id))?;
-        entry.control.closed.notify_one();
-        Ok(())
+        let mut sessions = lock(&self.sessions);
+        if let Some(entry) = sessions.remove(&id) {
+            entry.control.closed.notify_one();
+            return Ok(());
+        }
+        if lock(&self.ended).forget(id) {
+            Ok(())
+        } else {
+            Err(SessionError::NotFound(id))
+        }
+    }
+
+    /// Ends those of `ids` that would go on without the app, and waits as
+    /// [`close_and_wait`](Self::close_and_wait) does, for all of them at once.
+    /// The app ends after this, so none is let go after the close grace: a
+    /// keeper that is slow to answer has all of [`RELEASE_WAIT`].
+    pub async fn close_outliving(&self, ids: &[SessionId]) {
+        let ending: Vec<_> = {
+            let sessions = lock(&self.sessions);
+            let outlives =
+                |entry: &&SessionEntry| entry.terminator.upgrade().is_some_and(|t| t.outlives());
+            let named = ids.iter().filter_map(|id| sessions.get(id));
+            let controls = named.filter(outlives);
+            controls.map(|entry| Arc::clone(&entry.control)).collect()
+        };
+        for control in &ending {
+            control.last_wait.store(true, Ordering::Release);
+            control.closed.notify_one();
+        }
+        let ended = async {
+            for control in &ending {
+                control.released().await;
+            }
+        };
+        let _ = tokio::time::timeout(RELEASE_WAIT, ended).await;
     }
 
     /// Ends the session and waits until its pump has ended and its permit is
@@ -1070,32 +1238,15 @@ impl SessionManager {
     /// # Errors
     /// [`SessionError::NotFound`] when no such session is open.
     pub async fn close_and_wait(&self, id: SessionId) -> Result<(), SessionError> {
-        let control = lock(&self.sessions)
+        let running = lock(&self.sessions)
             .get(&id)
-            .map(|entry| Arc::clone(&entry.control))
-            .ok_or(SessionError::NotFound(id))?;
+            .map(|entry| Arc::clone(&entry.control));
         self.close(id)?;
-        let released = async {
-            loop {
-                let woken = control.released_wake.notified();
-                if control.released.load(Ordering::Acquire) {
-                    return;
-                }
-                woken.await;
-            }
+        let Some(control) = running else {
+            return Ok(());
         };
-        let _ = tokio::time::timeout(RELEASE_WAIT, released).await;
+        let _ = tokio::time::timeout(RELEASE_WAIT, control.released()).await;
         Ok(())
-    }
-
-    /// Ends every session, for example when the webview reloads and no view
-    /// can attach to them again.
-    pub fn close_all(&self) -> usize {
-        let entries: Vec<SessionEntry> = lock(&self.sessions).drain().map(|(_, e)| e).collect();
-        for entry in &entries {
-            entry.control.closed.notify_one();
-        }
-        entries.len()
     }
 
     pub fn meta(&self, id: SessionId) -> Result<SessionMeta, SessionError> {
@@ -1123,15 +1274,16 @@ impl SessionManager {
         message: TerminalInput,
     ) -> Result<(), SessionError> {
         // Keys typed together come in one write: a Ctrl+C among them counts.
-        let interrupt = match &message {
-            TerminalInput::Data(bytes) => bytes.contains(&0x03),
-            TerminalInput::Text(text) => text.contains('\u{3}'),
+        let typed = match &message {
+            TerminalInput::Data(bytes) => &bytes[..],
+            TerminalInput::Text(text) => text.as_bytes(),
             TerminalInput::Secret(_) | TerminalInput::SecretBytes(_) | TerminalInput::Resize(_) => {
-                false
+                &[]
             }
             TerminalInput::Pending(..) => unreachable!("tracking is attached below"),
         };
-        let typed = matches!(message, TerminalInput::Data(_) | TerminalInput::Text(_));
+        let interrupt = typed.contains(&0x03);
+        let line = typed.iter().any(|b| SUBMITS.contains(b));
         let prepare = || -> Result<_, SessionError> {
             let sessions = lock(&self.sessions);
             let entry = sessions.get(&id).ok_or(SessionError::NotFound(id))?;
@@ -1139,6 +1291,9 @@ impl SessionManager {
             if !matches!(message, TerminalInput::Resize(_)) {
                 if !Self::gate(&entry.control, interrupt)? {
                     return Ok(None);
+                }
+                if line {
+                    entry.control.line_sent.store(true, Ordering::Relaxed);
                 }
                 if !interrupt && matches!(source, InputSource::Desktop) {
                     entry.control.inputs.fetch_add(1, Ordering::Relaxed);
@@ -1153,7 +1308,7 @@ impl SessionManager {
                     InputSource::Peer(lease) => lease.cloned(),
                     InputSource::Desktop => None,
                 };
-                let live = Arc::clone(&entry.control);
+                let shared = Arc::clone(&entry.control);
                 let peer = matches!(source, InputSource::Peer(_));
                 let authority = self.device_authorizer.get().cloned();
                 let control = Arc::clone(&entry.control);
@@ -1164,7 +1319,7 @@ impl SessionManager {
                             .map_or(InputSource::Desktop, |lease| InputSource::Peer(Some(lease)));
                         source
                             .with_access(id, authority.as_ref(), || {
-                                let controller = lock(&live.controller);
+                                let controller = lock(&shared.controller);
                                 if controller.allows(source) {
                                     effect();
                                     true
@@ -1187,7 +1342,7 @@ impl SessionManager {
             Ok(Some((
                 entry.input.clone(),
                 InputDelivery::queued(&entry.control.pending_writes, check),
-                entry.control.observed.clone().filter(|_| typed),
+                entry.control.observed.clone().filter(|_| !typed.is_empty()),
             )))
         };
         // An interrupt can cancel a transfer during admission, before a writer
@@ -1204,11 +1359,7 @@ impl SessionManager {
         };
         // Scanned outside the registry's lock, and only for an observed pane.
         let observed = observed.and_then(|feed| {
-            let lines = match &message {
-                TerminalInput::Data(bytes) => feed.submits(bytes),
-                TerminalInput::Text(text) => feed.submits(text.as_bytes()),
-                _ => 0,
-            };
+            let lines = feed.submits(typed);
             (lines > 0).then_some((feed, lines))
         });
         input
@@ -1223,6 +1374,17 @@ impl SessionManager {
 }
 
 impl SessionControl {
+    /// Waits until the session's pump ended and its permit is back.
+    async fn released(&self) {
+        loop {
+            let woken = self.released_wake.notified();
+            if self.released.load(Ordering::Acquire) {
+                return;
+            }
+            woken.await;
+        }
+    }
+
     fn notify_resize(&self, size: TerminalSize) {
         let taps = lock(&self.tap.0).all();
         for tap in taps.into_iter().flatten() {
@@ -1288,18 +1450,107 @@ fn transfer_wire(
     )
 }
 
-/// Moves one session's output from the stream to the sink.
-struct Pump<S> {
-    recover_requests: mpsc::Receiver<oneshot::Sender<Result<(), SessionError>>>,
+/// An id no session had before, in this run or another. The standard library
+/// seeds each thread's hasher keys from the system's random source and never
+/// gives one pair out twice, and `SipHash` under a secret key is a random
+/// function: two of its outputs are 128 random bits.
+fn new_id() -> SessionId {
+    let keys = RandomState::new();
+    let half = |n: u8| u128::from(keys.hash_one(n));
+    SessionId::new((half(0) << 64) | half(1))
+}
+
+/// What to do once a session's stream ended.
+struct Close {
+    registry: Arc<Mutex<HashMap<SessionId, SessionEntry>>>,
+    ended: Arc<Mutex<EndedSessions>>,
+    authorizer: Arc<std::sync::OnceLock<Arc<dyn DeviceAuthorizer>>>,
+    follower: Option<Arc<dyn crate::ports::StreamFollower>>,
+    feed: Option<Arc<crate::observer::feed::Feed>>,
+    slot: SessionSlot,
+}
+
+impl Close {
+    /// Ends the taps, moves the session to those that ended, and answers the
+    /// views that asked for it meanwhile.
+    async fn after(self, mut pump: Pump, end: SessionEnd) {
+        let id = pump.id;
+        // Whoever follows the stream hears of its end even when no view does.
+        if let Some(follower) = &self.follower {
+            follower.ended(end.lost);
+        }
+        // Taken out first: `end` may take a while to write its last lines.
+        let taps = {
+            let mut taps = lock(&pump.control.tap.0);
+            taps.ended = true;
+            [
+                taps.recording.take(),
+                taps.agent.take(),
+                taps.outputs.take(),
+            ]
+        };
+        for tap in taps.into_iter().flatten() {
+            tap.end();
+        }
+        if let Some(feed) = &self.feed {
+            feed.ended(id, pump.meta.kind);
+        }
+        let mut slot = Some(self.slot);
+        {
+            let mut sessions = lock(&self.registry);
+            // Absent: it was closed, and nobody may ask for it again.
+            if sessions.remove(&id).is_some() {
+                // A page that went as the stream ended saw nothing of it.
+                pump.drop_gone_view();
+                let screen = lock(&pump.control.screen).take();
+                // Unseen, it keeps its place: what waits for a view counts
+                // against the same limit as what runs.
+                let unseen = if pump.view.is_none() {
+                    slot.take()
+                } else {
+                    None
+                };
+                let meta = pump.meta.clone();
+                lock(&self.ended).keep(id, screen, pump.delivered, meta, end, unseen);
+            }
+        }
+        // A view that asked as the stream ended is answered as one that asks
+        // after.
+        pump.view_requests.close();
+        // Waits for a view that is putting its request in just now.
+        while let Some(request) = pump.view_requests.recv().await {
+            request.answer_ended(id, &self.ended);
+        }
+        // Reported after the removal. An issuer that records a grant and then
+        // finds the session still listed is told here later.
+        if let Some(authorizer) = self.authorizer.get() {
+            authorizer.session_ended(id);
+        }
+        drop(slot);
+        pump.control.released.store(true, Ordering::Release);
+        pump.control.released_wake.notify_waiters();
+        debug!(%id, "session ended");
+    }
+}
+
+/// Moves one session's output from the stream to the view, and into the
+/// screen model whether or not there is one.
+struct Pump {
+    view_requests: mpsc::Receiver<ViewRequest>,
     id: SessionId,
+    meta: SessionMeta,
     events: mpsc::Receiver<TerminalEvent>,
-    sink: Option<S>,
+    /// `None` while nobody watches: the stream is read all the same.
+    view: Option<View>,
+    /// Bytes taken from the batcher so far: the offset of the next batch.
+    delivered: u64,
     desktop_pending: Vec<u8>,
     desktop_gapped: bool,
     desktop_marks: Vec<(usize, TerminalSize)>,
     control: Arc<SessionControl>,
     terminator: Arc<dyn Terminator>,
     batcher: OutputBatcher,
+    watermarks: Watermarks,
     flow: FlowControl,
     flush_interval: Duration,
     close_grace: Duration,
@@ -1317,27 +1568,37 @@ struct Pump<S> {
 
 enum Step {
     Continue,
-    Stop,
+    /// More may be queued, and the rest of the session has its turn first.
+    Yield,
+    Stop(SessionEnd),
 }
 
-impl<S: OutputSink> Pump<S> {
+impl Pump {
     /// The view acked what it parsed: output resumes below the low mark,
     /// the desktop's backlog first.
-    fn acked(&mut self) -> Step {
-        let acked = self.control.acked_bytes.swap(0, Ordering::Relaxed);
+    fn acked(&mut self) {
+        let acked = std::mem::take(&mut lock(&self.control.acks).bytes);
         if self.flow.record_ack(acked) != FlowSignal::Resume {
-            return Step::Continue;
+            return;
         }
         debug!(id = %self.id, "output resumed");
-        let step = self.flush_desktop_backlog();
-        if matches!(step, Step::Continue) && !self.flow.is_paused() {
-            self.flush()
-        } else {
-            step
+        self.flush_desktop_backlog();
+        if !self.flow.is_paused() {
+            self.flush();
         }
     }
 
-    async fn run(mut self) {
+    /// How long a session that is closed may take to end.
+    fn closing_wait(&self) -> Duration {
+        if self.control.last_wait.load(Ordering::Acquire) {
+            RELEASE_WAIT
+        } else {
+            self.close_grace
+        }
+    }
+
+    /// Runs until the stream ends, and says how it did.
+    async fn run(&mut self) -> SessionEnd {
         // One timer, re-armed with `reset`, instead of a new future per loop.
         let timer = tokio::time::sleep(Duration::ZERO);
         tokio::pin!(timer);
@@ -1358,7 +1619,7 @@ impl<S: OutputSink> Pump<S> {
                     self.closing = true;
                     self.awaiting_tap = false;
                     self.terminator.terminate();
-                    grace.as_mut().reset(Instant::now() + self.close_grace);
+                    grace.as_mut().reset(Instant::now() + self.closing_wait());
                     Step::Continue
                 }
                 () = self.control.agent_tap_set.notified(), if self.awaiting_tap => {
@@ -1373,45 +1634,48 @@ impl<S: OutputSink> Pump<S> {
                 () = &mut grace, if self.closing => {
                     warn!(id = %self.id, "stream ignored termination; killing it and releasing the session");
                     self.terminator.kill();
-                    self.finish(None);
-                    Step::Stop
+                    self.finish(SessionEnd::default())
+                }
+                () = self.control.view_gone.notified() => {
+                    self.drop_gone_view();
+                    Step::Continue
                 }
                 () = self.control.transfer_answered.notified(), if self.offered() => {
-                    let answer = lock(&self.control.transfer_answer).take();
-                    let shown = match (self.transfer.as_mut(), answer) {
-                        (Some(transfer), Some((offer, answer))) => transfer.answer(offer, answer),
-                        _ => Vec::new(),
-                    };
+                    let shown = self.answer_transfer();
                     self.rearm(idle.as_mut());
-                    self.after_transfer(shown)
+                    self.after_transfer(shown);
+                    Step::Continue
                 }
                 () = self.control.transfer_cancel.notified(), if self.transfer_busy() => {
-                    let asked = self.control.transfer_cancel_offer.load(Ordering::Relaxed);
-                    let shown = match self.transfer.as_mut() {
-                        Some(transfer) if transfer.offer() == asked => transfer.cancel(),
-                        _ => Vec::new(),
-                    };
+                    let shown = self.cancel_transfer();
                     self.rearm(idle.as_mut());
-                    self.after_transfer(shown)
+                    self.after_transfer(shown);
+                    Step::Continue
                 }
                 () = self.control.transfer_drained.notified(), if self.transfer_sending() => {
                     let shown = self.transfer.as_mut().map(transfer::Transfer::drained).unwrap_or_default();
                     self.rearm(idle.as_mut());
-                    self.after_transfer(shown)
+                    self.after_transfer(shown);
+                    Step::Continue
                 }
                 () = &mut idle, if self.transfer_deadline().is_some() => {
                     let shown = self.transfer.as_mut().map(transfer::Transfer::timeout).unwrap_or_default();
                     self.rearm(idle.as_mut());
-                    self.after_transfer(shown)
-                }
-                Some(reply) = self.recover_requests.recv() => {
-                    let _ = reply.send(self.recover_desktop());
+                    self.after_transfer(shown);
                     Step::Continue
                 }
-                () = self.control.acked.notified() => self.acked(),
+                Some(request) = self.view_requests.recv() => {
+                    self.answer_view(request);
+                    Step::Continue
+                }
+                () = self.control.acked.notified() => {
+                    self.acked();
+                    Step::Continue
+                }
                 () = &mut timer, if timer_armed => {
                     timer_armed = false;
-                    self.flush()
+                    self.flush();
+                    Step::Continue
                 }
                 // While paused, events stay in the bounded channel. The adapter's
                 // reader then blocks, and the remote process blocks on its
@@ -1419,30 +1683,48 @@ impl<S: OutputSink> Pump<S> {
                 event = self.events.recv(), if self.accepting() && !self.awaiting_tap => {
                     let step = self.absorb_burst(event);
                     self.rearm(idle.as_mut());
-                    if matches!(step, Step::Continue) && !self.batcher.is_empty() {
+                    if !matches!(step, Step::Stop(_)) && !self.batcher.is_empty() {
                         match self.flush_deadline() {
                             None => self.flush(),
                             Some(deadline) => {
                                 timer.as_mut().reset(deadline);
                                 timer_armed = true;
-                                Step::Continue
                             }
                         }
-                    } else {
-                        step
                     }
+                    step
                 }
             };
-            if matches!(step, Step::Stop) {
-                return;
+            match step {
+                Step::Continue => {}
+                Step::Yield => tokio::task::yield_now().await,
+                Step::Stop(end) => return end,
             }
+        }
+    }
+
+    /// Takes the user's answer to the offer: what the view shows next.
+    fn answer_transfer(&mut self) -> Vec<u8> {
+        let answer = lock(&self.control.transfer_answer).take();
+        match (self.transfer.as_mut(), answer) {
+            (Some(transfer), Some((offer, answer))) => transfer.answer(offer, answer),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Stops the transfer the user cancelled, unless another one runs by now.
+    fn cancel_transfer(&mut self) -> Vec<u8> {
+        let asked = self.control.transfer_cancel_offer.load(Ordering::Relaxed);
+        match self.transfer.as_mut() {
+            Some(transfer) if transfer.offer() == asked => transfer.cancel(),
+            _ => Vec::new(),
         }
     }
 
     fn accepting(&self) -> bool {
         self.closing
             || self.desktop_gapped
-            || self.sink.is_none()
+            || self.view.is_none()
             || !self.flow.is_paused()
             || self.can_buffer_desktop()
     }
@@ -1493,7 +1775,7 @@ impl<S: OutputSink> Pump<S> {
     }
 
     /// Shows what a transfer gave back, and says whether keys may go in.
-    fn after_transfer(&mut self, shown: Vec<u8>) -> Step {
+    fn after_transfer(&mut self, shown: Vec<u8>) {
         if let Some(transfer) = &mut self.transfer {
             self.control
                 .transfer_offer
@@ -1504,46 +1786,58 @@ impl<S: OutputSink> Pump<S> {
             lock(&self.control.recent).transferring = transfer.busy();
             transfer.announce();
         }
-        if shown.is_empty() {
-            return Step::Continue;
-        }
-        let step = self.show(shown);
-        if matches!(step, Step::Continue) {
-            self.flush()
-        } else {
-            step
+        if !shown.is_empty() {
+            self.show(shown);
+            self.flush();
         }
     }
 
-    /// Handles `first` and every event already queued behind it, so a burst
+    /// Handles `first` and the events already queued behind it, so a burst
     /// of small reads becomes one batch instead of one IPC message per read.
+    /// It stops after [`MAX_BURST`]: a stream nobody watches is never paused,
+    /// and one that refills the queue as fast as it is read would keep every
+    /// view and the close waiting.
     fn absorb_burst(&mut self, first: Option<TerminalEvent>) -> Step {
         let mut next = first;
+        let mut left = MAX_BURST;
         loop {
-            let step = match next {
-                Some(TerminalEvent::Output(chunk)) => self.absorb_output(chunk),
+            left = left.saturating_sub(MIN_BURST_STEP);
+            match next {
+                Some(TerminalEvent::Output(chunk)) => {
+                    left = left.saturating_sub(chunk.len());
+                    self.absorb_output(chunk);
+                }
                 Some(TerminalEvent::Exited { code }) => {
-                    self.finish(code);
-                    Step::Stop
+                    return self.finish(SessionEnd { code, lost: false });
                 }
                 Some(TerminalEvent::Lost) => {
-                    self.flush_output();
-                    if let Some(sink) = &self.sink {
-                        sink.send_lost();
-                    }
-                    Step::Stop
+                    return self.finish(SessionEnd {
+                        code: None,
+                        lost: true,
+                    });
                 }
                 // In order with the output: the screen before it goes first.
                 Some(TerminalEvent::Resized(size)) => self.screen_boundary(size),
+                Some(TerminalEvent::Repaint(paint)) => self.repaint(paint),
+                Some(TerminalEvent::Away(away)) => {
+                    // What came before it is seen before it.
+                    self.flush();
+                    self.control.away.store(away, Ordering::Relaxed);
+                    // A password sent meanwhile may not have arrived.
+                    self.control.filled_at.store(0, Ordering::Relaxed);
+                    if let Some(view) = &self.view {
+                        view.sink.send_away(away);
+                    }
+                }
                 // No exit report (a close, or the stream is gone): the pane shows the session
                 // as closed, as it did for an exit without a status.
-                Some(TerminalEvent::Closed) | None => {
-                    self.finish(None);
-                    Step::Stop
-                }
-            };
-            if matches!(step, Step::Stop) || !self.accepting() {
-                return step;
+                Some(TerminalEvent::Closed) | None => return self.finish(SessionEnd::default()),
+            }
+            if !self.accepting() {
+                return Step::Continue;
+            }
+            if left == 0 {
+                return Step::Yield;
             }
             next = match self.events.try_recv() {
                 Ok(event) => Some(event),
@@ -1553,12 +1847,40 @@ impl<S: OutputSink> Pump<S> {
         }
     }
 
-    fn absorb_output(&mut self, chunk: Vec<u8>) -> Step {
+    /// Paints the screen model alone, and then the view from it. What a held
+    /// session showed before is not new output: nothing that reacts to
+    /// output, records it or counts it may see it.
+    fn repaint(&mut self, paint: Repaint) {
+        match paint {
+            Repaint::Start { fresh } => {
+                self.flush();
+                // The view waits for the whole picture.
+                self.desktop_gapped = true;
+                lock(&self.control.screen).start_repaint(fresh);
+            }
+            Repaint::Rows(bytes) => {
+                let mut screen = lock(&self.control.screen);
+                for bytes in bytes.chunks(RECENT_OUTPUT) {
+                    screen.paint_row(bytes);
+                }
+            }
+            Repaint::Bytes(bytes) => lock(&self.control.screen).paint_screen(&bytes),
+            Repaint::End { same } => {
+                self.drop_gone_view();
+                let watched = self.view.is_some();
+                let snapshot = lock(&self.control.screen).end_repaint(same, watched);
+                // Without a view the next one asks for the picture itself.
+                let _ = self.show_checkpoint(snapshot);
+            }
+        }
+    }
+
+    fn absorb_output(&mut self, chunk: Vec<u8>) {
         // A closed session keeps draining so the reader never blocks forever,
         // but once the view is behind, the rest is discarded: a process that
         // ignores hang-up must not flood the webview during the grace period.
         if self.closing && self.flow.is_paused() {
-            return Step::Continue;
+            return;
         }
         // A transfer's bytes go to the files, not to the view, the
         // recording, or the recent ring.
@@ -1576,17 +1898,17 @@ impl<S: OutputSink> Pump<S> {
                 shown
             }
             // Closing mid-transfer: the rest of the files goes nowhere.
-            Some(transfer) if !transfer.idle() => return Step::Continue,
+            Some(transfer) if !transfer.idle() => return,
             _ => chunk,
         };
-        self.show(chunk)
+        self.show(chunk);
     }
 
     /// Output the view is to show: counted, kept in the recent ring, and
     /// batched.
-    fn show(&mut self, chunk: Vec<u8>) -> Step {
+    fn show(&mut self, chunk: Vec<u8>) {
         if chunk.is_empty() {
-            return Step::Continue;
+            return;
         }
         {
             // Counted under the ring's lock, so a reader of both sees the
@@ -1608,22 +1930,21 @@ impl<S: OutputSink> Pump<S> {
         }
         {
             let mut screen = lock(&self.control.screen);
+            if self.control.line_sent.load(Ordering::Relaxed) {
+                screen.line_sent();
+            }
             for bytes in chunk.chunks(RECENT_OUTPUT) {
                 screen.output(bytes);
             }
         }
         if (!self.desktop_pending.is_empty() || !self.desktop_marks.is_empty())
             && !lock(&self.control.screen).available()
-            && matches!(self.flush_desktop_backlog(), Step::Stop)
         {
-            return Step::Stop;
+            self.flush_desktop_backlog();
         }
         for batch in self.batcher.push(chunk) {
-            if matches!(self.deliver(batch), Step::Stop) {
-                return Step::Stop;
-            }
+            self.deliver(batch);
         }
-        Step::Continue
     }
 
     /// `None` means flush now: the last flush was long enough ago that this
@@ -1634,10 +1955,9 @@ impl<S: OutputSink> Pump<S> {
         (deadline > Instant::now()).then_some(deadline)
     }
 
-    fn flush(&mut self) -> Step {
-        match self.batcher.take() {
-            Some(batch) => self.deliver(batch),
-            None => Step::Continue,
+    fn flush(&mut self) {
+        if let Some(batch) = self.batcher.take() {
+            self.deliver(batch);
         }
     }
 
@@ -1654,14 +1974,22 @@ impl<S: OutputSink> Pump<S> {
         }
     }
 
-    fn deliver(&mut self, batch: Vec<u8>) -> Step {
+    fn deliver(&mut self, batch: Vec<u8>) {
         self.tap(&batch);
+        let hold = self.flow.is_paused() && self.can_buffer_desktop() && self.view.is_some();
+        if !hold && !self.desktop_gapped {
+            // The last device may have left with output still held back, and
+            // that goes first.
+            self.flush_desktop_backlog();
+        }
+        let at = self.delivered;
+        self.delivered += batch.len() as u64;
         if self.desktop_gapped {
-            return Step::Continue;
+            return;
         }
         let len = batch.len();
         self.last_flush = Some(Instant::now());
-        if self.flow.is_paused() && self.can_buffer_desktop() && self.sink.is_some() {
+        if hold {
             // A delayed ACK must not disconnect a healthy desktop. Bound the extra
             // copy independently of the device stream.
             if len <= RECENT_OUTPUT.saturating_sub(self.desktop_pending.len()) {
@@ -1669,24 +1997,20 @@ impl<S: OutputSink> Pump<S> {
             } else {
                 self.desktop_gap();
             }
-            return Step::Continue;
+            return;
         }
-        self.send_desktop(batch)
+        self.send_desktop(at, batch);
     }
 
-    fn screen_boundary(&mut self, size: TerminalSize) -> Step {
-        if matches!(self.flush(), Step::Stop) {
-            return Step::Stop;
-        }
+    fn screen_boundary(&mut self, size: TerminalSize) {
+        self.flush();
         // Flush before moving to packed storage, whose ability to recover
         // now depends on the contents of both screens.
         if !lock(&self.control.screen).fits_both_buffers(size) {
             if self.desktop_gapped {
                 let _ = self.recover_desktop();
             }
-            if matches!(self.flush_desktop_backlog(), Step::Stop) {
-                return Step::Stop;
-            }
+            self.flush_desktop_backlog();
         }
         lock(&self.control.screen).resize(size);
         {
@@ -1697,15 +2021,15 @@ impl<S: OutputSink> Pump<S> {
             }
         }
         self.control.notify_resize(size);
-        if self.desktop_gapped || self.sink.is_none() {
-            return Step::Continue;
+        if self.desktop_gapped || self.view.is_none() {
+            return;
         }
         if self.desktop_pending.is_empty()
             && self.desktop_marks.is_empty()
             && !(self.flow.is_paused() && self.can_buffer_desktop())
         {
-            if let Some(sink) = &self.sink {
-                sink.send_grid(size);
+            if let Some(view) = &self.view {
+                view.sink.send_grid(size);
             }
         } else if self.desktop_marks.len() == MAX_DESKTOP_MARKS {
             self.desktop_gap();
@@ -1714,20 +2038,27 @@ impl<S: OutputSink> Pump<S> {
             // screen before another byte arrives. Keep both at this byte offset.
             self.desktop_marks.push((self.desktop_pending.len(), size));
         }
-        Step::Continue
     }
 
     fn desktop_gap(&mut self) {
         self.desktop_gapped = true;
-        if let Some(sink) = &self.sink {
-            sink.send_gap();
+        if let Some(view) = &self.view {
+            view.sink.send_gap();
         }
         self.desktop_pending.clear();
         self.desktop_marks.clear();
     }
 
     fn recover_desktop(&mut self) -> Result<(), SessionError> {
-        let Ok(snapshot) = lock(&self.control.screen).snapshot() else {
+        let snapshot = lock(&self.control.screen).snapshot();
+        self.show_checkpoint(snapshot)
+    }
+
+    fn show_checkpoint(
+        &mut self,
+        snapshot: Result<ScreenSnapshot, SessionError>,
+    ) -> Result<(), SessionError> {
+        let Ok(snapshot) = snapshot else {
             // A local view can explicitly resume with future output after a
             // refused checkpoint. A healthy desktop keeps its pending bytes.
             self.desktop_gapped = false;
@@ -1739,8 +2070,8 @@ impl<S: OutputSink> Pump<S> {
         self.flush();
         self.desktop_pending.clear();
         self.desktop_marks.clear();
-        if let Some(sink) = &self.sink {
-            self.desktop_gapped = !sink.send_screen(snapshot);
+        if let Some(view) = &self.view {
+            self.desktop_gapped = !view.sink.send_screen(self.delivered, snapshot);
         }
         if self.desktop_gapped {
             Err(SessionError::NotFound(self.id))
@@ -1749,56 +2080,51 @@ impl<S: OutputSink> Pump<S> {
         }
     }
 
-    fn flush_desktop_backlog(&mut self) -> Step {
+    fn flush_desktop_backlog(&mut self) {
         if self.desktop_pending.is_empty() && self.desktop_marks.is_empty() {
-            return Step::Continue;
+            return;
         }
         let bytes = std::mem::take(&mut self.desktop_pending);
-        if self.desktop_marks.is_empty() {
-            return self.send_desktop(bytes);
-        }
+        // What is held back is always the end of what was delivered.
+        let first = self.delivered - bytes.len() as u64;
         let mut start = 0;
         for (at, size) in std::mem::take(&mut self.desktop_marks) {
-            if at != start && matches!(self.send_desktop(bytes[start..at].to_vec()), Step::Stop) {
-                return Step::Stop;
+            if at != start {
+                self.send_desktop(first + start as u64, bytes[start..at].to_vec());
             }
-            if let Some(sink) = &self.sink {
-                sink.send_grid(size);
+            if let Some(view) = &self.view {
+                view.sink.send_grid(size);
             }
             start = at;
         }
-        if start == bytes.len() {
-            Step::Continue
-        } else {
-            self.send_desktop(bytes[start..].to_vec())
+        if start < bytes.len() {
+            self.send_desktop(first + start as u64, bytes[start..].to_vec());
         }
     }
 
-    fn send_desktop(&mut self, batch: Vec<u8>) -> Step {
+    /// Sends the view the batch whose first byte is at offset `at`.
+    fn send_desktop(&mut self, at: u64, batch: Vec<u8>) {
         let len = batch.len();
-        let Some(sink) = &self.sink else {
-            return Step::Continue;
+        let Some(view) = &self.view else {
+            return;
         };
-        if sink.send_output(batch).is_err() {
-            if self.has_devices() {
-                self.sink = None;
-                return Step::Continue;
-            }
-            warn!(id = %self.id, "view closed; terminating session");
-            self.terminator.terminate();
-            return Step::Stop;
+        if view.sink.send_output(at, batch).is_err() {
+            debug!(id = %self.id, "the view's channel closed; the session goes on unwatched");
+            self.drop_view();
+            return;
         }
         if self.flow.record_sent(len) == FlowSignal::Pause {
             debug!(id = %self.id, in_flight = self.flow.in_flight(), "output paused");
         }
-        Step::Continue
     }
 
-    fn finish(&mut self, code: Option<u32>) {
+    /// The stream ended: the view gets the rest of the output and how.
+    fn finish(&mut self, end: SessionEnd) -> Step {
         self.flush_output();
-        if let Some(sink) = &self.sink {
-            sink.send_exit(code);
+        if let Some(view) = &self.view {
+            end.report(&*view.sink);
         }
+        Step::Stop(end)
     }
 
     fn flush_output(&mut self) {
@@ -1809,32 +2135,22 @@ impl<S: OutputSink> Pump<S> {
         self.flush_desktop_backlog();
         if let Some(batch) = self.batcher.take() {
             self.tap(&batch);
-            if let Some(sink) = &self.sink {
-                let _ = sink.send_output(batch);
-            }
+            let at = self.delivered;
+            self.delivered += batch.len() as u64;
+            self.send_desktop(at, batch);
         }
     }
 }
 
 mod screen;
-pub use screen::{ScreenFrame, ScreenSnapshot};
+pub use screen::{ScreenAbove, ScreenFrame, ScreenSnapshot};
+mod shell;
+pub use shell::{ShellMark, ShellState};
+mod view;
+use view::{Acks, EndedSessions, View, ViewRequest};
+pub use view::{AttachedView, FIRST_VIEW, SessionEnd, SessionSummary};
 
 impl SessionManager {
-    /// Requests a checkpoint on the already-open local output channel.
-    pub async fn recover_local_screen(&self, id: SessionId) -> Result<(), SessionError> {
-        let requests = lock(&self.sessions)
-            .get(&id)
-            .ok_or(SessionError::NotFound(id))?
-            .recover_screen
-            .clone();
-        let (reply, result) = oneshot::channel();
-        requests
-            .send(reply)
-            .await
-            .map_err(|_| SessionError::NotFound(id))?;
-        result.await.map_err(|_| SessionError::NotFound(id))?
-    }
-
     pub(crate) fn subscribe_screen(
         &self,
         id: SessionId,

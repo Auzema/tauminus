@@ -1,6 +1,6 @@
 # ADR 0052: Remove the tmux and Herdr runtimes
 
-- Status: accepted by the product owner on 2026-12-22, amended on 2026-12-24. The removal itself is decided in [#1078](https://github.com/KKloudTarus/tauminus/issues/1078).
+- Status: accepted by the product owner on 2026-12-22, amended on 2026-12-24. The removal itself is decided in [#1078](https://github.com/KKloudTarus/tauminus/issues/1078). Amended again on 2026-12-24 by [ADR 0053](0053-session-holders.md) (a session can outlive the app and its connection again, held by the guard helper)
 - Date: 2026-12-22
 
 ## Context

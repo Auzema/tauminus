@@ -61,7 +61,7 @@ fn a_saved_password_reaches_only_the_terminal_writer_once_after_unlock() {
                 let InvokeResponseBody::Raw(bytes) = body else {
                     panic!("expected raw terminal output");
                 };
-                output.send(bytes).unwrap();
+                output.send(super::output_of(&bytes)).unwrap();
                 Ok(())
             }),
         )
@@ -77,12 +77,12 @@ fn a_saved_password_reaches_only_the_terminal_writer_once_after_unlock() {
         shown.extend(view.recv_timeout(Duration::from_secs(5)).unwrap());
     }
     assert!(shown == PROMPT, "unexpected terminal output before fill");
-    let offer = || call(&app, "session_fill_offer", json!({"id": session.get()})).unwrap();
+    let offer = || call(&app, "session_fill_offer", json!({"id": session.hex()})).unwrap();
     let fill = || {
         call(
             &app,
             "session_fill_password",
-            json!({"id": session.get(), "seen": shown.len()}),
+            json!({"id": session.hex(), "seen": shown.len()}),
         )
     };
     assert_eq!(offer(), json!({"identity": null, "login": "ops@db.test"}));

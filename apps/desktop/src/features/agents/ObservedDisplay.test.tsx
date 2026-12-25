@@ -31,7 +31,7 @@ afterEach(() => {
   for (const made of shells.splice(0)) made.dispose();
 });
 
-function observed(patch: Partial<ObservedAgentView> & { sessionId: number }): ObservedAgentView {
+function observed(patch: Partial<ObservedAgentView> & { sessionId: string }): ObservedAgentView {
   return {
     observationId: `o${patch.sessionId}`,
     generation: 1,
@@ -73,7 +73,7 @@ async function boot(agentSessions: AgentsClient = fakeAgents) {
  * panes start when it is first shown, so each tab is shown once and the
  * tab that was active is shown again.
  */
-async function sessions(shell: Workbench, count: number): Promise<number[]> {
+async function sessions(shell: Workbench, count: number): Promise<string[]> {
   const read = () =>
     shell.workspace
       .getSnapshot()

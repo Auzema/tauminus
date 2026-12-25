@@ -54,7 +54,7 @@ export class FakeObservedAgents implements ObservedAgentSource {
    * Replays a recorded stream, up to `upTo` changes. `sessions` maps the
    * fixture's session ids to the panes' own, so a run lands in a real pane.
    */
-  replay(name: ObservedFixtureName, sessions: Record<number, number> = {}, upTo?: number): void {
+  replay(name: ObservedFixtureName, sessions: Record<number, string> = {}, upTo?: number): void {
     const fixture = OBSERVED_AGENT_FIXTURES.find((item) => item.name === name);
     if (!fixture) throw new Error(`no observed fixture ${name}`);
     for (const change of fixture.changes.slice(0, upTo)) {
@@ -64,7 +64,8 @@ export class FakeObservedAgents implements ObservedAgentSource {
               ...change,
               row: {
                 ...change.row,
-                sessionId: sessions[change.row.sessionId] ?? change.row.sessionId,
+                sessionId:
+                  sessions[Number.parseInt(change.row.sessionId, 16)] ?? change.row.sessionId,
               },
             }
           : change,
@@ -89,7 +90,7 @@ export const fakeObservedAgents = new FakeObservedAgents();
 interface ObservedTestHook {
   readonly source: FakeObservedAgents;
   /** Each tab's panes' session ids, in tab order then pane order; `null` before a session. */
-  readonly paneSessions: () => (number | null)[][];
+  readonly paneSessions: () => (string | null)[][];
 }
 
 declare global {
@@ -97,6 +98,6 @@ declare global {
 }
 
 /** Exposes the fake to Playwright; only the `e2e` build calls this. */
-export function exposeObservedForTests(paneSessions: () => (number | null)[][]): void {
+export function exposeObservedForTests(paneSessions: () => (string | null)[][]): void {
   globalThis.tauminusObserved = { source: fakeObservedAgents, paneSessions };
 }

@@ -51,14 +51,14 @@ function merge(a: Policy, b: Policy): Policy {
 class FakeClipboardBackend {
   systemClipboard = "initial-clipboard";
   readonly settings = fakeSettings();
-  readonly #sessionHosts = new Map<number, string | null>();
-  readonly #sessionGrants = new Map<number, Policy>();
+  readonly #sessionHosts = new Map<string, string | null>();
+  readonly #sessionGrants = new Map<string, Policy>();
 
-  registerSession(sessionId: number, hostId: string | null): void {
+  registerSession(sessionId: string, hostId: string | null): void {
     this.#sessionHosts.set(sessionId, hostId);
   }
 
-  async #policyFor(sessionId: number): Promise<{ policy: Policy; hostId: string | null }> {
+  async #policyFor(sessionId: string): Promise<{ policy: Policy; hostId: string | null }> {
     const hostId = this.#sessionHosts.get(sessionId) ?? null;
     const views = await this.settings.list(hostId ?? undefined);
     const entry = views.find((v) => v.id === "terminal.clipboard");
@@ -102,10 +102,10 @@ class FakeClipboardBackend {
 
 class FakeSessions implements SessionClient {
   #nextId = 1;
-  readonly writes = new Map<number, string[]>();
+  readonly writes = new Map<string, string[]>();
 
   open(_spec: SessionSpec, _size: GridSize, _events: SessionEvents): Promise<TerminalSession> {
-    const id = this.#nextId++;
+    const id = String(this.#nextId++);
     this.writes.set(id, []);
     const session: TerminalSession = {
       id,

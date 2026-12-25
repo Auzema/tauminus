@@ -62,7 +62,7 @@ class FakeSessions implements SessionClient {
   resolveOpen(id = this.#next): TerminalSession {
     this.#next = id + 1;
     const session: TerminalSession = {
-      id,
+      id: String(id),
       write: async () => {},
       writeBytes: async () => {},
       resize: async () => {},
@@ -95,7 +95,7 @@ afterEach(() => {
   for (const store of stores.splice(0)) store.stop();
 });
 
-function row(sessionId: number, cliId: string, generation = 1, n = 1): ObservedAgentView {
+function row(sessionId: string, cliId: string, generation = 1, n = 1): ObservedAgentView {
   return {
     observationId: `o${n}`,
     sessionId,
@@ -163,7 +163,7 @@ describe("the detector that owns a pane (ADR 0051, #1047)", () => {
     "shows %s from the observer's run and never reads the legacy path",
     async (id, name) => {
       const fake = new FakeObservedSessions().passive();
-      fake.detectors.set(1, { detector: "observer" });
+      fake.detectors.set("1", { detector: "observer" });
       const { sessions, controller } = await pane(fake);
       await expect.poll(() => controller.detector).toBe("observer");
       sessions.agent = id;
@@ -173,7 +173,7 @@ describe("the detector that owns a pane (ADR 0051, #1047)", () => {
       expect(controller.foregroundAgent).toBeUndefined();
       const changed = vi.fn<() => void>();
       controller.subscribe(changed);
-      fake.send({ kind: "upsert", seq: 1, row: row(1, id) });
+      fake.send({ kind: "upsert", seq: 1, row: row("1", id) });
       expect(controller.foregroundAgent).toBe(name);
       expect(changed).toHaveBeenCalled();
     },
@@ -181,60 +181,60 @@ describe("the detector that owns a pane (ADR 0051, #1047)", () => {
 
   it.each(BADGE_ONLY)("shows %s as a badge only: no run, no row", async (id) => {
     const fake = new FakeObservedSessions().passive();
-    fake.detectors.set(1, { detector: "observer" });
+    fake.detectors.set("1", { detector: "observer" });
     const { controller, store } = await pane(fake);
     await expect.poll(() => controller.detector).toBe("observer");
-    fake.send({ kind: "badge", seq: 1, sessionId: 1, cliId: id });
+    fake.send({ kind: "badge", seq: 1, sessionId: "1", cliId: id });
     expect(controller.foregroundAgent).toBe(FOREGROUND.find(([key]) => key === id)?.[1]);
     expect(store?.rows()).toEqual([]);
-    expect(store?.pane(1)).toEqual({ kind: "badge", cliId: id });
+    expect(store?.pane("1")).toEqual({ kind: "badge", cliId: id });
   });
 
   it("follows switches between products in one shell, one mark at a time", async () => {
     const fake = new FakeObservedSessions().passive();
-    fake.detectors.set(1, { detector: "observer" });
+    fake.detectors.set("1", { detector: "observer" });
     const { controller } = await pane(fake);
     await expect.poll(() => controller.detector).toBe("observer");
     const marks: (string | undefined)[] = [];
     controller.subscribe(() => {
       if (marks.at(-1) !== controller.foregroundAgent) marks.push(controller.foregroundAgent);
     });
-    fake.send({ kind: "badge", seq: 1, sessionId: 1, cliId: "gemini-cli" });
+    fake.send({ kind: "badge", seq: 1, sessionId: "1", cliId: "gemini-cli" });
     fake.send(
-      { kind: "badge", seq: 2, sessionId: 1, cliId: null },
-      { kind: "upsert", seq: 3, row: row(1, "claude-code", 1, 1) },
+      { kind: "badge", seq: 2, sessionId: "1", cliId: null },
+      { kind: "upsert", seq: 3, row: row("1", "claude-code", 1, 1) },
     );
     fake.send(
       { kind: "removed", seq: 4, observationId: "o1" },
-      { kind: "upsert", seq: 5, row: row(1, "codex", 2, 2) },
+      { kind: "upsert", seq: 5, row: row("1", "codex", 2, 2) },
     );
     fake.send({ kind: "removed", seq: 6, observationId: "o2" });
-    fake.send({ kind: "badge", seq: 7, sessionId: 1, cliId: "cursor" });
+    fake.send({ kind: "badge", seq: 7, sessionId: "1", cliId: "cursor" });
     // A late upsert of the run that exited never brings it back.
-    fake.send({ kind: "upsert", seq: 8, row: { ...row(1, "claude-code", 1, 1), revision: 4 } });
+    fake.send({ kind: "upsert", seq: 8, row: { ...row("1", "claude-code", 1, 1), revision: 4 } });
     expect(marks).toEqual(["Gemini CLI", "Claude Code", "Codex", undefined, "Cursor"]);
     expect(controller.foregroundAgent).toBe("Cursor");
   });
 
   it("shows another session's run in no pane", async () => {
     const fake = new FakeObservedSessions().passive();
-    fake.detectors.set(1, { detector: "observer" });
+    fake.detectors.set("1", { detector: "observer" });
     const { controller } = await pane(fake);
     await expect.poll(() => controller.detector).toBe("observer");
-    fake.send({ kind: "upsert", seq: 1, row: row(2, "codex") });
+    fake.send({ kind: "upsert", seq: 1, row: row("2", "codex") });
     expect(controller.foregroundAgent).toBeUndefined();
   });
 
   it("gives a managed pane to the managed path and disposes the legacy watch", async () => {
     const fake = new FakeObservedSessions().passive();
-    fake.detectors.set(1, { detector: "managed" });
+    fake.detectors.set("1", { detector: "managed" });
     const { sessions, controller } = await pane(fake);
     await expect.poll(() => controller.detector).toBe("managed");
     sessions.agent = "claude-code";
     await enter(controller);
     await firstLook();
     expect(sessions.reads).not.toHaveBeenCalled();
-    fake.send({ kind: "upsert", seq: 1, row: row(1, "claude-code") });
+    fake.send({ kind: "upsert", seq: 1, row: row("1", "claude-code") });
     expect(controller.foregroundAgent).toBeUndefined();
   });
 
@@ -261,10 +261,10 @@ describe("the detector that owns a pane (ADR 0051, #1047)", () => {
 
   it("goes back to the legacy path once when the observer stops", async () => {
     const fake = new FakeObservedSessions().passive();
-    fake.detectors.set(1, { detector: "observer" });
+    fake.detectors.set("1", { detector: "observer" });
     const { sessions, controller, store } = await pane(fake);
     await expect.poll(() => controller.detector).toBe("observer");
-    fake.send({ kind: "upsert", seq: 1, row: row(1, "codex") });
+    fake.send({ kind: "upsert", seq: 1, row: row("1", "codex") });
     expect(controller.foregroundAgent).toBe("Codex");
 
     // The rollback drops the observer's rows and its subscription.
@@ -272,7 +272,7 @@ describe("the detector that owns a pane (ADR 0051, #1047)", () => {
     expect(controller.detector).toBe("legacy");
     await expect.poll(() => fake.subscribers).toBe(0);
     expect(controller.foregroundAgent).toBeUndefined();
-    fake.send({ kind: "upsert", seq: 2, row: row(1, "hermes", 1, 2) });
+    fake.send({ kind: "upsert", seq: 2, row: row("1", "hermes", 1, 2) });
     expect(controller.foregroundAgent).toBeUndefined();
     // The legacy watch is back, once: one look per Enter.
     sessions.agent = "omp";
@@ -326,13 +326,13 @@ describe("the detector that owns a pane (ADR 0051, #1047)", () => {
 
   it("stops following the observer when the pane closes", async () => {
     const fake = new FakeObservedSessions().passive();
-    fake.detectors.set(1, { detector: "observer" });
+    fake.detectors.set("1", { detector: "observer" });
     const { controller } = await pane(fake);
     await expect.poll(() => controller.detector).toBe("observer");
     const changed = vi.fn<() => void>();
     controller.subscribe(changed);
     controller.dispose();
-    fake.send({ kind: "upsert", seq: 1, row: row(1, "codex") });
+    fake.send({ kind: "upsert", seq: 1, row: row("1", "codex") });
     expect(changed).not.toHaveBeenCalled();
   });
 

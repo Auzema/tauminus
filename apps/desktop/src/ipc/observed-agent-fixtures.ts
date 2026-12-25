@@ -21,7 +21,7 @@ export const OBSERVED_AGENT_FIXTURES: readonly ObservedAgentFixture[] = [
         "seq": 1,
         "row": {
           "observationId": "o1",
-          "sessionId": 1,
+          "sessionId": "00000000000000000000000000000001",
           "generation": 1,
           "cliId": "claude-code",
           "activity": "unknown",
@@ -42,7 +42,7 @@ export const OBSERVED_AGENT_FIXTURES: readonly ObservedAgentFixture[] = [
         "seq": 3,
         "row": {
           "observationId": "o2",
-          "sessionId": 1,
+          "sessionId": "00000000000000000000000000000001",
           "generation": 2,
           "cliId": "codex",
           "activity": "unknown",
@@ -59,7 +59,7 @@ export const OBSERVED_AGENT_FIXTURES: readonly ObservedAgentFixture[] = [
       "rows": [
         {
           "observationId": "o2",
-          "sessionId": 1,
+          "sessionId": "00000000000000000000000000000001",
           "generation": 2,
           "cliId": "codex",
           "activity": "unknown",
@@ -81,7 +81,7 @@ export const OBSERVED_AGENT_FIXTURES: readonly ObservedAgentFixture[] = [
         "seq": 1,
         "row": {
           "observationId": "o1",
-          "sessionId": 2,
+          "sessionId": "00000000000000000000000000000002",
           "generation": 1,
           "cliId": "codex",
           "activity": "unknown",
@@ -97,7 +97,7 @@ export const OBSERVED_AGENT_FIXTURES: readonly ObservedAgentFixture[] = [
         "seq": 2,
         "row": {
           "observationId": "o1",
-          "sessionId": 2,
+          "sessionId": "00000000000000000000000000000002",
           "generation": 1,
           "cliId": "codex",
           "activity": "working",
@@ -113,7 +113,7 @@ export const OBSERVED_AGENT_FIXTURES: readonly ObservedAgentFixture[] = [
         "seq": 3,
         "row": {
           "observationId": "o1",
-          "sessionId": 2,
+          "sessionId": "00000000000000000000000000000002",
           "generation": 1,
           "cliId": "codex",
           "activity": "working",
@@ -129,7 +129,7 @@ export const OBSERVED_AGENT_FIXTURES: readonly ObservedAgentFixture[] = [
         "seq": 4,
         "row": {
           "observationId": "o1",
-          "sessionId": 2,
+          "sessionId": "00000000000000000000000000000002",
           "generation": 1,
           "cliId": "codex",
           "activity": "working",
@@ -146,7 +146,7 @@ export const OBSERVED_AGENT_FIXTURES: readonly ObservedAgentFixture[] = [
       "rows": [
         {
           "observationId": "o1",
-          "sessionId": 2,
+          "sessionId": "00000000000000000000000000000002",
           "generation": 1,
           "cliId": "codex",
           "activity": "working",
@@ -168,7 +168,7 @@ export const OBSERVED_AGENT_FIXTURES: readonly ObservedAgentFixture[] = [
         "seq": 1,
         "row": {
           "observationId": "o1",
-          "sessionId": 3,
+          "sessionId": "00000000000000000000000000000003",
           "generation": 1,
           "cliId": "claude-code",
           "activity": "unknown",
@@ -199,7 +199,7 @@ export const OBSERVED_AGENT_FIXTURES: readonly ObservedAgentFixture[] = [
         "seq": 1,
         "row": {
           "observationId": "o1",
-          "sessionId": 4,
+          "sessionId": "00000000000000000000000000000004",
           "generation": 1,
           "cliId": "claude-code",
           "activity": "unknown",
@@ -215,7 +215,7 @@ export const OBSERVED_AGENT_FIXTURES: readonly ObservedAgentFixture[] = [
         "seq": 2,
         "row": {
           "observationId": "o1",
-          "sessionId": 4,
+          "sessionId": "00000000000000000000000000000004",
           "generation": 1,
           "cliId": "claude-code",
           "activity": "unknown",
@@ -231,7 +231,7 @@ export const OBSERVED_AGENT_FIXTURES: readonly ObservedAgentFixture[] = [
         "seq": 3,
         "row": {
           "observationId": "o1",
-          "sessionId": 5,
+          "sessionId": "00000000000000000000000000000005",
           "generation": 2,
           "cliId": "claude-code",
           "activity": "unknown",
@@ -247,7 +247,7 @@ export const OBSERVED_AGENT_FIXTURES: readonly ObservedAgentFixture[] = [
         "seq": 4,
         "row": {
           "observationId": "o1",
-          "sessionId": 5,
+          "sessionId": "00000000000000000000000000000005",
           "generation": 2,
           "cliId": "claude-code",
           "activity": "unknown",
@@ -264,7 +264,7 @@ export const OBSERVED_AGENT_FIXTURES: readonly ObservedAgentFixture[] = [
       "rows": [
         {
           "observationId": "o1",
-          "sessionId": 5,
+          "sessionId": "00000000000000000000000000000005",
           "generation": 2,
           "cliId": "claude-code",
           "activity": "unknown",
@@ -284,13 +284,13 @@ export const OBSERVED_AGENT_FIXTURES: readonly ObservedAgentFixture[] = [
       {
         "kind": "badge",
         "seq": 1,
-        "sessionId": 6,
+        "sessionId": "00000000000000000000000000000006",
         "cliId": "gemini-cli"
       },
       {
         "kind": "badge",
         "seq": 2,
-        "sessionId": 6,
+        "sessionId": "00000000000000000000000000000006",
         "cliId": null
       },
       {
@@ -298,7 +298,7 @@ export const OBSERVED_AGENT_FIXTURES: readonly ObservedAgentFixture[] = [
         "seq": 3,
         "row": {
           "observationId": "o1",
-          "sessionId": 6,
+          "sessionId": "00000000000000000000000000000006",
           "generation": 1,
           "cliId": "claude-code",
           "activity": "unknown",
@@ -317,7 +317,7 @@ export const OBSERVED_AGENT_FIXTURES: readonly ObservedAgentFixture[] = [
       {
         "kind": "badge",
         "seq": 5,
-        "sessionId": 6,
+        "sessionId": "00000000000000000000000000000006",
         "cliId": "opencode"
       }
     ],
@@ -326,7 +326,7 @@ export const OBSERVED_AGENT_FIXTURES: readonly ObservedAgentFixture[] = [
       "rows": [],
       "badges": [
         {
-          "sessionId": 6,
+          "sessionId": "00000000000000000000000000000006",
           "cliId": "opencode"
         }
       ]

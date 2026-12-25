@@ -113,16 +113,21 @@ impl HelperHost {
     /// account closed to others, and a regular file of the account, mode 0755,
     /// that prints the version and protocol of this app.
     pub fn install_helper(&self) {
-        let path = self.helper_path();
+        self.install_release(HELPER_VERSION);
+    }
+
+    /// The same for another release of it, and gives its path.
+    pub fn install_release(&self, version: &str) -> String {
+        let home = self.state().home.trim_end_matches('/').to_owned();
+        let path = format!("{home}/{HELPER_FOLDER}/{version}/{HELPER_FILE}");
         let mut state = self.state();
         let uid = state.uid;
-        let home = state.home.trim_end_matches('/').to_owned();
         let local = format!("{home}/.local");
         let share = format!("{local}/share");
         let tauminus = format!("{share}/tauminus");
         let guard = format!("{tauminus}/guard");
-        let version = format!("{guard}/{HELPER_VERSION}");
-        for folder in [home, local, share, tauminus, guard, version] {
+        let own = format!("{guard}/{version}");
+        for folder in [home, local, share, tauminus, guard, own] {
             state.files.insert(
                 folder,
                 RemoteMetadata {
@@ -135,7 +140,7 @@ impl HelperHost {
             );
         }
         state.files.insert(
-            path,
+            path.clone(),
             RemoteMetadata {
                 kind: EntryKind::File,
                 mode: Some(0o100_755),
@@ -144,9 +149,9 @@ impl HelperHost {
                 mtime: Some(1_700_000_000),
             },
         );
-        state.version_says =
-            format!("tauminus-guard {HELPER_VERSION} protocol {HELPER_PROTOCOL}\n");
+        state.version_says = format!("tauminus-guard {version} protocol {HELPER_PROTOCOL}\n");
         state.version_code = 0;
+        path
     }
 
     /// The folders from the home down to the helper's, outermost first.

@@ -578,7 +578,13 @@ function centreOffset(from: Rect, to: Rect, side: Side): number {
 
 /** A layout to open again: what each pane opens, and each split's shares. */
 export type Template<S> =
-  | { readonly kind: "pane"; readonly spec: S; readonly name?: string }
+  | {
+      readonly kind: "pane";
+      readonly spec: S;
+      readonly name?: string;
+      /** The running session the pane shows. Beside the spec, so no copied pane shares it. */
+      readonly session?: string;
+    }
   | {
       readonly kind: "split";
       readonly direction: Direction;
@@ -601,10 +607,11 @@ export function templatePanes<S>(template: Template<S>): number {
  */
 export function fromTemplate<S>(
   template: Template<S>,
-  makePane: (spec: S, name?: string) => PaneId,
+  makePane: (spec: S, name?: string, session?: string) => PaneId,
   makeId: () => string,
 ): LayoutNode | null {
-  if (template.kind === "pane") return pane(makePane(template.spec, template.name));
+  if (template.kind === "pane")
+    return pane(makePane(template.spec, template.name, template.session));
   const built = template.children.map((child) => fromTemplate(child, makePane, makeId));
   // Shares far apart would round to zero or overflow; such sizes are
   // shared equally instead.

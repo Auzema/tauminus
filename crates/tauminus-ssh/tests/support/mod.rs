@@ -358,7 +358,9 @@ pub(crate) async fn collect(stream: &mut TerminalStream) -> (String, Option<u32>
                 Some(TerminalEvent::Exited { code }) => return code,
                 Some(TerminalEvent::Closed) => return None,
                 Some(TerminalEvent::Lost) => panic!("connection lost before exit"),
-                Some(TerminalEvent::Resized(_)) => {}
+                Some(
+                    TerminalEvent::Resized(_) | TerminalEvent::Repaint(_) | TerminalEvent::Away(_),
+                ) => {}
                 None => panic!("stream closed before exit"),
             }
         }

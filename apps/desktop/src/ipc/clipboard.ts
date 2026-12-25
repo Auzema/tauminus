@@ -20,10 +20,10 @@ type ClipboardHostAllow = ClipboardHostAllowView;
 
 /** Backend-enforced OSC 52 clipboard policy gate (spec 8-R5). */
 export interface ClipboardGateClient {
-  osc52Write(sessionId: number, payload: string): Promise<Osc52WriteOutcome>;
-  osc52Read(sessionId: number): Promise<Osc52ReadOutcome>;
-  allowSession(sessionId: number, access: ClipboardAccess): Promise<void>;
-  allowHost(sessionId: number, access: ClipboardAccess): Promise<ClipboardHostAllow>;
+  osc52Write(sessionId: string, payload: string): Promise<Osc52WriteOutcome>;
+  osc52Read(sessionId: string): Promise<Osc52ReadOutcome>;
+  allowSession(sessionId: string, access: ClipboardAccess): Promise<void>;
+  allowHost(sessionId: string, access: ClipboardAccess): Promise<ClipboardHostAllow>;
 }
 
 /**

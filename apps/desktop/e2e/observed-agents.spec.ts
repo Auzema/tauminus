@@ -18,7 +18,7 @@ const WIDTHS = [320, 390, 680, 820] as const;
 
 interface Row {
   observationId: string;
-  sessionId: number;
+  sessionId: string;
   cliId: string;
   activity: "unknown" | "working" | "needsInput";
   inputKind?: "question" | "permission" | null;
@@ -47,14 +47,14 @@ async function remove(page: Page, observationId: string): Promise<void> {
 }
 
 /** The sessions of the first tab's pane and the second tab's three panes, which `boot` waited for. */
-function started(tabs: (number | null)[][]) {
+function started(tabs: (string | null)[][]) {
   const [background, first, second, third] = [tabs[0]?.[0], ...(tabs[1] ?? [])];
   if (background == null || first == null || second == null || third == null)
     throw new Error("a pane has no session");
   return { background, panes: { first, second, third } };
 }
 
-async function paneSessions(page: Page): Promise<(number | null)[][]> {
+async function paneSessions(page: Page): Promise<(string | null)[][]> {
   return page.evaluate(() => window.tauminusObserved!.paneSessions());
 }
 

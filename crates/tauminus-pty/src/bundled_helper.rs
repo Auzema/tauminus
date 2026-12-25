@@ -4,7 +4,7 @@
 //! Verify the native release resource before passing its path to a local PTY.
 
 use std::fs::{self, File, Metadata, OpenOptions};
-use std::io::Read as _;
+use std::io::{self, Read as _, Seek as _};
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
@@ -41,6 +41,38 @@ pub async fn verified_bundled_helper(path: PathBuf, digest: &str) -> Option<Stri
         return None;
     }
     path.into_os_string().into_string().ok()
+}
+
+/// Gives a copy of the verified resource at `path` below `folder`, in a
+/// directory of its own for each build of it. What runs from there goes on
+/// when an update replaces the app. The copy is checked each time.
+///
+/// Blocks for as long as it takes to read the helper twice.
+pub fn installed_helper(path: &Path, digest: &str, folder: &Path) -> Option<PathBuf> {
+    use std::io::Write as _;
+    use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+    let folder = folder.join(digest.get(..16)?);
+    let copy = folder.join("tauminus-guard");
+    if let Some((copy, ..)) = verify_resource(copy.clone(), digest) {
+        return Some(copy);
+    }
+    let (_, mut from, _) = verify_resource(path.to_owned(), digest)?;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&folder)
+        .ok()?;
+    // A new file, renamed once it is whole: a holder may run from the old one.
+    let mut to = tempfile::NamedTempFile::new_in(&folder).ok()?;
+    from.rewind().ok()?;
+    io::copy(&mut from, &mut to).ok()?;
+    to.flush().ok()?;
+    to.as_file()
+        .set_permissions(fs::Permissions::from_mode(0o700))
+        .ok()?;
+    to.as_file().sync_all().ok()?;
+    to.persist(&copy).ok()?;
+    verify_resource(copy, digest).map(|(copy, ..)| copy)
 }
 
 fn identity(meta: &Metadata) -> (u64, u64, u64, i64, i64) {

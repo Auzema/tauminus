@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tauminus_app::observer::fake::FakeProducer;
+use tauminus_domain::SessionId;
 use tauri::Manager as _;
 use tauri::ipc::{CallbackFn, InvokeResponseBody};
 use tauri::test::mock_builder;
@@ -20,6 +21,8 @@ use crate::observed_agents::ObservedAgents;
 use super::{app, app_with_builder, call};
 
 const CHANNEL: u32 = 41;
+
+const ONE: &str = "00000000000000000000000000000001";
 
 /// What the view sees with the production switch before any session
 /// attaches: no claim, nothing observed, this computer as its probe
@@ -38,7 +41,7 @@ fn the_shipped_switch_observes_this_computer_only() {
         call(&app, "observed_agents_snapshot", json!({})).unwrap(),
         json!({"watermark": 0, "rows": [], "badges": []})
     );
-    for session in [1, 7, 4_000_000] {
+    for session in [1, 7, 4_000_000].map(|id| SessionId::new(id).hex()) {
         assert_eq!(
             call(
                 &app,
@@ -134,14 +137,14 @@ fn a_passive_hub_reaches_the_view_through_the_commands() {
         json!({"watermark": 0, "rows": [], "badges": []})
     );
     assert_eq!(
-        call(&app, "observed_agents_detector", json!({"session": 1})).unwrap(),
+        call(&app, "observed_agents_detector", json!({"session": ONE})).unwrap(),
         Value::Null,
         "no claim before the session attaches"
     );
 
     let generation = producer.attach(1);
     assert_eq!(
-        call(&app, "observed_agents_detector", json!({"session": 1})).unwrap(),
+        call(&app, "observed_agents_detector", json!({"session": ONE})).unwrap(),
         json!({"detector": "observer"})
     );
     producer
@@ -150,7 +153,7 @@ fn a_passive_hub_reaches_the_view_through_the_commands() {
     assert_eq!(
         receive_on(&events, CHANNEL),
         json!({"kind": "changes", "changes": [
-            {"kind": "badge", "seq": 1, "sessionId": 1, "cliId": "gemini-cli"}
+            {"kind": "badge", "seq": 1, "sessionId": ONE, "cliId": "gemini-cli"}
         ]})
     );
     producer.found(1, generation, "claude-code", 7).unwrap();
@@ -159,7 +162,7 @@ fn a_passive_hub_reaches_the_view_through_the_commands() {
     assert_eq!(changes[0]["cliId"], Value::Null);
     let row = changes[1]["row"].clone();
     assert_eq!(row["cliId"], "claude-code");
-    assert_eq!(row["sessionId"], 1);
+    assert_eq!(row["sessionId"], ONE);
     let snapshot = call(&app, "observed_agents_snapshot", json!({})).unwrap();
     assert_eq!(snapshot["watermark"], 3);
     assert_eq!(snapshot["rows"], json!([row]));
@@ -184,7 +187,7 @@ fn a_passive_hub_reaches_the_view_through_the_commands() {
         ]})
     );
     assert_eq!(
-        call(&app, "observed_agents_detector", json!({"session": 1})).unwrap(),
+        call(&app, "observed_agents_detector", json!({"session": ONE})).unwrap(),
         json!({"detector": "managed"})
     );
     assert_eq!(

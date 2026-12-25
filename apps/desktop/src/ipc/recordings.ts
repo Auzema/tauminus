@@ -25,7 +25,7 @@ export type { BookmarkSpec, RecordingView };
 export interface RecordingsClient {
   /** `initial` is the screen now, serialized, so playback starts from it. */
   start(
-    session: number,
+    session: string,
     size: GridSize,
     title: string,
     host: string | null,
@@ -33,7 +33,7 @@ export interface RecordingsClient {
     project?: string | null,
     sessionKey?: string | null,
   ): Promise<RecordingView>;
-  stop(session: number): Promise<RecordingView | null>;
+  stop(session: string): Promise<RecordingView | null>;
   active(): Promise<ActiveRecording[]>;
   list(): Promise<RecordingView[]>;
   importCast(): Promise<RecordingView | null>;

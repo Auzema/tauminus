@@ -44,7 +44,7 @@ async function phone(beforeAnswer?: () => Promise<void>, prod = false) {
             await beforeAnswer?.();
             const answers = agents.rows().find((row) => row.key.instance === key.instance)?.answers;
             if (
-              answers?.session !== String(session.id) ||
+              answers?.session !== session.id ||
               answers.revision !== revision ||
               !answers.keys.some(([k]) => k === hotkey)
             )

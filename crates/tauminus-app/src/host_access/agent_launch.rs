@@ -6,10 +6,11 @@
 
 use std::time::Duration;
 
-use tauminus_domain::HostRef;
+use tauminus_domain::{HostRef, SavedHost, SessionId};
 
 use crate::connections::LiveKey;
-use crate::ports::{AdmissionFence, AgentRuntimeError};
+use crate::held_host::{HostAgent, HostShells, NotKept};
+use crate::ports::{AdmissionFence, AgentRuntimeError, HeldNote};
 
 use super::{Arc, ExecRequest, Future, HostId, OpenClass, SshConnection, SshHosts, watch};
 
@@ -70,6 +71,15 @@ async fn stage_plain(
     }
 }
 
+/// What keeps an agent on its host, and what it is there.
+#[derive(Debug, Clone, Copy)]
+pub struct KeptAgent<'a> {
+    pub shells: &'a HostShells,
+    pub id: SessionId,
+    pub note: &'a HeldNote,
+    pub agent: &'a HostAgent,
+}
+
 /// Why no open link to a host could be used.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LiveLinkMiss {
@@ -105,6 +115,16 @@ pub(crate) struct AgentLink {
 }
 
 impl AgentLink {
+    /// The host as its sessions name it, if the account is known.
+    fn saved(&self) -> Option<SavedHost> {
+        let key = self.sign_in.as_ref()?;
+        Some(SavedHost {
+            id: key.host.clone(),
+            identity: key.identity.clone(),
+            login: key.target.destination.clone(),
+        })
+    }
+
     pub(super) fn revoked(&self) -> impl Future<Output = ()> + use<> {
         let mut mode = self.mode.clone();
         async move {
@@ -206,6 +226,20 @@ impl SshHosts {
         command: &str,
         staging: Option<&PlainStaging>,
     ) -> Result<crate::ports::TerminalStream, AgentRuntimeError> {
+        self.open_agent_kept(host, expected, size, (command, staging), None)
+            .await
+    }
+
+    /// As [`open_plain_agent`](Self::open_plain_agent), in a holder on the
+    /// host where one can be had, so that the agent goes on without the app.
+    pub async fn open_agent_kept(
+        &self,
+        host: &HostRef,
+        expected: Option<&crate::ports::AgentLink>,
+        size: tauminus_domain::TerminalSize,
+        (command, staging): (&str, Option<&PlainStaging>),
+        kept: Option<KeptAgent<'_>>,
+    ) -> Result<crate::ports::TerminalStream, AgentRuntimeError> {
         let link = self.launch_lease(host, expected).await?;
         let admission = self
             .agent_admission
@@ -214,6 +248,21 @@ impl SshHosts {
         let fence = admission.admit(&link.host).await?;
         let channels = self.exec_channels(&link.host, &link.connection);
         let start = async {
+            if let Some((kept, saved)) = kept.zip(link.saved()) {
+                let own = Arc::clone(&link.connection);
+                let opened = kept
+                    .shells
+                    .open_agent(kept.id, &saved, own, kept.agent, size, kept.note, &fence);
+                match opened.await {
+                    Ok(stream) => return Ok(stream),
+                    Err(NotKept::Failed(error)) => {
+                        return Err(AgentRuntimeError::Failed(error.to_string()));
+                    }
+                    Err(NotKept::Plain(why)) => {
+                        tracing::info!(host = %saved.id, why, "this agent ends with the app");
+                    }
+                }
+            }
             if let Some(staging) = staging {
                 stage_plain(&channels, &link.connection, staging, &fence).await?;
             }

@@ -56,6 +56,17 @@ mod tests {
     use crate::{Operation, Terminal, parser::Function};
 
     #[test]
+    fn a_resize_without_cells_left_still_reports_the_new_size() {
+        let mut terminal = Terminal::new(8, 2).unwrap();
+        terminal.limit_cells(1);
+        let mut dirty = DirtyRows::new();
+        terminal.feed_with("text", &mut dirty);
+        assert_eq!(terminal.resize_with(8, 4, &mut dirty), [0, 1, 2, 3]);
+        assert!(terminal.resize_with(8, 4, &mut dirty).is_empty());
+        assert_eq!(terminal.feed_with("\x1bc", &mut dirty), [0, 1, 2, 3]);
+    }
+
+    #[test]
     fn reports_are_per_call_and_owned() {
         let mut terminal = Terminal::new(8, 3).unwrap();
         terminal.feed("existing");

@@ -136,7 +136,12 @@ export class MarkCounter {
   #prompted = false;
   #inputOpen = false;
   #capturing = false;
-  #ordinal = 0;
+  #ordinal: number;
+
+  /** `ordinal`: the commands numbered before the first mark this will hear. */
+  constructor(ordinal = 0) {
+    this.#ordinal = ordinal;
+  }
 
   /** The last command numbered; 0 before the first. */
   get ordinal(): number {

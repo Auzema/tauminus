@@ -81,6 +81,10 @@ const entries: Readonly<Record<string, readonly [string, string]>> = {
     "Số dòng lịch sử",
     "Giữ từ 1.000 đến 100.000 dòng cho mỗi phiên. Sau khi áp dụng, chỉ phiên mới dùng giá trị mới. Có thể đặt riêng theo máy chủ.",
   ],
+  "terminal.keptHistoryMiB": [
+    "Lịch sử sau khi khởi động lại",
+    "Lượng kết quả mỗi dòng lệnh mới giữ lại cho lần Tauminus khởi động lại, tối đa bằng số dòng lịch sử. Tốn chừng ấy bộ nhớ trên máy đang chạy dòng lệnh.",
+  ],
   "terminal.copyOnSelect": [
     "Sao chép khi chọn",
     "Sao chép văn bản đã chọn vào bảng nhớ tạm của hệ thống.",

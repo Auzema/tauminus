@@ -22,14 +22,16 @@ export interface PaneBinding {
   readonly tabId: string;
   readonly pane: PaneId;
   /** The backend's id of the session the pane runs now, if it runs one. */
-  readonly sessionId: number | undefined;
+  readonly sessionId: string | undefined;
   /** The session is running: only a running session is a target. */
   readonly live: boolean;
+  /** The same session goes on, out of reach for now. */
+  readonly away?: boolean;
   /**
    * While the pane reconnects, the session it ran last: a stale run there
    * stays on screen, last known, until the observer rebinds it.
    */
-  readonly lastSessionId?: number | undefined;
+  readonly lastSessionId?: string | undefined;
   /** The managed agent path owns the pane (`plain-agent`): no observed run shows in it. */
   readonly managed: boolean;
 }
@@ -72,10 +74,11 @@ export function observedRuns(
   rows: readonly ObservedAgentView[],
   panes: readonly PaneBinding[],
 ): ObservedRun[] {
-  const bySession = new Map<number, PaneBinding>();
-  const reconnecting = new Map<number, PaneBinding>();
+  const bySession = new Map<string, PaneBinding>();
+  const reconnecting = new Map<string, PaneBinding>();
   for (const pane of panes) {
-    if (pane.live && pane.sessionId !== undefined) bySession.set(pane.sessionId, pane);
+    if ((pane.live || pane.away) && pane.sessionId !== undefined)
+      bySession.set(pane.sessionId, pane);
     else if (!pane.live && pane.lastSessionId !== undefined)
       reconnecting.set(pane.lastSessionId, pane);
   }

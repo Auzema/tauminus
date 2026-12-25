@@ -39,6 +39,86 @@ pub(crate) fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
     }
 }
 
+/// The process that listens at the other end of `stream`, a connection made
+/// here.
+pub(crate) fn peer_pid(stream: &UnixStream) -> io::Result<i32> {
+    use nix::sys::socket::{getsockopt, sockopt};
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let pid = getsockopt(stream, sockopt::PeerCredentials).map(|peer| peer.pid());
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let pid = getsockopt(stream, sockopt::LocalPeerPid);
+    pid.map_err(io::Error::from)
+}
+
+/// When `pid` started, as it is noted while it runs, to know it again: a
+/// number is used for another process later.
+pub(crate) fn noted_start(pid: u32) -> Option<u64> {
+    if cfg!(target_os = "linux") {
+        return start_ticks(pid);
+    }
+    let _ = pid;
+    now_seconds()
+}
+
+/// Whether the process that has the number `pid` now is the one whose start
+/// was noted. False when nobody can tell.
+pub(crate) fn is_same(pid: u32, noted: Option<u64>) -> bool {
+    let Some(noted) = noted else { return false };
+    if cfg!(target_os = "linux") {
+        return start_ticks(pid) == Some(noted);
+    }
+    // Asked twice, for one failure must not make it another process.
+    let started = now_seconds().zip(age_seconds(pid).or_else(|| age_seconds(pid)));
+    started.is_some_and(|(now, age)| started_near(now.saturating_sub(age), noted))
+}
+
+/// Whether a process that started at `started` is the one that was noted soon
+/// after its start. The system keeps the clock's time of the start, in whole
+/// seconds, so it stays the same when the clock is set. One that seems to be
+/// older got the number after the clock was set back.
+fn started_near(started: u64, noted: u64) -> bool {
+    (noted.saturating_sub(60)..=noted + 1).contains(&started)
+}
+
+/// Ticks from the start of the machine to that of the process.
+fn start_ticks(pid: u32) -> Option<u64> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The name before the third field may hold any character.
+    let rest = stat.rsplit_once(") ")?.1;
+    rest.split(' ').nth(19)?.trim().parse().ok()
+}
+
+fn now_seconds() -> Option<u64> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    now.ok().map(|now| now.as_secs())
+}
+
+/// How long the process has run. There is no safe call for it.
+fn age_seconds(pid: u32) -> Option<u64> {
+    #[expect(clippy::disallowed_methods, reason = "no async runtime in the helper")]
+    let out = std::process::Command::new("/bin/ps")
+        .args(["-o", "etime=", "-p", &pid.to_string()])
+        .env_clear()
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    age(std::str::from_utf8(&out.stdout).ok()?.trim())
+}
+
+/// `[[days-]hours:]minutes:seconds`.
+fn age(text: &str) -> Option<u64> {
+    let (days, time) = text.split_once('-').unwrap_or(("0", text));
+    let parts = time.split(':').collect::<Vec<_>>();
+    if !(2..=3).contains(&parts.len()) {
+        return None;
+    }
+    let time = parts.iter().try_fold(0_u64, |sum, part| {
+        sum.checked_mul(60)?.checked_add(part.parse().ok()?)
+    })?;
+    let days = days.parse::<u64>().ok()?.checked_mul(24 * 60 * 60)?;
+    days.checked_add(time)
+}
+
 /// Why a folder or a socket fails its rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Unsafe {
@@ -108,6 +188,17 @@ pub(crate) fn lock_shared_until(file: File, deadline: Instant) -> Result<Lock, F
     lock_with(file, deadline, FlockArg::LockSharedNonblock)
 }
 
+/// Takes `flock(2)` exclusive on `file` without waiting. `Ok(None)` when
+/// another process has it; an error when this file system has no locks.
+pub(crate) fn try_lock(file: File) -> io::Result<Option<Lock>> {
+    use nix::errno::Errno;
+    match Flock::lock(file, FlockArg::LockExclusiveNonblock) {
+        Ok(lock) => Ok(Some(lock)),
+        Err((_, Errno::EWOULDBLOCK)) => Ok(None),
+        Err((_, error)) => Err(error.into()),
+    }
+}
+
 fn lock_with(mut file: File, deadline: Instant, how: FlockArg) -> Result<Lock, File> {
     loop {
         match Flock::lock(file, how) {
@@ -170,6 +261,34 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use crate::testdir::TestDir;
+
+    #[test]
+    fn a_process_is_known_by_its_start() {
+        let me = std::process::id();
+        let noted = noted_start(me);
+        assert!(is_same(me, noted));
+        assert!(!is_same(me, None));
+        // A tick, or on macOS more than what `ps` rounds away.
+        assert!(!is_same(me, Some(1)));
+        assert!(started_near(1_000_000, 1_000_000));
+        assert!(started_near(1_000_001, 1_000_000));
+        // One that got the number later, also when the clock was set back.
+        assert!(!started_near(1_000_002, 1_000_000));
+        assert!(!started_near(1_000_000 - 3600, 1_000_000));
+        assert_eq!(age("00:07"), Some(7));
+        assert_eq!(age("01:02:03"), Some(3723));
+        assert_eq!(age("2-01:02:03"), Some(2 * 86_400 + 3723));
+        for wrong in [
+            "",
+            "7",
+            "a:b",
+            "1:2:3:4",
+            "x-01:02",
+            "99999999999999999999:1",
+        ] {
+            assert_eq!(age(wrong), None, "{wrong}");
+        }
+    }
 
     #[test]
     fn folder_rule_refuses_links_modes_and_other_owners() {

@@ -57,7 +57,7 @@ fn pane(
     let counted = Arc::clone(&got);
     let output = Channel::new(move |body| {
         if let InvokeResponseBody::Raw(bytes) = body {
-            counted.fetch_add(bytes.len(), Ordering::SeqCst);
+            counted.fetch_add(super::output_of(&bytes).len(), Ordering::SeqCst);
         }
         Ok(())
     });
@@ -69,7 +69,7 @@ fn pane(
 }
 
 fn handle(id: SessionId) -> Value {
-    json!(SessionHandle::try_from(id).unwrap())
+    json!(SessionHandle::from(id))
 }
 
 fn watch(app: &App<MockRuntime>, id: SessionId) -> Value {
@@ -321,13 +321,14 @@ fn the_settings_and_the_saved_host_decide_and_any_doubt_keeps_none() {
     assert_eq!(why(ssh_meta(&own)), Value::Null);
 
     // A Telnet pane follows the host it opened from.
-    let outputs = app.state::<crate::command_outputs::Outputs>();
-    let (telnet, _send, _got, _input) = pane(&app, SessionMeta::of(SessionKind::Telnet));
-    outputs.telnet_opened(telnet, HostId::parse(&prod).unwrap());
-    assert_eq!(watch(&app, telnet)["why"], "prod");
-    let (telnet, _send, _got, _input) = pane(&app, SessionMeta::of(SessionKind::Telnet));
-    outputs.telnet_opened(telnet, HostId::parse(&web).unwrap());
-    assert_eq!(watch(&app, telnet)["why"], Value::Null);
+    let telnet = |host: &str| {
+        why(SessionMeta {
+            opened_from: Some(HostId::parse(host).unwrap()),
+            ..SessionMeta::of(SessionKind::Telnet)
+        })
+    };
+    assert_eq!(telnet(&prod), "prod");
+    assert_eq!(telnet(&web), Value::Null);
 }
 
 #[test]

@@ -312,6 +312,19 @@ export class CommandRecorder {
     }
   }
 
+  /**
+   * The shell marked its prompts before this pane showed the session: input
+   * starts at `input` now, or a command runs. That command is not recorded:
+   * where it was typed is not known here.
+   */
+  resume(input: { marker: Marker | undefined; x: number } | undefined): void {
+    if (this.#disposed) return;
+    this.#integrated = true;
+    this.#atPrompt = input !== undefined;
+    this.#forget();
+    this.#anchor = input;
+  }
+
   /** Notes the command the marks numbered while one runs. */
   #numbered(segment: MarkSegment | undefined): void {
     const running = this.#running;

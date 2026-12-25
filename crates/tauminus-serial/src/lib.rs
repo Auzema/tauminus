@@ -562,7 +562,7 @@ mod tests {
         }
         struct Sink(mpsc::Sender<()>);
         impl OutputSink for Sink {
-            fn send_output(&self, _: Vec<u8>) -> Result<(), SinkClosed> {
+            fn send_output(&self, _: u64, _: Vec<u8>) -> Result<(), SinkClosed> {
                 Ok(())
             }
             fn send_exit(&self, _: Option<u32>) {

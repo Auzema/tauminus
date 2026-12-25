@@ -20,13 +20,15 @@ each release changes.
 - **Terminal.** Local shells, SSH, Telnet, serial and Mosh. Shell integration
   for bash, zsh, fish and PowerShell marks each command with its exit status
   and run time. Command and file suggestions, recordings, triggers and
-  highlight rules.
+  highlight rules. On macOS and Linux, terminals and agents keep running when
+  the app quits, crashes or updates
+  ([ADR 0053](docs/adr/0053-session-holders.md)).
 - **Hosts and SSH.** Add a host step by step with connection checks, or import
   from SSH config, PuTTY, MobaXterm, SecureCRT, CSV or a cloud. Keys,
   certificates, agents, FIDO2, ProxyJump, ProxyCommand and proxies. After a
-  network drop Tauminus reconnects and opens a new shell. An SSH terminal or
-  remote agent ends with its connection
-  ([ADR 0052](docs/adr/0052-remove-tmux-and-herdr.md)).
+  network drop Tauminus reconnects. With the guard helper on the host, the same
+  shell or agent goes on; without it, a new shell opens
+  ([ADR 0053](docs/adr/0053-session-holders.md)).
 - **Agents.** Start Claude Code, Codex, OpenCode, Gemini CLI or a command you
   set up, on this computer or on a saved SSH host. One Agents list shows each
   session's status and the evidence for it. Task worktrees come with a review

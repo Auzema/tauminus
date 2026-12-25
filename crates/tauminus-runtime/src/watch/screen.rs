@@ -202,6 +202,7 @@ async fn read_item(input: &mut (impl AsyncRead + Unpin)) -> io::Result<WatchScre
                 size,
                 contents,
                 utf8_prefix,
+                above: None,
             }))
         }
         BYTES => Ok(WatchScreenFrame::Bytes(read_frame(input).await?)),
