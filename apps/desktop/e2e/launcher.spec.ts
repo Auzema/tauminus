@@ -29,9 +29,9 @@ for (const theme of ["light", "dark"]) {
     await ui.newTabButton.click();
     await expect(menu).toHaveAccessibleName("New tab on dev-box");
     await expect(menu).toContainText("Synapse");
-    await expect(menu.getByRole("menuitem")).toHaveCount(8);
+    await expect(menu.getByRole("menuitem")).toHaveCount(9);
     await page.evaluate(() => document.fonts.ready);
-    await expect.poll(() => menu.boundingBox()).toMatchObject({ width: 212, height: 312, y: 74 });
+    await expect.poll(() => menu.boundingBox()).toMatchObject({ width: 212, height: 338, y: 74 });
     expect(await ui.newTabButton.boundingBox()).toMatchObject({ width: 36, height: 32 });
     await page.keyboard.press("Home");
     const tip = page.getByRole("tooltip");
@@ -48,6 +48,10 @@ for (const theme of ["light", "dark"]) {
     await nextAgent("Codex");
     await nextAgent("OpenCode");
     await nextAgent("Gemini CLI");
+    await page.keyboard.press("ArrowDown");
+    const settings = menu.getByRole("menuitem", { name: "Agent CLI settings…" });
+    await expect(settings).toBeFocused();
+    await expect(settings).toBeEnabled();
     await page.keyboard.press("Escape");
     await expect(tip).toBeHidden();
     await expect(menu).toBeHidden();

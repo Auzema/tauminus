@@ -10,30 +10,21 @@
 
 import { parseAgentArguments } from "@/ipc/agent-arguments.ts";
 import { HOME_PROJECT } from "./workspace.ts";
-import { tauriLinks } from "@/ipc/links.ts";
 import { useEffect, useState, useSyncExternalStore } from "react";
 
 import { type Workbench } from "@/app/workbench.ts";
 import { type LaunchPlace, type TabLauncher } from "@/app/window-state.ts";
 import { sessionHost } from "@/features/workspace/session-place.ts";
-import {
-  AgentMark,
-  ChevronDown,
-  ChevronRight,
-  Folder,
-  Preferences,
-  TerminalMark,
-  WebPage,
-} from "@/design/icons.tsx";
+import { AgentMark, Folder, Preferences, TerminalMark, WebPage } from "@/design/icons.tsx";
 import { Spinner } from "@/design/Button.tsx";
 import { AgentIcon, ShellIcon } from "@/design/BrandMark.tsx";
 import { uniqueKeys } from "@/design/cx.ts";
 import { Menu, type MenuEntry, type MenuItem } from "@/design/Menu.tsx";
 import type { InventoryView, LocalShellView } from "@/ipc/index.ts";
 
-/** Why the Coding agents rows wait: agents start from New tab with M5-07 (#154). */
+/** Why an unchecked agent cannot launch. */
 export const NO_AGENTS = "Agent inventory has not been checked";
-/** Why Host settings waits in a window without the settings store. */
+/** Why settings actions wait in a window without the settings store. */
 const NO_SETTINGS = "Settings are not available in this window";
 
 /** What the launcher's rows do. */
@@ -58,7 +49,7 @@ function launcherEntries(
   place: LaunchPlace,
   shells: readonly LocalShellView[],
   actions: LaunchActions,
-  agents?: MenuEntry[],
+  agents: MenuEntry[],
 ): MenuEntry[] {
   const why = place.unavailable;
   const runs = (run: () => void) => (why === undefined ? { run } : { reason: why });
@@ -88,7 +79,7 @@ function launcherEntries(
     { heading: "Terminal" },
     ...terminals,
     { heading: "Coding agents" },
-    ...(agents ?? [{ label: "Coding agent", icon: <AgentMark />, reason: NO_AGENTS }]),
+    ...agents,
     actions.worktree,
     { heading: "Preview & settings" },
     actions.preview,
@@ -97,10 +88,10 @@ function launcherEntries(
 }
 
 const agentTools = [
-  ["claude", "Claude Code", "https://code.claude.com/docs/en/setup"],
-  ["codex", "Codex", "https://developers.openai.com/codex/cli/"],
-  ["opencode", "OpenCode", "https://opencode.ai/docs/"],
-  ["gemini", "Gemini CLI", "https://geminicli.com/docs/get-started/installation/"],
+  ["claude", "Claude Code"],
+  ["codex", "Codex"],
+  ["opencode", "OpenCode"],
+  ["gemini", "Gemini CLI"],
 ] as const;
 
 function cliId(group: string): string {
@@ -119,52 +110,28 @@ function checkedAgents(inventory: InventoryView): boolean {
 
 export function agentRows(
   inventory: InventoryView,
-  expanded: boolean,
-  toggle: () => void,
-  setup: (url: string) => void,
   unavailable?: (group: string) => string | undefined,
   launch?: (group: string) => void,
 ): MenuItem[] {
-  const installed: MenuItem[] = [];
-  const missing: MenuItem[] = [];
-  for (const [group, label, url] of agentTools) {
+  const rows: MenuItem[] = [];
+  for (const [group, label] of agentTools) {
     const probe = inventory.probes.find((p) => p.group === group);
-    if (probe?.status === "notFound") {
-      missing.push(
-        { label, reason: "Not installed" },
-        { label: "Setup " + label, run: () => setup(url) },
-      );
-    } else {
-      const reason = unavailable?.(group);
-      installed.push({
-        label,
-        icon: <AgentIcon agent={label} fallback={<AgentMark />} />,
-        // The command's name, as the reference shows it; the folder adds nothing here.
-        ...(probe?.data[0] ? { hint: commandName(probe.data[0].path) } : {}),
-        ...(launch && !reason && probe?.status === "found" && probe.data.length
-          ? { run: () => launch(group) }
-          : {
-              reason:
-                reason ??
-                (probe?.data.length ? "Agent launch is unavailable" : (probe?.reason ?? NO_AGENTS)),
-            }),
-      });
-    }
+    if (probe?.status === "notFound") continue;
+    const reason = unavailable?.(group);
+    const executable = probe?.data[0];
+    rows.push({
+      label,
+      icon: <AgentIcon agent={label} fallback={<AgentMark />} />,
+      ...(executable ? { hint: commandName(executable.path) } : {}),
+      ...(launch && !reason && probe?.status === "found" && executable
+        ? { run: () => launch(group) }
+        : {
+            reason:
+              reason ?? probe?.reason ?? (executable ? "Agent launch is unavailable" : NO_AGENTS),
+          }),
+    });
   }
-  return [
-    ...installed,
-    ...(missing.length
-      ? [
-          {
-            label: missing.length / 2 + " more agents not installed",
-            icon: expanded ? <ChevronDown /> : <ChevronRight />,
-            expanded,
-            run: toggle,
-          },
-          ...(expanded ? missing : []),
-        ]
-      : []),
-  ];
+  return rows;
 }
 
 /** The same launcher opens under the tab strip button or a project row's opener. */
@@ -201,7 +168,6 @@ export function Launcher({
     hostId === null ? undefined : shell.hostActions.disconnectedReason(hostId),
   );
 
-  const [expanded, setExpanded] = useState(false);
   const [preferences, setPreferences] = useState<{
     host: string | null;
     executable?: string | undefined;
@@ -361,11 +327,6 @@ export function Launcher({
     ...(currentInventory
       ? agentRows(
           currentInventory,
-          expanded,
-          () => setExpanded(!expanded),
-          (url) => {
-            void tauriLinks.open(url).catch((error) => shell.hosts.notify(String(error)));
-          },
           () => place.unavailable,
           (group) => void launch(group),
         )
@@ -382,6 +343,17 @@ export function Launcher({
           },
         ]
       : []),
+    {
+      label: "Agent CLI settings…",
+      icon: <Preferences />,
+      quiet: true,
+      ...(shell.settings.available
+        ? {
+            run: () =>
+              shell.settings.open({ group: "agents", ...(hostId !== null && { host: hostId }) }),
+          }
+        : { reason: NO_SETTINGS }),
+    },
   ];
   const items = taskCheckout ? agents : launcherEntries(place, shells, actions, agents);
   const showLocation = screen || taskCheckout || target.kind !== "project";
@@ -417,10 +389,10 @@ export function Launcher({
               key={keys[index]}
               type="button"
               disabled={!item.run}
-              aria-expanded={item.expanded}
+              className={item.quiet ? "tm-menu-quiet" : undefined}
               aria-describedby={item.descriptionId}
               onClick={() => {
-                if (item.expanded === undefined) shell.tabs.closeTabLauncher(false);
+                shell.tabs.closeTabLauncher(false);
                 item.run?.();
               }}
             >

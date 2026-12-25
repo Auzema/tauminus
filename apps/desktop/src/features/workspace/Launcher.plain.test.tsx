@@ -184,6 +184,7 @@ it.each([
     );
     const run = vi.spyOn(preflight, "run");
     const app = new Workbench({
+      settings: fakeSettings(),
       sessions: fakeSessions,
       hosts: fakeHosts(),
       vault: fakeVault(),
@@ -217,6 +218,8 @@ it.each([
         .toHaveAccessibleDescription(
           hostId ? /Loading saved agent inventory/u : /Checking for installed agent CLIs/u,
         );
+      const settings = view.getByRole("menuitem", { name: "Agent CLI settings…" });
+      await expect.element(settings).toBeEnabled();
       finish();
       const result = empty ? view.getByRole("menuitem", { name: "Codex", exact: true }) : row;
       const message = empty ? "Codex" : hostId ? "Load failed" : "Check failed";
@@ -227,6 +230,7 @@ it.each([
           empty ? /inventory has not been checked/u : /Rescan in Settings/u,
         );
       await expect.element(result).toHaveAttribute("aria-disabled", "true");
+      await expect.element(settings).toBeEnabled();
       expect(run).not.toHaveBeenCalled();
     } finally {
       app.dispose();

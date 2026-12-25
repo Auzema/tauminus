@@ -981,7 +981,7 @@ details.tm-set-fold {
   gap: 6px;
 }
 
-/* Items folded into one quiet line, as the launcher folds agents not installed. */
+/* Items folded into one quiet line. */
 li.tm-set-fold {
   padding: 8px 10px;
   border-top: 1px solid var(--tm-line);

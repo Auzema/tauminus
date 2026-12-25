@@ -33,6 +33,8 @@ export interface MenuItem {
   /** Short inline alternative. The full reason remains the accessible description. */
   shortReason?: string;
   danger?: boolean;
+  /** Use muted text for a secondary action. */
+  quiet?: boolean;
   /** Text at the right edge. */
   hint?: string;
   /** A formatted keyboard shortcut. Other details stay in hint. */
@@ -242,7 +244,7 @@ export function Menu({
         type="button"
         role={it.checked !== undefined ? "menuitemradio" : "menuitem"}
         aria-checked={it.checked}
-        className={cx("tm-menu-item", it.danger && "tm-menu-danger")}
+        className={cx("tm-menu-item", it.danger && "tm-menu-danger", it.quiet && "tm-menu-quiet")}
         aria-expanded={it.submenu ? false : it.expanded}
         aria-haspopup={it.submenu ? "menu" : undefined}
         data-submenu={it.submenu ? it.label : undefined}

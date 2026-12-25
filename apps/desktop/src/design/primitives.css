@@ -710,6 +710,9 @@
       padding-left: calc(var(--tm-space-2) + 21px);
     }
   }
+  .tm-menu-quiet {
+    color: var(--tm-muted);
+  }
   .tm-menu-item:hover:not([aria-disabled="true"]),
   .tm-menu-item:focus-visible {
     background: var(--tm-hover);

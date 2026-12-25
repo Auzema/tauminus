@@ -1663,6 +1663,7 @@ describe("New tab launcher", () => {
       "zsh",
       "fish",
       "Coding agent",
+      "Agent CLI settings…",
       "Create task worktree…",
       "Web preview",
       "Host settings",
@@ -1677,6 +1678,12 @@ describe("New tab launcher", () => {
     await userEvent.keyboard("{Enter}");
     expect(launcher()).not.toBeNull();
     expect(app.workspace.getSnapshot().tabs).toHaveLength(1);
+    await userEvent.keyboard("{ArrowDown}");
+    expect(focusedRow()).toBe("Agent CLI settings…");
+    expect(document.activeElement!.getAttribute("aria-disabled")).toBe("true");
+    expect(rowDescription(document.activeElement!)).toBe(
+      "Settings are not available in this window",
+    );
     await userEvent.keyboard("{ArrowDown}");
     expect(focusedRow()).toBe("Create task worktree…");
     expect(rowDescription(document.activeElement!)).toBe(

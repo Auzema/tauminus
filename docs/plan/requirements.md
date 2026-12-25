@@ -232,7 +232,7 @@ The sets are independent; one never stands in for another. An agent session alwa
 
 - 7.2-R1 A quick menu anchored to its button, not a second command palette.
 - 7.2-R2 Groups: **Terminal** (shells preflight found, default marked), **Coding agents**, **Preview & settings**.
-- 7.2-R3 An agent that is not installed is disabled, with the reason and a link to how to install it.
+- 7.2-R3 List agent CLIs found on the selected computer or host. Omit confirmed missing CLIs. If a CLI hasn't been checked or its check failed or is unsupported, disable its row and explain why. End the agent list with any **Custom command** followed by the muted **Agent CLI settings…** action. Keep this action during a check, after failure and when no agents were found. It opens **Agents & sessions** for the same computer or host, where missing CLIs remain listed. Disable it only when settings are unavailable. Use the same list on project rows, phones and in the task worktree picker.
 - 7.2-R4 Another shell can be chosen for the new session only. An agent starts in the project folder.
 - 7.2-R5 Opening a preview again selects the project's existing preview tab.
 - 7.2-R6 **Host settings** opens Settings scoped to the current host.

@@ -68,6 +68,11 @@ SSH host:
 | Gemini CLI | `gemini` |
 | Custom command | the executable you set |
 
+**New tab** lists the agent CLIs found on the selected computer or host.
+If a check fails, the disabled row explains why. To see missing CLIs or
+check again after installing one, choose **New tab → Agent CLI settings…**
+and select **Rescan** in **Agents & sessions**.
+
 Supervised Codex needs a Codex release Tauminus has checked. On Linux, macOS
 and SSH hosts, v0.1.0 accepts Codex 0.149.0 to 0.175.0; the list is in
 [ADR 0045](adr/0045-guard-helper.md). On This computer under Windows x64, it

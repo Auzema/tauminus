@@ -95,6 +95,7 @@ it.each(["C:\\work", undefined])("describes the phone launch location for %s", a
     />,
   );
   const location = view.getByRole("region", { name: "New tab on web" });
+  await expect.element(location.getByRole("button", { name: "Agent CLI settings…" })).toBeEnabled();
   await expect.element(location.getByRole("strong").filter({ hasText: "web" })).toBeVisible();
   await expect.element(location.getByText(path ?? "No project", { exact: true })).toBeVisible();
   expect(
@@ -103,7 +104,7 @@ it.each(["C:\\work", undefined])("describes the phone launch location for %s", a
 });
 
 it("starts only the selected installed agent in the chosen task folder", async () => {
-  const { shell, hostId, view } = await launcherOn();
+  const { shell, hostId, view } = await launcherOn([], "/tools/test agent");
   await view.unmount();
   const project = {
     id: "saved-project",
@@ -140,6 +141,10 @@ it("starts only the selected installed agent in the chosen task folder", async (
   await expect
     .element(first.getByRole("menuitem", { name: "OpenCode", exact: true }))
     .toBeVisible();
+  await userEvent.keyboard("{End}");
+  await expect.element(first.getByRole("menuitem", { name: "Agent CLI settings…" })).toHaveFocus();
+  await userEvent.keyboard("{ArrowUp}");
+  await expect.element(first.getByRole("menuitem", { name: "Custom command" })).toHaveFocus();
   await userEvent.keyboard("{Escape}");
   expect(request).not.toHaveBeenCalled();
   await first.unmount();

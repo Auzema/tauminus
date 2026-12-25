@@ -564,8 +564,15 @@ host and shows none that it did not open.
   Always show launch warnings when applicable.
 - Groups: **Terminal** (the shells preflight found, the default marked),
   **Coding agents**, **Preview & settings**.
-- An agent that is not installed is disabled, with the reason and a link to
-  how to install it.
+- **Coding agents** lists the CLIs found on the selected computer or host.
+  Omit CLIs confirmed missing. If a CLI hasn't been checked or its check
+  failed or is unsupported, disable its row and explain why.
+- After the CLIs and any **Custom command**, show **Agent CLI settings…**
+  in muted text before **Create task worktree…**. Keep it even when the
+  list is empty, during a check and after a failed check. It opens **Agents & sessions**
+  for the same computer or host, where missing CLIs remain listed. Without a
+  settings store, disable it for the same reason as **Host settings**.
+  Project rows, phones and the task worktree picker use the same agent list.
 - Another shell can be chosen for the new session only. An agent starts in the
   project folder.
 - Opening a preview again selects the project's existing preview tab.

@@ -349,13 +349,11 @@ test("opens the launcher under New tab and starts the shell picked there", async
   expect(box!.y).toBeGreaterThanOrEqual(below!.y + below!.height);
   await expect(launcher.getByRole("group", { name: "Terminal" })).toBeVisible();
   const agents = launcher.getByRole("group", { name: "Coding agents" });
-  // This computer is checked for agents on the first New tab: the ones
-  // found, then the ones missing behind one row, then the task worktree
-  // entry (#746).
+  // This computer is checked for agents on the first New tab.
   await expect(agents.getByRole("menuitem")).toHaveText([
     /^Codex/u,
     /^OpenCode/u,
-    /^2 more agents not installed/u,
+    /^Agent CLI settings…/u,
     /^Create task worktree…/u,
   ]);
   await expect(

@@ -22,6 +22,11 @@ and this project adheres to
   - On Windows a terminal still ends with the app
     ([#1143](https://github.com/KKloudTarus/tauminus/issues/1143)).
 
+### Changed
+
+- **New tab** hides missing agent CLIs. Choose **Agent CLI settings…** to see
+  the full list or rescan the selected computer or host.
+
 ### Security
 
 - YOLO starts the exact program you granted, such as Codex's native binary,
