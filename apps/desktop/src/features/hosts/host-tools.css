@@ -51,13 +51,12 @@
 /* The hidden picker still sizes the header when controls wrap. */
 .tm-host-tools-target:has(> .tm-ht-context) {
   position: relative;
+  visibility: hidden;
 }
 .tm-ht-context {
   position: absolute;
+  visibility: visible;
   font-size: var(--tm-fs-sm);
-}
-.tm-ht-context ~ * {
-  visibility: hidden;
 }
 .tm-host-tools-target label,
 .tm-host-tools-pick {

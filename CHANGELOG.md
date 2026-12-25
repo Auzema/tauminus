@@ -56,6 +56,8 @@ and this project adheres to
 
 ### Fixed
 
+- Changing how a long **Agents** list is grouped no longer stutters
+  ([#1028](https://github.com/KKloudTarus/tauminus/issues/1028)).
 - Reloading the window no longer ends the terminals in it. Each tab shows its
   running session again, with its screen, title, folder and command blocks.
   The scrollback above the screen comes back only in a terminal that is kept.
