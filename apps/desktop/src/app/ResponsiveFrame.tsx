@@ -150,7 +150,10 @@ function PhoneWorkspace({
     previousScreen.current = screen;
   }, [screen]);
   const dismiss = () => go("Terminal");
-  const open = useOpenRow(shell, dismiss);
+  const open = useOpenRow(shell, () => {
+    // A session found late leaves alone a screen gone to since the pick.
+    if (previousScreen.current === "Agents") dismiss();
+  });
   const openRun = useOpenRun(shell, dismiss);
   const inspectorOverlay = frame.inspectorOverlay !== undefined && (
     <Sheet side="right" label="Inspector" onClose={() => frame.onCloseInspectorOverlay?.()}>

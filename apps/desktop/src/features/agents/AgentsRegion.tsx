@@ -154,11 +154,15 @@ export function labelsOf(hosts: HostsState, projects: ProjectsSnapshot): Labels 
   };
 }
 
+/** The dialogs, sheets and flyouts open now. */
+const overlays = () => Array.from(document.querySelectorAll('dialog[open], [role="dialog"]'));
+
 /**
  * Opens a row: shows the tab whose pane holds the agent, also when the agent
  * ended or its host is not connected, and focuses that pane. An agent with no
  * pane gets a tab on its running session. `dismiss` runs once the agent is
- * shown. `accept` is asked first and may refuse.
+ * shown, unless a dialog opened while its session was looked for. `accept` is
+ * asked first and may refuse.
  */
 export function useOpenRow(shell: Workbench, dismiss: () => void) {
   return useCallback(
@@ -168,8 +172,10 @@ export function useOpenRow(shell: Workbench, dismiss: () => void) {
         dismiss();
         return;
       }
+      const asked = new Set(overlays());
       void shell.savedWorkspaces.reopenAgent(row.key).then((shown) => {
-        if (shown) dismiss();
+        // `dismiss` must not close a surface other than the one that asked.
+        if (shown && overlays().every((one) => asked.has(one))) dismiss();
       });
     },
     [dismiss, shell],

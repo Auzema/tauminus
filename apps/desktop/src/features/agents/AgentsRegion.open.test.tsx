@@ -1517,12 +1517,12 @@ class Listed {
 }
 
 /** A page with a Codex session, "session-1", that no pane shows. */
-async function paneless(options: SetupOptions = {}) {
+async function paneless({ width, ...options }: SetupOptions & { width?: number } = {}) {
   const backend = new Listed();
   const made = await setup({ ...options, sessions: backend.client });
   const key = made.agents.openPlain(codex);
   backend.live.push(running("session-1", key));
-  await show(made.app);
+  await show(made.app, width);
   backend.lists = 0;
   const toasts: string[] = [];
   made.app.onToast((message) => toasts.push(message));
@@ -1779,8 +1779,9 @@ describe("opening a row whose agent has no pane", () => {
     const tabs = app.workspace.getSnapshot().tabs.length;
     backend.lists = 0;
     await codexRow().click();
-    await waitFor(() => expect(backend.lists).toBe(1));
     await settle();
+    // The list is read once that pane has its answer.
+    expect(backend.lists).toBe(0);
     expect(app.workspace.getSnapshot().tabs).toHaveLength(tabs);
     release();
     await waitFor(() => expect(app.workspace.activeTab?.id).toBe(agentTab));
@@ -1812,6 +1813,131 @@ describe("opening a row whose agent has no pane", () => {
       expect(toasts).toEqual([]);
     },
   );
+
+  it("goes by the sessions there are once a pane still opening has its answer", async () => {
+    const backend = new Listed();
+    let release!: () => void;
+    const answered = new Promise<void>((resolve) => (release = resolve));
+    const { app, agents } = await setup({
+      sessions: {
+        ...backend.client,
+        open: async (spec, size, events) => {
+          const session = await fakeSessions.open(spec, size, events);
+          if (spec.kind === "plain-agent") await answered;
+          return session;
+        },
+      },
+    });
+    backend.live.push(running("session-1", agents.openPlain(startRequest)));
+    await show(app);
+    expect(app.tabs.openPlainAgent(codex, "Codex", "This computer").ok).toBe(true);
+    await waitFor(() => expect(agents.rows()).toHaveLength(2));
+    leave(app);
+    const tabs = app.workspace.getSnapshot().tabs.length;
+    const toasts: string[] = [];
+    app.onToast((message) => toasts.push(message));
+    await rowButton(/^Claude Code\./u).click();
+    await settle();
+    // The agent ends while the other pane still opens.
+    backend.live.splice(0);
+    release();
+    await waitFor(() => expect(toasts).toEqual([CLOSED]));
+    expect(app.workspace.getSnapshot().tabs).toHaveLength(tabs);
+    expect(backend.attached).toEqual([]);
+  });
+
+  it("takes a pick made after a workspace switch as its own", async () => {
+    const store = fakeWorkspace();
+    await store.saveNamed("Empty", { tabs: [], activeTab: null });
+    const { app, backend, toasts } = await paneless({ store });
+    const releaseOld = backend.hold();
+    await codexRow().click();
+    await waitFor(() => expect(backend.lists).toBe(1));
+    app.savedWorkspaces.setWorkspaceAction("open");
+    const [empty] = await store.listNamed();
+    expect(await app.savedWorkspaces.openNamedWorkspace(empty!.id)).toBe(true);
+    app.savedWorkspaces.setWorkspaceAction(undefined);
+    const tabs = app.workspace.getSnapshot().tabs.length;
+    const releaseNew = backend.hold();
+    await codexRow().click();
+    await waitFor(() => expect(backend.lists).toBe(2));
+    releaseOld();
+    await settle();
+    // The old pick is done; the new one still takes a second click as its own.
+    await codexRow().click();
+    await settle();
+    expect(backend.lists).toBe(2);
+    releaseNew();
+    await waitFor(() => expect(backend.attached).toEqual(["session-1"]));
+    expect(app.workspace.getSnapshot().tabs).toHaveLength(tabs + 1);
+    expect(toasts).toEqual([]);
+  });
+
+  it("leaves a palette opened since the pick open", async () => {
+    const { app, backend } = await paneless();
+    const release = backend.hold();
+    app.setPaletteOpen(true);
+    await page.getByRole("combobox").fill("codex");
+    await page.getByRole("option", { name: /^Codex/u }).click();
+    await expect.element(page.getByRole("combobox")).not.toBeInTheDocument();
+    await waitFor(() => expect(backend.lists).toBe(1));
+    app.setPaletteOpen(true);
+    await expect.element(page.getByRole("combobox")).toBeVisible();
+    release();
+    await waitFor(() => expect(backend.attached).toEqual(["session-1"]));
+    await settle();
+    expect(app.getState().paletteOpen).toBe(true);
+  });
+
+  it.each([
+    ["closes the sidebar sheet it was picked from", false],
+    ["leaves a sidebar sheet opened since the pick open", true],
+  ] as const)("%s", async (_, reopened) => {
+    const { app, backend } = await paneless({ width: 540 });
+    const openAnother = async () => {
+      app.windowLayout.setNavSheet(false);
+      await expect.element(codexRow()).not.toBeInTheDocument();
+      app.windowLayout.setNavSheet(true);
+      await expect.element(codexRow()).toBeVisible();
+    };
+    const release = backend.hold();
+    app.windowLayout.setNavSheet(true);
+    await codexRow().click();
+    await waitFor(() => expect(backend.lists).toBe(1));
+    if (reopened) await openAnother();
+    release();
+    await waitFor(() => expect(backend.attached).toEqual(["session-1"]));
+    await settle();
+    expect(app.getState().navSheet).toBe(reopened);
+  });
+
+  it.each([
+    ["goes from the phone's Agents screen to the agent", "Agents", "Terminal"],
+    ["leaves the phone screen gone to since the pick", "More", "More"],
+  ] as const)("%s", async (_, then, shown) => {
+    const original = { width: window.innerWidth, height: window.innerHeight };
+    try {
+      await page.viewport(390, 844);
+      const { backend } = await paneless({ width: 390 });
+      const views = page.getByRole("navigation", { name: "Workspace views" });
+      const view = (name: string) =>
+        views.getByRole("button", { name: new RegExp(`^${name}`, "u") });
+      await view("Agents").click();
+      const release = backend.hold();
+      await page
+        .getByRole("main", { name: "Agents" })
+        .getByRole("button", { name: /^Codex\./u })
+        .click();
+      await waitFor(() => expect(backend.lists).toBe(1));
+      if (then !== "Agents") await view(then).click();
+      release();
+      await waitFor(() => expect(backend.attached).toEqual(["session-1"]));
+      await settle();
+      await expect.element(view(shown)).toHaveAttribute("aria-current", "page");
+    } finally {
+      await page.viewport(original.width, original.height);
+    }
+  });
 
   it("shows why the tab was refused", async () => {
     const { app, backend, toasts, tabs, before } = await paneless();

@@ -1203,7 +1203,8 @@ export class SavedWorkspaces {
    * starts a process. False when it could not; the toast says why.
    */
   reopenAgent(key: AgentKeyView): Promise<boolean> {
-    const id = agentKeyId(key);
+    // A request belongs to its layout: a pick after a switch does not join it.
+    const id = `${this.#layout} ${agentKeyId(key)}`;
     let opening = this.#reopening.get(id);
     if (!opening) {
       opening = this.#reopenAgent(key).finally(() => this.#reopening.delete(id));
@@ -1216,8 +1217,8 @@ export class SavedWorkspaces {
     const layout = this.#layout;
     let list: readonly LiveSessionView[];
     try {
-      list = (await this.#sessions.list?.()) ?? [];
-      // A pane still opening an agent there does not know its key yet.
+      // A pane still opening an agent there does not know its key yet. The list
+      // is read after it, so an agent that ended meanwhile is not taken to run.
       await Promise.all(
         this.#creating()
           .filter(({ spec }) => {
@@ -1225,6 +1226,7 @@ export class SavedWorkspaces {
           })
           .map((terminal) => terminal.waitForOpenOrPrompt()),
       );
+      list = (await this.#sessions.list?.()) ?? [];
     } catch (error) {
       if (layout === this.#layout) this.#app.toast(messageOf(error), { kind: "error" });
       return false;

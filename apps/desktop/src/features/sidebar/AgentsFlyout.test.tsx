@@ -225,6 +225,8 @@ describe("Rail Agents button and badge", () => {
   });
 });
 
+const done = async () => {};
+
 describe("opening a row from the Agents flyout", () => {
   it("keeps a session accessible when Settings turns off pinning to the sidebar", async () => {
     const { app, agents, key, tabId } = await hostRow();
@@ -287,9 +289,14 @@ describe("opening a row from the Agents flyout", () => {
         : new Promise<LiveSessionView[]>((resolve, reject) => {
             answer = (result) => (result instanceof Error ? reject(result) : resolve(result));
           });
+    const attached: string[] = [];
+    const attach: NonNullable<SessionClient["attach"]> = async (id) => {
+      attached.push(id);
+      return { id, write: done, writeBytes: done, resize: done, acknowledge: done, close: done };
+    };
     const { app, agents } = await setup({
       hostProject: false,
-      sessions: { ...fakeSessions, list },
+      sessions: { ...fakeSessions, list, attach },
     });
     held = true;
     const key = agents.openPlain(startRequest);
@@ -320,6 +327,7 @@ describe("opening a row from the Agents flyout", () => {
     await vi.waitFor(() => expect(flyoutEl()).toBeNull());
     off();
     expect(app.workspace.activeTab?.kind).toBe("agent");
+    await vi.waitFor(() => expect(attached).toEqual(["session-1"]));
   });
 
   it("shows a row's menu button on hover or focus, as the reference does", async () => {
