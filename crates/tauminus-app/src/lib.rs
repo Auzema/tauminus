@@ -40,6 +40,7 @@ mod local;
 mod mosh;
 pub mod notify;
 pub mod observer;
+pub mod pane_status;
 pub mod ports;
 pub mod preflight;
 mod preview;

@@ -3,7 +3,7 @@
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use tauminus_domain::agent_status::{Activity, InputKind, ScreenReport, Stamp};
+use tauminus_domain::agent_status::{Activity, HookReport, InputKind, ScreenReport, Stamp};
 use tauminus_domain::osc_status::StatusState;
 use tauminus_domain::{HostId, RuntimeId, RuntimeInstance, SessionKind, SessionMeta};
 use tokio::sync::mpsc;
@@ -1616,6 +1616,7 @@ mod streams {
             agent: &str,
             _size: TerminalSize,
             signals: mpsc::Sender<PaneSignal>,
+            _status: Arc<crate::pane_status::PaneStatus>,
         ) -> Arc<dyn OutputTap> {
             self.watched
                 .lock()
@@ -2485,4 +2486,53 @@ async fn current_question_text_and_time_follow_the_accepted_request() {
     );
     reports(&world, 1, 6, StatusState::Working);
     assert_eq!(row(&world.agents, &key).question, None);
+}
+
+/// The hook still says Needs input while OSC 7501 moved on (#1181): Send
+/// text is refused, with no prompt to confirm, until an OSC 7501 `working`.
+#[tokio::test]
+async fn a_question_only_the_hook_still_holds_is_refused_with_no_confirmation() {
+    let world = world();
+    let (id, _events) = open_gate_stream(&world, true);
+    started(&world, &host("web"), id.get());
+    evidence(
+        &world,
+        id.get(),
+        Evidence::Hook(stamp(1), HookReport::Working),
+    );
+    evidence(
+        &world,
+        id.get(),
+        Evidence::Hook(
+            stamp(2),
+            HookReport::NeedsInput(Some(InputKind::Permission)),
+        ),
+    );
+    reports(&world, id.get(), 1, StatusState::Idle);
+    for refused in [
+        world.agents.gate_user_send(id),
+        world.agents.gate_context_send(id),
+    ] {
+        let refused = refused.unwrap_err();
+        assert_eq!(refused.skip.refusal, Refusal::NeedsInput);
+        assert!(refused.confirmation.is_none());
+    }
+    assert!(world.agents.gate_input(id, None).is_err());
+    reports(&world, id.get(), 2, StatusState::Working);
+    assert!(world.agents.gate_user_send(id).is_ok());
+    assert!(world.agents.gate_input(id, None).is_err());
+}
+
+/// Dropped OSC 7501 changes mark the state until the next report.
+#[tokio::test]
+async fn lost_reports_mark_a_gap_until_the_next_report() {
+    let world = world();
+    let (id, _events) = open_gate_stream(&world, true);
+    let key = started(&world, &host("web"), id.get());
+    reports(&world, id.get(), 1, StatusState::Working);
+    world.agents.pane(id, &PaneSignal::ReportsLost).unwrap();
+    let state = row(&world.agents, &key).state;
+    assert_eq!(state.stale_source(), Some(Source::Osc7501));
+    reports(&world, id.get(), 2, StatusState::Done);
+    assert!(!row(&world.agents, &key).state.is_stale());
 }

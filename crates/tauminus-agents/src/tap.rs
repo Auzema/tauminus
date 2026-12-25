@@ -12,11 +12,16 @@
 //! when nothing more comes, from a wake-up once it has read the queue. It
 //! then sends [`PaneSignal::Gap`] and starts a blank screen. Memory per
 //! pane: the queue, plus one [`PaneScreen`].
+//!
+//! OSC 7501 does not come through the queue: the session's scanner keeps the
+//! reports in its [`PaneStatus`], and the worker drains the ordered changes
+//! from there, so output the tap drops loses no report.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use tauminus_app::pane_status::PaneStatus;
 use tauminus_app::ports::{OutputTap, PaneSignal, ScreenModel};
 use tauminus_domain::agent_status::HostTime;
 use tauminus_domain::{HostRef, TerminalSize};
@@ -111,8 +116,9 @@ impl ScreenModel for AgentScreens {
         agent: &str,
         size: TerminalSize,
         signals: mpsc::Sender<PaneSignal>,
+        status: Arc<PaneStatus>,
     ) -> Arc<dyn OutputTap> {
-        self.open(host, agent, size, signals)
+        self.open(host, agent, size, signals, status)
     }
 }
 
@@ -123,6 +129,7 @@ impl AgentScreens {
         agent: &str,
         size: TerminalSize,
         signals: mpsc::Sender<PaneSignal>,
+        status: Arc<PaneStatus>,
     ) -> Arc<PaneTap> {
         let (queue, messages) = mpsc::channel(QUEUE_MESSAGES);
         let shared = Arc::new(Shared {
@@ -134,7 +141,10 @@ impl AgentScreens {
             }),
             wake: Notify::new(),
         });
+        // Another program's reports in this pane are not the agent's.
+        status.records().expect(agent);
         let worker = Worker {
+            status,
             pane: PaneScreen::new(size, agent, Arc::clone(&self.sequence)),
             host: host.clone(),
             agent: agent.to_owned(),
@@ -259,6 +269,8 @@ impl OutputTap for PaneTap {
 }
 
 struct Worker {
+    /// The session's records.
+    status: Arc<PaneStatus>,
     pane: PaneScreen,
     host: HostRef,
     agent: String,
@@ -287,11 +299,20 @@ impl Worker {
                         return;
                     }
                 }
+                // Before the queue, so a flood of output holds no report.
+                // Each drain is bounded.
+                () = self.status.changed() => {
+                    self.take_reports(&mut out);
+                    if !self.send(&mut out).await {
+                        return;
+                    }
+                }
                 message = self.messages.recv() => {
                     let Some(message) = message else {
                         // Closed and read to the end: a loss after the
                         // last message still gets its gap.
                         self.claim_loss(&mut out);
+                        self.take_reports(&mut out);
                         self.send(&mut out).await;
                         break;
                     };
@@ -318,6 +339,11 @@ impl Worker {
             }
         }
         debug!(agent = %self.agent, "agent pane watch ended");
+    }
+
+    fn take_reports(&mut self, out: &mut Vec<PaneSignal>) {
+        let changes = self.status.records().drain();
+        self.pane.report(changes, out);
     }
 
     /// Sends `out`; false when the consumer is gone.

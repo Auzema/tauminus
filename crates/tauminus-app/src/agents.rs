@@ -710,6 +710,7 @@ impl AgentSessions {
                 }
                 PaneSignal::Question { evidence, .. } => record.state.apply(*evidence),
                 PaneSignal::Gap => record.state.mark_gap(Source::Screen),
+                PaneSignal::ReportsLost => record.state.mark_gap(Source::Osc7501),
             };
             if record
                 .question
@@ -1145,9 +1146,11 @@ impl AgentSessions {
             agent_gate::check(&state)
         }
         .err();
+        // A prompt to confirm is one the status shows, not one only the last
+        // hook report still names.
         let prompt_source = state
             .source()
-            .filter(|_| !state.is_stale() && reason == Some(Refusal::NeedsInput));
+            .filter(|_| !state.is_stale() && agent_gate::check(&state) == Err(Refusal::NeedsInput));
         let Some(source) = prompt_source else {
             book.prompt_tickets.remove(&id);
             return if confirmed.is_some() {
@@ -1394,7 +1397,11 @@ impl AgentSessions {
             .and_then(|record| record.cli)
             .map_or("unknown", AgentCli::id);
         let (signals, mut heard) = tokio::sync::mpsc::channel(64);
-        let tap = screens.watch(&key.host, agent, size, signals);
+        let Ok(status) = self.sessions.status(session) else {
+            self.stream_ended(session);
+            return Err(AgentError::NotFound);
+        };
+        let tap = screens.watch(&key.host, agent, size, signals, status);
         if self
             .sessions
             .set_tap(session, TapKind::Agent, Some(tap))

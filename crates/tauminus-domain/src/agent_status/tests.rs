@@ -431,7 +431,7 @@ fn needs_input_without_a_kind_shows_no_kind() {
 }
 
 #[test]
-fn a_live_higher_source_wins_and_the_lower_report_is_kept_for_explain() {
+fn a_live_osc_7501_moves_the_activity_and_the_hooks_transition_is_kept_for_explain() {
     let needs = run(
         start(),
         &[
@@ -441,28 +441,43 @@ fn a_live_higher_source_wins_and_the_lower_report_is_kept_for_explain() {
     );
     // Claude Code after a denied permission: no hook, OSC 7501 says idle.
     let denied = apply(needs, osc(1, StatusState::Idle));
-    assert_eq!(denied.activity(), Activity::NeedsInput);
-    assert_eq!(denied.result(), None);
-    assert_eq!(denied.outranked(), Some(osc(1, StatusState::Idle)));
-    assert_eq!(denied.changed_at(), needs.changed_at());
-    assert_eq!(denied.confirmed_at(), needs.confirmed_at());
+    assert_eq!(denied.activity(), Activity::Idle);
+    assert_eq!(denied.result(), Some(TurnResult::Unconfirmed));
+    assert_eq!(denied.source(), Some(Source::Osc7501));
+    assert_eq!(denied.outranked(), None);
 
-    // Screen rules lose to the hook as well.
-    let screened = apply(denied, screen(1, ScreenReport::Idle));
-    assert_eq!(screened.activity(), Activity::NeedsInput);
-    assert_eq!(screened.outranked(), Some(screen(1, ScreenReport::Idle)));
+    // Screen rules lose to OSC 7501.
+    let screened = apply(denied, screen(1, ScreenReport::Working));
+    assert_eq!(screened.activity(), Activity::Idle);
+    assert_eq!(screened.outranked(), Some(screen(1, ScreenReport::Working)));
 
-    // The next hook event ends the disagreement.
-    let next = apply(screened, hook(3, HookReport::Working));
+    // So do a hook's Working and Needs input.
+    for report in [
+        HookReport::Working,
+        HookReport::NeedsInput(Some(InputKind::Question)),
+    ] {
+        let hooked = apply(screened, hook(3, report));
+        assert_eq!(hooked.activity(), Activity::Idle, "{report:?}");
+        assert_eq!(hooked.result(), denied.result());
+        assert_eq!(hooked.outranked(), Some(hook(3, report)));
+        assert_eq!(hooked.disagreement(), Some(hook(3, report)));
+        assert_eq!(hooked.changed_at(), denied.changed_at());
+        assert_eq!(hooked.confirmed_at(), denied.confirmed_at());
+        // Each source's transition is readable apart from the activity.
+        assert_eq!(hooked.hook_report(), Some(report));
+        assert_eq!(hooked.osc_report(), Some(StatusState::Idle));
+    }
+    let hooked = apply(screened, hook(3, HookReport::Working));
+
+    // The next OSC 7501 report ends the disagreement.
+    let next = apply(hooked, osc(2, StatusState::Working));
     assert_eq!(next.activity(), Activity::Working);
     assert_eq!(next.outranked(), None);
-
-    // A lower report that agrees is no disagreement.
-    let agrees = apply(next, osc(2, StatusState::Working));
+    // A hook that agrees is no disagreement.
+    let agrees = apply(next, hook(4, HookReport::Working));
     assert_eq!(agrees.outranked(), None);
-    assert_eq!(agrees.source(), Some(Source::Hook));
+    assert_eq!(agrees.source(), Some(Source::Osc7501));
 }
-
 #[test]
 fn a_higher_source_takes_over_from_a_lower_one() {
     let state = run(
@@ -566,7 +581,7 @@ fn a_late_hook_line_after_a_clean_exit_keeps_the_exit_rules() {
 }
 
 #[test]
-fn clear_and_session_end_release_only_their_source() {
+fn a_clear_of_a_live_osc_7501_moves_the_activity_and_releases_only_it() {
     let osc_working = run(start(), &[osc(1, StatusState::Working)]);
     let screen_lost = apply(osc_working, screen(1, ScreenReport::Idle));
     assert_eq!(screen_lost.activity(), Activity::Working);
@@ -586,27 +601,31 @@ fn clear_and_session_end_release_only_their_source() {
     assert_eq!(reset.source(), Some(Source::Screen));
     assert_eq!(reset.outranked(), None);
 
-    // OSC 7501 clear under a live hook releases OSC 7501 and nothing else.
-    let hook_working = run(
+    // Under a live hook the clear still moves the activity, and releases
+    // OSC 7501 and nothing else: the hook moves it again.
+    let both = run(
         start(),
-        &[osc(1, StatusState::Idle), hook(1, HookReport::Working)],
+        &[osc(1, StatusState::Working), hook(1, HookReport::Working)],
     );
-    let quiet = apply(hook_working, osc(2, StatusState::Clear));
-    assert_eq!(quiet.activity(), Activity::Working);
-    assert_eq!(quiet.outranked(), None);
-    assert_eq!(quiet.live & Source::Osc7501.bit(), 0);
+    let withdrawn = apply(both, osc(2, StatusState::Clear));
+    assert_eq!(withdrawn.activity(), Activity::Unknown);
+    assert_eq!(withdrawn.outranked(), None);
+    assert_eq!(withdrawn.live, Source::Hook.bit());
+    assert_eq!(
+        apply(withdrawn, hook(2, HookReport::Working)).activity(),
+        Activity::Working
+    );
 
     // A hook session end in a turn ends it Unconfirmed and releases the hook.
-    let ended = apply(hook_working, hook(2, HookReport::SessionEnded));
+    let ended = apply(both, hook(2, HookReport::SessionEnded));
     assert_eq!(ended.activity(), Activity::Unknown);
     assert_eq!(ended.result(), Some(TurnResult::Unconfirmed));
-    // OSC 7501 is still live, so it now holds over a screen rule.
+    // OSC 7501 is still live, so it holds over a screen rule.
     let screened = apply(ended, screen(1, ScreenReport::Idle));
     assert_eq!(screened.activity(), Activity::Unknown);
     let next = apply(screened, osc(2, StatusState::Idle));
     assert_eq!(next.activity(), Activity::Idle);
 }
-
 #[test]
 fn weak_evidence_only_suggests_needs_input() {
     let suggested = apply(start(), weak(1));
@@ -688,7 +707,7 @@ fn an_osc_clear_in_a_turn_ends_it_unconfirmed() {
 }
 
 #[test]
-fn a_gap_mark_survives_reports_that_do_not_hold() {
+fn a_gap_mark_survives_reports_that_do_not_hold_and_ends_when_osc_7501_holds() {
     let working = run(start(), &[hook(1, HookReport::Working)]);
     let gap = working.mark_gap(Source::Hook);
     assert!(gap.is_stale());
@@ -718,8 +737,11 @@ fn a_gap_mark_survives_reports_that_do_not_hold() {
     assert_eq!(lost.stale_source(), None);
     assert!(apply(lost, weak(1)).is_stale());
     assert!(apply(lost, screen(1, ScreenReport::Working)).is_stale());
-    assert!(apply(lost, osc(1, StatusState::Working)).is_stale());
     assert!(!apply(lost, hook(2, HookReport::Working)).is_stale());
+    // OSC 7501 holds over the hook, and then the hook's Working does not.
+    let osc_live = apply(lost, osc(1, StatusState::Working));
+    assert!(!osc_live.is_stale());
+    assert!(apply(osc_live.mark_stale(), hook(2, HookReport::Working)).is_stale());
 }
 
 /// Spec 2.2 and 2.5: the exit cause decides how a turn in progress ends.
@@ -895,77 +917,70 @@ fn an_osc_report_with_no_prompt_on_screen_still_sets_the_status() {
 }
 
 #[test]
-fn a_live_hook_keeps_its_precedence_over_the_screen_prompt() {
+fn the_screen_prompt_also_wins_over_a_live_hook() {
     let prompt = ScreenReport::NeedsInput(Some(InputKind::Permission));
-    // The hook says Working while the screen shows a prompt: the hook is not
-    // stream evidence, so it holds (rule 2).
+    // A hook no longer holds the activity, so the screen has to guard it.
     let state = run(start(), &[hook(1, HookReport::Working), screen(1, prompt)]);
-    assert_eq!(state.activity(), Activity::Working);
-    let after_forgery = apply(state, osc(1, StatusState::Idle));
-    assert_eq!(after_forgery.activity(), Activity::Working);
+    assert_eq!(state.activity(), Activity::NeedsInput);
+    assert_eq!(state.input_kind(), Some(InputKind::Permission));
+    let forged = apply(state, osc(1, StatusState::Working));
+    assert_eq!(forged.activity(), Activity::NeedsInput);
+    // After the approval the screen shows the prompt no more.
+    let approved = apply(forged, screen(2, ScreenReport::Working));
+    assert_eq!(approved.activity(), Activity::Working);
 }
-
 #[test]
-fn a_lower_source_gives_the_kind_the_holder_did_not() {
+fn an_outranked_source_gives_the_kind_the_holder_did_not() {
     let needs = run(
         start(),
         &[
-            hook(1, HookReport::Working),
-            hook(2, HookReport::NeedsInput(None)),
+            osc(1, StatusState::Working),
+            osc(2, StatusState::Blocked(None)),
         ],
     );
     let kind = apply(
         needs,
-        osc(1, StatusState::Blocked(Some(InputKind::Permission))),
+        hook(1, HookReport::NeedsInput(Some(InputKind::Permission))),
     );
     assert_eq!(kind.activity(), Activity::NeedsInput);
     assert_eq!(kind.input_kind(), Some(InputKind::Permission));
     assert_eq!(kind.outranked(), None);
     // The holder keeps the kind in the same wait.
-    let repeat = apply(kind, hook(3, HookReport::NeedsInput(None)));
+    let repeat = apply(kind, osc(3, StatusState::Blocked(None)));
     assert_eq!(repeat.input_kind(), Some(InputKind::Permission));
-    // A lower kind never replaces one the holder gave.
+    // An outranked kind never replaces one the holder gave.
     let question = run(
         start(),
         &[
-            hook(1, HookReport::Working),
-            hook(2, HookReport::NeedsInput(Some(InputKind::Question))),
-            osc(1, StatusState::Blocked(Some(InputKind::Permission))),
+            osc(1, StatusState::Blocked(Some(InputKind::Question))),
+            hook(1, HookReport::NeedsInput(Some(InputKind::Permission))),
         ],
     );
     assert_eq!(question.input_kind(), Some(InputKind::Question));
     assert_eq!(
         question.outranked(),
-        Some(osc(1, StatusState::Blocked(Some(InputKind::Permission))))
+        Some(hook(1, HookReport::NeedsInput(Some(InputKind::Permission))))
     );
 }
-
 #[test]
-fn a_lower_source_that_comes_to_agree_ends_its_disagreement() {
-    let needs = run(
-        start(),
-        &[
-            hook(1, HookReport::Working),
-            hook(2, HookReport::NeedsInput(Some(InputKind::Permission))),
-            osc(1, StatusState::Idle),
-        ],
-    );
-    assert_eq!(needs.outranked(), Some(osc(1, StatusState::Idle)));
+fn a_hook_that_comes_to_agree_with_osc_7501_ends_its_disagreement() {
+    let blocked = StatusState::Blocked(Some(InputKind::Permission));
+    let needs = run(start(), &[osc(1, blocked), hook(1, HookReport::Working)]);
+    assert_eq!(needs.outranked(), Some(hook(1, HookReport::Working)));
     let agrees = apply(
         needs,
-        osc(2, StatusState::Blocked(Some(InputKind::Permission))),
+        hook(2, HookReport::NeedsInput(Some(InputKind::Permission))),
     );
     assert_eq!(agrees.outranked(), None);
-    assert_eq!(agrees.source(), Some(Source::Hook));
+    assert_eq!(agrees.source(), Some(Source::Osc7501));
 
     // Another source that agrees says nothing of the one that disagrees.
     let screened = apply(needs, screen(1, ScreenReport::NeedsInput(None)));
-    assert_eq!(screened.outranked(), Some(osc(1, StatusState::Idle)));
-    // A withdrawn record ends its disagreement.
+    assert_eq!(screened.outranked(), Some(hook(1, HookReport::Working)));
+    // A withdrawn record leaves nothing for the hook to disagree with.
     let cleared = apply(needs, osc(2, StatusState::Clear));
     assert_eq!(cleared.outranked(), None);
 }
-
 #[test]
 fn a_turn_end_while_stale_is_a_new_result() {
     let done = run(
@@ -1275,12 +1290,19 @@ fn a_bell_then_idle_or_a_release_ends_no_turn() {
 
 #[test]
 fn a_real_turn_with_a_bell_still_ends_interrupted() {
-    // Evidence from a status source makes the suggested Needs input a turn.
+    // A turn starts at Working: a bell and the prompt it rang for are none.
+    let asked = [
+        weak(1),
+        screen(1, ScreenReport::NeedsInput(None)),
+        process(2, CRASHED),
+    ];
+    assert_eq!(run(start(), &asked).result(), None);
     let confirmed = run(
         start(),
         &[
+            screen(1, ScreenReport::Working),
             weak(1),
-            screen(1, ScreenReport::NeedsInput(None)),
+            screen(2, ScreenReport::NeedsInput(None)),
             process(2, CRASHED),
         ],
     );
@@ -1331,7 +1353,8 @@ fn a_late_turn_end_while_stale_is_a_new_result() {
 fn explain_status_retains_the_confirmation_and_the_later_lower_report_separately() {
     let first = hook(1, HookReport::Working);
     let repeat = hook(2, HookReport::Working);
-    let waiting = screen(3, ScreenReport::NeedsInput(Some(InputKind::Permission)));
+    // Not a prompt: a prompt on the screen wins over a hook (rule 8).
+    let waiting = screen(3, ScreenReport::Idle);
     let state = run(start(), &[first, repeat, waiting]).mark_stale();
     assert_eq!(state.activity(), Activity::Working);
     assert_eq!(state.confirmed_evidence(), Some(repeat));
@@ -1342,4 +1365,137 @@ fn explain_status_retains_the_confirmation_and_the_later_lower_report_separately
     let refreshed = apply(state, hook(4, HookReport::Working));
     assert!(refreshed.outranked().is_none());
     assert!(!refreshed.is_stale());
+}
+
+/// Rule 8: a trust question before any work is no turn, whatever asks it and
+/// however it ends.
+#[test]
+fn a_needs_input_before_any_working_is_no_turn() {
+    let asked = [
+        osc(1, StatusState::Blocked(Some(InputKind::Permission))),
+        screen(1, ScreenReport::NeedsInput(None)),
+        hook(1, HookReport::NeedsInput(None)),
+    ];
+    for question in asked {
+        let state = apply(start(), question);
+        assert_eq!(state.activity(), Activity::NeedsInput);
+        let ends = [
+            (osc(2, StatusState::Idle), Activity::Idle),
+            (screen(2, ScreenReport::Idle), Activity::Idle),
+            (hook(2, HookReport::Idle), Activity::Idle),
+            (hook(2, HookReport::SessionEnded), Activity::Unknown),
+            (process(1, CRASHED), Activity::Unknown),
+        ];
+        for (end, activity) in ends {
+            // A lower source than the question's does not move the activity,
+            // and nor does a hook's Idle past OSC 7501.
+            let lower = end.source() < question.source() && end.source() != Source::Process;
+            let outranked = question.source() == Source::Osc7501
+                && matches!(end, Evidence::Hook(_, HookReport::Idle));
+            // A prompt the screen still shows wins over OSC 7501 and a hook
+            // (rule 8).
+            let shown = matches!(question, Evidence::Screen(..))
+                && matches!(end.source(), Source::Osc7501 | Source::Hook);
+            if lower || outranked || shown {
+                continue;
+            }
+            let after = apply(state, end);
+            assert_eq!(after.activity(), activity, "{question:?} {end:?}");
+            assert_eq!(after.result(), None, "{question:?} {end:?}");
+            assert_eq!(after.result_serial(), 0);
+        }
+    }
+    // The clear that answers Claude Code's trust question.
+    let cleared = run(
+        start(),
+        &[
+            osc(1, StatusState::Blocked(None)),
+            osc(2, StatusState::Clear),
+        ],
+    );
+    assert_eq!(cleared.activity(), Activity::Unknown);
+    assert_eq!(cleared.result(), None);
+    // The turn ran: a question in it leaves it one.
+    for end in [osc(3, StatusState::Idle), osc(3, StatusState::Clear)] {
+        let state = run(
+            start(),
+            &[
+                osc(1, StatusState::Working),
+                osc(2, StatusState::Blocked(None)),
+                end,
+            ],
+        );
+        assert_eq!(state.result(), Some(TurnResult::Unconfirmed), "{end:?}");
+    }
+}
+
+#[test]
+fn done_and_error_are_a_result_without_a_turn_and_twice_is_one() {
+    for (state, result) in [
+        (StatusState::Done, TurnResult::Completed),
+        (StatusState::Error, TurnResult::Failed),
+    ] {
+        let once = apply(start(), osc(1, state));
+        assert_eq!(once.result(), Some(result));
+        assert_eq!(once.result_serial(), 1);
+        let twice = apply(once, osc(2, state));
+        assert_eq!(twice.result_serial(), 1);
+        // The idle after it keeps the result.
+        let idle = apply(twice, osc(3, StatusState::Idle));
+        assert_eq!(idle.result(), Some(result));
+        assert_eq!(idle.result_serial(), 1);
+    }
+}
+
+#[test]
+fn a_hooks_turn_end_cancel_and_session_end_act_over_a_live_osc_7501() {
+    let working = run(start(), &[osc(1, StatusState::Working)]);
+    for (report, activity, result) in [
+        (
+            HookReport::TurnEnded(Outcome::Completed),
+            Activity::Idle,
+            TurnResult::Completed,
+        ),
+        (
+            HookReport::TurnEnded(Outcome::Failed),
+            Activity::Idle,
+            TurnResult::Failed,
+        ),
+        (HookReport::Cancelled, Activity::Idle, TurnResult::Cancelled),
+        (
+            HookReport::SessionEnded,
+            Activity::Unknown,
+            TurnResult::Unconfirmed,
+        ),
+    ] {
+        let ended = apply(working, hook(1, report));
+        assert_eq!(ended.activity(), activity, "{report:?}");
+        assert_eq!(ended.result(), Some(result), "{report:?}");
+        assert_eq!(ended.source(), Some(Source::Hook), "{report:?}");
+    }
+    // A hook Idle ends nothing: OSC 7501 says the turn runs.
+    let idle = apply(working, hook(1, HookReport::Idle));
+    assert_eq!(idle.activity(), Activity::Working);
+    assert_eq!(idle.result(), None);
+}
+
+#[test]
+fn late_lines_after_the_exit_follow_the_same_rule() {
+    let exited = run(
+        start(),
+        &[
+            hook(1, HookReport::Working),
+            osc(1, StatusState::Working),
+            osc(2, StatusState::Done),
+            process(1, CLEAN),
+        ],
+    );
+    assert_eq!(exited.result(), Some(TurnResult::Completed));
+    // A late hook Working would not have moved the activity either.
+    let working = apply(exited, hook(2, HookReport::Working));
+    assert_eq!(working.result(), Some(TurnResult::Completed));
+    let failed = apply(working, hook(3, HookReport::TurnEnded(Outcome::Failed)));
+    assert_eq!(failed.result(), Some(TurnResult::Failed));
+    let late = apply(exited, osc(3, StatusState::Error));
+    assert_eq!(late.result(), Some(TurnResult::Failed));
 }

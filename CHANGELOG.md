@@ -10,6 +10,13 @@ and this project adheres to
 
 ### Added
 
+- A `claude`, `codex` or `opencode` typed into a local terminal shows in its
+  row whether it works, waits for you or finished, with no setup and no hooks.
+  The terminal now answers the OSC 7501 status query Claude Code asks when it
+  starts. A report is applied over a hook's, a question before any work (a
+  folder trust prompt) leaves no result, and **Send text** stays refused while
+  a hook says the agent waits
+  ([#1181](https://github.com/KKloudTarus/tauminus/issues/1181)).
 - Terminals and agents go on when Tauminus quits, crashes or updates, on macOS
   and Linux ([ADR 0053](docs/adr/0053-session-holders.md)). They come back in
   their tabs with their screen, colours and scrollback, and with what was

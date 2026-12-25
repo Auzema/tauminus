@@ -4333,3 +4333,147 @@ async fn an_observed_pane_feeds_the_observer() {
         Ok(Lifecycle::Ended { session: id })
     );
 }
+
+/// The kinds of terminal the query is sent through, each with what keeps it.
+fn asked_on(
+    manager: &SessionManager,
+    kind: tauminus_domain::SessionKind,
+    terminator: Box<dyn Terminator>,
+    capacity: usize,
+) -> (
+    SessionId,
+    mpsc::Sender<TerminalEvent>,
+    mpsc::Receiver<TerminalInput>,
+    RecordingSink,
+) {
+    let (events_tx, events) = mpsc::channel(16);
+    let (input, input_rx) = mpsc::channel(capacity);
+    let stream = TerminalStream {
+        input,
+        events,
+        terminator,
+    };
+    let sink = RecordingSink::default();
+    let slot = manager.reserve().unwrap();
+    let id = manager.attach(slot, stream, sink.clone(), SessionMeta::of(kind));
+    (id, events_tx, input_rx, sink)
+}
+
+fn answer() -> TerminalInput {
+    TerminalInput::Data(QUERY_ANSWER.to_vec())
+}
+
+const QUERY: &[u8] = b"\x1b]7501;?\x1b\\";
+
+async fn send(events: &mpsc::Sender<TerminalEvent>, event: TerminalEvent) {
+    events.send(event).await.unwrap();
+    // Past the flush interval, so the batch is out.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_local_terminal_answers_the_status_query_once_for_a_batch() {
+    let manager = SessionManager::new(config());
+    let (_, events, mut input, _) = asked_on(
+        &manager,
+        tauminus_domain::SessionKind::Local,
+        Box::new(CountingTerminator::default()),
+        16,
+    );
+    let twice = [QUERY, b"text", b"\x1b]7501;?\x07"].concat();
+    send(&events, TerminalEvent::Output(twice)).await;
+    assert_eq!(input.try_recv().unwrap(), answer());
+    assert!(input.try_recv().is_err(), "one answer");
+    // A query cut in two chunks is one query.
+    send(&events, TerminalEvent::Output(QUERY[..5].to_vec())).await;
+    assert!(input.try_recv().is_err(), "half a query");
+    send(&events, TerminalEvent::Output(QUERY[5..].to_vec())).await;
+    assert_eq!(input.try_recv().unwrap(), answer());
+    assert!(input.try_recv().is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_repaint_and_other_kinds_of_terminal_are_not_answered() {
+    use tauminus_domain::SessionKind;
+    let manager = SessionManager::new(config());
+    let (_, events, mut input, _) = asked_on(
+        &manager,
+        SessionKind::Local,
+        Box::new(CountingTerminator::default()),
+        16,
+    );
+    send(
+        &events,
+        TerminalEvent::Repaint(Repaint::Start { fresh: true }),
+    )
+    .await;
+    send(
+        &events,
+        TerminalEvent::Repaint(Repaint::Bytes(QUERY.to_vec())),
+    )
+    .await;
+    send(
+        &events,
+        TerminalEvent::Repaint(Repaint::End { same: false }),
+    )
+    .await;
+    assert!(input.try_recv().is_err(), "replayed");
+    for (kind, terminator) in [
+        (
+            SessionKind::Ssh,
+            Box::new(CountingTerminator::default()) as Box<dyn Terminator>,
+        ),
+        (SessionKind::Telnet, Box::new(CountingTerminator::default())),
+        (SessionKind::Serial, Box::new(CountingTerminator::default())),
+        (SessionKind::Mosh, Box::new(CountingTerminator::default())),
+        // Its holder answers.
+        (SessionKind::Local, Box::new(Kept)),
+    ] {
+        let (_, events, mut input, _) = asked_on(&manager, kind, terminator, 16);
+        send(&events, TerminalEvent::Output(QUERY.to_vec())).await;
+        assert!(input.try_recv().is_err(), "{kind:?}");
+    }
+}
+
+/// A program that does not read its input loses the answer; its output
+/// still shows.
+#[tokio::test(start_paused = true)]
+async fn an_answer_never_waits_for_the_program() {
+    let manager = SessionManager::new(config());
+    let (id, events, mut input, sink) = asked_on(
+        &manager,
+        tauminus_domain::SessionKind::Local,
+        Box::new(CountingTerminator::default()),
+        1,
+    );
+    manager.write(id, b"typed".to_vec()).await.unwrap();
+    send(&events, TerminalEvent::Output(QUERY.to_vec())).await;
+    send(&events, TerminalEvent::Output(b"more".to_vec())).await;
+    assert!(sink.output().ends_with(b"more"), "the pump went on");
+    let typed = input.try_recv().unwrap().at_writer().unwrap().0;
+    assert_eq!(typed, TerminalInput::Data(b"typed".to_vec()));
+    assert!(input.try_recv().is_err(), "no answer waits behind it");
+}
+
+/// A session's records hold what its program reported, on every kind of
+/// terminal.
+#[tokio::test(start_paused = true)]
+async fn live_output_fills_the_records_and_a_repaint_does_not_ask() {
+    use tauminus_domain::osc_status::StatusState;
+    let manager = SessionManager::new(config());
+    let (id, events, _input, _) = asked_on(
+        &manager,
+        tauminus_domain::SessionKind::Ssh,
+        Box::new(CountingTerminator::default()),
+        16,
+    );
+    send(
+        &events,
+        TerminalEvent::Output(b"\x1b]7501;state=working:app=codex\x07".to_vec()),
+    )
+    .await;
+    assert_eq!(
+        manager.status(id).unwrap().records().effective(),
+        Some(StatusState::Working)
+    );
+}

@@ -11,7 +11,7 @@ use std::time::Duration;
 use tauminus_app::ports::{PaneSignal, RuleRef};
 use tauminus_domain::TerminalSize;
 use tauminus_domain::agent_status::{Evidence, HostTime, ScreenReport, Stamp};
-use tauminus_domain::osc_status::{OscScanner, OscSignal, StatusState};
+use tauminus_domain::osc_status::{OscScanner, OscSignal, StatusChange};
 use tokio::time::Instant;
 
 use crate::rules::{MAX_ROWS, RuleSet, Verdict};
@@ -45,8 +45,9 @@ struct Outcome {
     report: ScreenReport,
 }
 
-/// A pane's screen model: the grid, the OSC scanner, and when screen rules
-/// next run.
+/// A pane's screen model: the grid, the scanner of its bells and
+/// notifications, and when screen rules next run. OSC 7501 is read by the
+/// session's scanner; [`Self::report`] takes its changes.
 ///
 /// Memory: the grid (see [`Screen`]) plus a [`Tail`] of at most 24 rows of
 /// the pane's width.
@@ -90,45 +91,48 @@ impl PaneScreen {
         }
     }
 
-    /// Reads output. Of the OSC 7501 reports in one chunk, the last turn end
-    /// (`done` or `error`) and the last report come back, in output order:
-    /// the turn end is kept even when a later report, such as `idle`, follows
-    /// it in the same chunk. OSC 9, OSC 777 and BEL in one chunk come back as
-    /// one weak report. So a chunk gives at most two OSC 7501 signals and one
-    /// weak signal, however many sequences it holds. O(n) for n bytes plus
+    /// Reads output. OSC 9, OSC 777 and BEL in one chunk come back as one
+    /// weak report, however many sequences it holds. O(n) for n bytes plus
     /// the grid work the bytes ask for.
-    ///
-    /// An OSC 7501 report whose `app` is missing or names another agent is
-    /// dropped. Any program in the pane can write the sequence, such as a
-    /// file the agent prints or a command it runs; both built-in agents send
-    /// their own id. Output that copies the agent's own id still passes.
     pub fn feed(&mut self, bytes: &[u8], at: HostTime, out: &mut Vec<PaneSignal>) {
         if bytes.is_empty() {
             return;
         }
         self.screen.feed(bytes);
         self.dirty = true;
-        let mut weak = false;
-        // The last turn end, and the last report when it came after that.
-        let mut end = None;
-        let mut last = None;
-        for signal in self.osc.feed(bytes) {
-            match signal {
-                OscSignal::Notification(_) | OscSignal::Bell => weak = true,
-                OscSignal::Status(report)
-                    if report.id.is_none() && report.app.as_deref() == Some(&*self.agent) =>
-                {
-                    if matches!(report.state, StatusState::Done | StatusState::Error) {
-                        end = Some(report);
-                        last = None;
-                    } else {
-                        last = Some(report);
-                    }
-                }
-                OscSignal::Status(_) => {}
-            }
+        let weak = self
+            .osc
+            .feed(bytes)
+            .iter()
+            .any(|signal| matches!(signal, OscSignal::Notification(_) | OscSignal::Bell));
+        if weak {
+            out.push(PaneSignal::Evidence {
+                evidence: Evidence::Weak(self.stamp(at)),
+                rule: None,
+            });
         }
-        for report in [end, last].into_iter().flatten() {
+    }
+
+    /// The ordered changes of the pane's OSC 7501 records, as the session's
+    /// scanner took them: every one comes back, in order, and a loss as
+    /// [`PaneSignal::ReportsLost`].
+    ///
+    /// A change whose `app` is missing or names another agent is dropped.
+    /// Any program in the pane can write the sequence, such as a file the
+    /// agent prints or a command it runs; both built-in agents send their
+    /// own id. Output that copies the agent's own id still passes. O(n).
+    pub fn report(&mut self, changes: Vec<StatusChange>, out: &mut Vec<PaneSignal>) {
+        for change in changes {
+            let (report, at) = match change {
+                StatusChange::Report { report, at } => (report, at),
+                StatusChange::Gap => {
+                    out.push(PaneSignal::ReportsLost);
+                    continue;
+                }
+            };
+            if report.app.as_deref() != Some(&*self.agent) {
+                continue;
+            }
             let evidence = Evidence::Osc7501(self.stamp(at), report.state);
             out.push(match report.question {
                 Some(question) => PaneSignal::Question { evidence, question },
@@ -136,12 +140,6 @@ impl PaneScreen {
                     evidence,
                     rule: None,
                 },
-            });
-        }
-        if weak {
-            out.push(PaneSignal::Evidence {
-                evidence: Evidence::Weak(self.stamp(at)),
-                rule: None,
             });
         }
     }

@@ -785,6 +785,27 @@ impl Batch<'_> {
         Ok(true)
     }
 
+    /// Changes of the run's OSC 7501 records were lost before the next one:
+    /// a turn end after this counts as a new result.
+    ///
+    /// # Errors
+    /// [`Rejected`] as for [`Batch::status_report`].
+    pub fn status_gap(
+        &mut self,
+        session: SessionId,
+        generation: RunGeneration,
+        process: ProcessIdentity,
+    ) -> Result<(), Rejected> {
+        let state = &mut *self.state;
+        let pane = current(&mut state.panes, &state.managed, session, generation)?;
+        let run = pane.run.as_mut().ok_or(Rejected::NoRun)?;
+        if run.process != process {
+            return Err(Rejected::IdentityChanged);
+        }
+        run.state = run.state.map(|state| state.mark_gap(Source::Osc7501));
+        Ok(())
+    }
+
     /// Marks the pane's run stale: a transient read failure, a failed exit
     /// registration or a disconnect. Not an exit. Without a run, nothing.
     ///

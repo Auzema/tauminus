@@ -2150,7 +2150,8 @@ pub trait OutputFileStore: Send + Sync + 'static {
 /// into evidence (ADR 0037): screen rules, and OSC 7501, OSC 9, OSC 777 and
 /// BEL from the same bytes.
 pub trait ScreenModel: Send + Sync + 'static {
-    /// Starts watching one pane of `agent` on `host`, `size` large. The tap
+    /// Starts watching one pane of `agent` on `host`, `size` large, whose
+    /// session keeps its OSC 7501 reports in `status`. The tap
     /// goes on the pane's session as [`crate::TapKind::Agent`]. Signals
     /// arrive on `signals` until the tap ends, the last handle to the tap
     /// is dropped, or the receiver is dropped.
@@ -2162,6 +2163,7 @@ pub trait ScreenModel: Send + Sync + 'static {
         agent: &str,
         size: TerminalSize,
         signals: mpsc::Sender<PaneSignal>,
+        status: Arc<crate::pane_status::PaneStatus>,
     ) -> Arc<dyn OutputTap>;
 }
 
@@ -2184,6 +2186,9 @@ pub enum PaneSignal {
     /// until the program redraws its whole screen; the state should be
     /// marked with a gap in the screen source.
     Gap,
+    /// OSC 7501 changes were dropped before the next one: the state should
+    /// be marked with a gap in that source.
+    ReportsLost,
 }
 
 /// The screen rule that matched, and the set it came from.

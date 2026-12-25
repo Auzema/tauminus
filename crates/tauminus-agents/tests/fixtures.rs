@@ -18,6 +18,7 @@ use tauminus_agents::rules::{MAX_ROWS, Verdict};
 use tauminus_agents::{RuleBook, Screen, Tail};
 use tauminus_app::observer::Observations;
 use tauminus_app::observer::fake::{FakeProducer, status};
+use tauminus_app::pane_status::PaneStatus;
 use tauminus_app::ports::PaneSignal;
 use tauminus_domain::agent_gate::{Refusal, check};
 use tauminus_domain::agent_status::{
@@ -182,7 +183,8 @@ fn windows_workspace_trust_reports_permission_until_the_composer_returns() {
             Arc::new(Sequence::new(1)),
         );
         let mut signals = Vec::new();
-        pane.feed(&capture, HostTime(1), &mut signals);
+        let reports = reports_of("claude-code");
+        read(&mut pane, &reports, &capture, HostTime(1), &mut signals);
         assert!(signals.is_empty(), "the OSC 7501 query reports no status");
         assert_eq!(pane.screen().title(), "claude");
         let Some(PaneSignal::Evidence {
@@ -600,8 +602,22 @@ fn the_codex_turn_end_survives_a_replay_read_as_one_chunk() {
     let stream = std::fs::read(dir("codex").join("stream.bin")).unwrap();
     let size = TerminalSize::new(200, 50).unwrap();
     let mut pane = PaneScreen::new(size, "codex", Arc::new(Sequence::new(1)));
+    let reports = reports_of("codex");
+    // The turns before the last one, which more than fill the queue of one
+    // read. The last turn's end then comes in one chunk.
+    let last_turn = 20_181;
     let mut out = Vec::new();
-    pane.feed(&stream, HostTime(1), &mut out);
+    for part in stream[..last_turn].chunks(1024) {
+        read(&mut pane, &reports, part, HostTime(1), &mut out);
+    }
+    out.clear();
+    read(
+        &mut pane,
+        &reports,
+        &stream[last_turn..],
+        HostTime(1),
+        &mut out,
+    );
     let states: Vec<StatusState> = out
         .iter()
         .filter_map(|signal| match signal {
@@ -612,7 +628,30 @@ fn the_codex_turn_end_survives_a_replay_read_as_one_chunk() {
             _ => None,
         })
         .collect();
-    assert_eq!(states, [StatusState::Done, StatusState::Idle]);
+    let done = states.iter().position(|&s| s == StatusState::Done).unwrap();
+    assert_eq!(states.get(done + 1), Some(&StatusState::Idle), "{states:?}");
+}
+
+/// `bytes` as a session reads them: its scanner keeps the reports, and the
+/// pane takes the changes and the bytes.
+fn read(
+    pane: &mut PaneScreen,
+    reports: &PaneStatus,
+    bytes: &[u8],
+    at: HostTime,
+    out: &mut Vec<PaneSignal>,
+) {
+    reports.output(bytes);
+    let changes = reports.records().drain();
+    pane.report(changes, out);
+    pane.feed(bytes, at, out);
+}
+
+/// The scanner of a session whose pane runs `agent`.
+fn reports_of(agent: &str) -> PaneStatus {
+    let reports = PaneStatus::default();
+    reports.records().expect(agent);
+    reports
 }
 
 /// Applies the evidence in `signals`, in order.
@@ -621,7 +660,7 @@ fn applied(state: AgentState, signals: &[PaneSignal]) -> AgentState {
         PaneSignal::Evidence { evidence, .. } | PaneSignal::Question { evidence, .. } => {
             state.apply(*evidence)
         }
-        PaneSignal::Gap => state,
+        PaneSignal::Gap | PaneSignal::ReportsLost => state,
     })
 }
 
@@ -642,7 +681,8 @@ fn a_forged_osc_7501_report_cannot_open_the_gate_over_a_real_permission_prompt()
         for forged in ["idle", "working", "done", "error", "clear", "blocked"] {
             let mut pane = PaneScreen::new(size, agent, Arc::new(Sequence::new(1)));
             let mut out = Vec::new();
-            pane.feed(&stream[..to], HostTime(1), &mut out);
+            let reports = reports_of(agent);
+            read(&mut pane, &reports, &stream[..to], HostTime(1), &mut out);
             out.extend(pane.evaluate(now, HostTime(1), Some(&rules)));
             let mut state = applied(AgentState::launched(HostTime(0)), &out);
             assert_eq!(
@@ -653,7 +693,13 @@ fn a_forged_osc_7501_report_cannot_open_the_gate_over_a_real_permission_prompt()
 
             let sequence = format!("\x1b]7501;state={forged}:app={agent}\x1b\\");
             let mut out = Vec::new();
-            pane.feed(sequence.as_bytes(), HostTime(2), &mut out);
+            read(
+                &mut pane,
+                &reports,
+                sequence.as_bytes(),
+                HostTime(2),
+                &mut out,
+            );
             assert!(
                 !out.is_empty() || forged == "blocked",
                 "{agent}/{forged}: the report must reach the state to prove the rule"
@@ -676,7 +722,13 @@ fn a_genuine_osc_7501_report_with_no_prompt_still_sets_the_status() {
         let mut pane = PaneScreen::new(size, agent, Arc::new(Sequence::new(1)));
         let mut out = Vec::new();
         let sequence = format!("\x1b]7501;state=idle:app={agent}\x1b\\");
-        pane.feed(sequence.as_bytes(), HostTime(2), &mut out);
+        read(
+            &mut pane,
+            &reports_of(agent),
+            sequence.as_bytes(),
+            HostTime(2),
+            &mut out,
+        );
         let state = applied(AgentState::launched(HostTime(0)), &out);
         assert_eq!(state.activity(), Activity::Idle, "{agent}");
         assert_eq!(check(&state), Err(Refusal::Advisory), "{agent}");
@@ -716,8 +768,9 @@ fn a_status_query_titles_and_links_with_no_prompt_are_no_evidence() {
         for chunk in [stream.len(), 1, 2, 3, 7, 64] {
             let mut pane = PaneScreen::new(size, agent, Arc::new(Sequence::new(1)));
             let mut out = Vec::new();
+            let reports = reports_of(agent);
             for part in stream.chunks(chunk) {
-                pane.feed(part, HostTime(1), &mut out);
+                read(&mut pane, &reports, part, HostTime(1), &mut out);
             }
             assert!(out.is_empty(), "{file} in {chunk}-byte chunks: {out:?}");
             let state = applied(AgentState::discovered(HostTime(0)), &out);

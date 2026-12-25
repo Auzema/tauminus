@@ -1,8 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use std::ops::{Deref, DerefMut};
+
+use tauminus_app::pane_status::PaneStatus;
 use tauminus_domain::agent_status::InputKind;
-use tauminus_domain::osc_status::StatusState;
+use tauminus_domain::osc_status::{MAX_CHANGES, StatusState};
 
 use super::*;
 
@@ -12,8 +15,35 @@ fn size(cols: u16, rows: u16) -> TerminalSize {
     TerminalSize::new(cols, rows).unwrap()
 }
 
-fn pane() -> PaneScreen {
-    PaneScreen::new(size(40, 10), "demo", Arc::new(Sequence::new(1)))
+/// A pane and its session's scanner, as the tap has them.
+struct Pane {
+    screen: PaneScreen,
+    status: PaneStatus,
+}
+
+impl Deref for Pane {
+    type Target = PaneScreen;
+
+    fn deref(&self) -> &PaneScreen {
+        &self.screen
+    }
+}
+
+impl DerefMut for Pane {
+    fn deref_mut(&mut self) -> &mut PaneScreen {
+        &mut self.screen
+    }
+}
+
+fn pane() -> Pane {
+    pane_of(size(40, 10), "demo")
+}
+
+fn pane_of(size: TerminalSize, agent: &str) -> Pane {
+    Pane {
+        screen: PaneScreen::new(size, agent, Arc::new(Sequence::new(1))),
+        status: PaneStatus::default(),
+    }
 }
 
 const SET: &str = r#"
@@ -50,14 +80,19 @@ fn rules() -> (Arc<RuleSet>, bool) {
     (Arc::new(RuleSet::parse(SET).unwrap()), false)
 }
 
-fn feed(pane: &mut PaneScreen, bytes: &[u8]) -> Vec<PaneSignal> {
+/// The session's scanner reads `bytes`, and then the pane its changes and
+/// the bytes.
+fn feed(pane: &mut Pane, bytes: &[u8]) -> Vec<PaneSignal> {
     let mut out = Vec::new();
-    pane.feed(bytes, AT, &mut out);
+    pane.status.output(bytes);
+    let changes = pane.status.records().drain();
+    pane.screen.report(changes, &mut out);
+    pane.screen.feed(bytes, AT, &mut out);
     out
 }
 
 /// Evaluates now, whatever `due` says.
-fn evaluate(pane: &mut PaneScreen, rules: &(Arc<RuleSet>, bool)) -> Option<(String, ScreenReport)> {
+fn evaluate(pane: &mut Pane, rules: &(Arc<RuleSet>, bool)) -> Option<(String, ScreenReport)> {
     match pane.evaluate(Instant::now(), AT, Some(rules)) {
         Some(PaneSignal::Evidence {
             evidence: Evidence::Screen(_, report),
@@ -121,7 +156,7 @@ fn a_codex_counter_tick_keeps_the_first_working_report() {
     let rules = crate::rules::RuleBook::built_in()
         .rules_for(&tauminus_domain::HostRef::Local, "codex")
         .unwrap();
-    let mut pane = PaneScreen::new(size(80, 8), "codex", Arc::new(Sequence::new(1)));
+    let mut pane = pane_of(size(80, 8), "codex");
     feed(&mut pane, b"* Working (0s, esc to interrupt)");
     let Some(PaneSignal::Evidence {
         rule: Some(first), ..
@@ -223,7 +258,7 @@ fn a_resize_is_evaluated_again() {
 }
 
 #[test]
-fn osc_7501_reports_in_one_chunk_come_back_as_the_last() {
+fn osc_7501_reports_in_one_chunk_all_come_back_in_order() {
     let mut pane = pane();
     let out = feed(
         &mut pane,
@@ -239,10 +274,15 @@ fn osc_7501_reports_in_one_chunk_come_back_as_the_last() {
             other => panic!("{other:?}"),
         })
         .collect();
-    // The child report is no evidence, so the last root report stands.
-    assert_eq!(states, [StatusState::Blocked(Some(InputKind::Permission))]);
+    // The child does not wait, so it is no change.
+    assert_eq!(
+        states,
+        [
+            StatusState::Working,
+            StatusState::Blocked(Some(InputKind::Permission))
+        ]
+    );
 }
-
 /// The OSC 7501 states and stamps `out` holds, in order.
 fn osc_states(out: &[PaneSignal]) -> Vec<(StatusState, u64)> {
     out.iter()
@@ -266,40 +306,31 @@ fn a_turn_end_followed_by_idle_in_one_chunk_keeps_both_in_order() {
         ),
         (
             StatusState::Error,
-            b"\x1b]7501;app=demo:state=error\x07\x1b]7501;app=demo:state=working\x07\x1b]7501;app=demo:state=idle\x07",
+            b"\x1b]7501;app=demo:state=working\x07\x1b]7501;app=demo:state=error\x07\x1b]7501;app=demo:state=idle\x07",
         ),
     ] {
         let states = osc_states(&feed(&mut pane(), bytes));
         assert_eq!(
             states.iter().map(|s| s.0).collect::<Vec<_>>(),
-            [end, StatusState::Idle]
+            [StatusState::Working, end, StatusState::Idle]
         );
-        assert!(states[0].1 < states[1].1);
+        assert!(states[0].1 < states[1].1 && states[1].1 < states[2].1);
     }
-    // A turn end that is the last report comes back once.
-    let states = osc_states(&feed(
-        &mut pane(),
-        b"\x1b]7501;app=demo:state=idle\x07\x1b]7501;app=demo:state=done\x07",
-    ));
-    assert_eq!(
-        states.iter().map(|s| s.0).collect::<Vec<_>>(),
-        [StatusState::Done]
-    );
 }
-
 #[test]
-fn a_flood_of_turn_ends_and_states_in_one_chunk_is_two_osc_signals() {
+fn a_flood_of_reports_in_one_chunk_is_eight_a_loss_and_the_latest() {
     let chunk =
         b"\x1b]7501;app=demo:state=done\x07\x1b]7501;app=demo:state=working\x07".repeat(1_000);
-    let states = osc_states(&feed(&mut pane(), &chunk));
-    assert_eq!(
-        states.iter().map(|s| s.0).collect::<Vec<_>>(),
-        [StatusState::Done, StatusState::Working]
-    );
+    let out = feed(&mut pane(), &chunk);
+    assert_eq!(out.len(), MAX_CHANGES + 2);
+    assert_eq!(out[MAX_CHANGES], PaneSignal::ReportsLost);
+    let states = osc_states(&out);
+    assert_eq!(states.len(), MAX_CHANGES + 1);
+    assert_eq!(states[0].0, StatusState::Done);
+    assert_eq!(states[MAX_CHANGES].0, StatusState::Working);
 }
-
 #[test]
-fn a_flood_of_osc_7501_reports_in_one_chunk_is_one_signal() {
+fn a_repeated_osc_7501_report_is_no_change() {
     let mut pane = pane();
     let mut chunk = b"\x1b]7501;app=demo:state=working\x07\x07".repeat(1_000);
     chunk.extend_from_slice(b"\x1b]7501;app=demo:state=idle\x07");
@@ -307,6 +338,10 @@ fn a_flood_of_osc_7501_reports_in_one_chunk_is_one_signal() {
     assert!(matches!(
         out[..],
         [
+            PaneSignal::Evidence {
+                evidence: Evidence::Osc7501(_, StatusState::Working),
+                ..
+            },
             PaneSignal::Evidence {
                 evidence: Evidence::Osc7501(_, StatusState::Idle),
                 ..
@@ -318,7 +353,6 @@ fn a_flood_of_osc_7501_reports_in_one_chunk_is_one_signal() {
         ]
     ));
 }
-
 #[test]
 fn an_osc_7501_report_counts_only_when_it_names_the_panes_agent() {
     let mut pane = pane();
@@ -368,7 +402,10 @@ fn an_osc_split_across_chunks_is_reported_once_complete() {
 #[test]
 fn stamps_increase_across_sources_and_panes() {
     let sequence = Arc::new(Sequence::new(10));
-    let mut one = PaneScreen::new(size(40, 10), "demo", Arc::clone(&sequence));
+    let mut one = Pane {
+        screen: PaneScreen::new(size(40, 10), "demo", Arc::clone(&sequence)),
+        status: PaneStatus::default(),
+    };
     let mut two = PaneScreen::new(size(40, 10), "demo", Arc::clone(&sequence));
     let rules = rules();
     let mut seqs = Vec::new();
@@ -383,10 +420,9 @@ fn stamps_increase_across_sources_and_panes() {
                 other => panic!("{other:?}"),
             }
         }
-        PaneSignal::Gap => panic!("gap"),
+        PaneSignal::Gap | PaneSignal::ReportsLost => panic!("gap"),
     };
-    let mut out = Vec::new();
-    one.feed(b"\x1b]7501;app=demo:state=working\x07> ", AT, &mut out);
+    let mut out = feed(&mut one, b"\x1b]7501;app=demo:state=working\x07> ");
     two.feed(b"\x07", AT, &mut out);
     out.iter().for_each(&mut take);
     take(&one.evaluate(Instant::now(), AT, Some(&rules)).unwrap());

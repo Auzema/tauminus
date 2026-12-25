@@ -152,7 +152,8 @@ inside `ObservationHub::batch`:
 | Producer call | When | Effect |
 |---|---|---|
 | `report(session, generation, process, status)` | A confirmed candidate, or new activity | Starts or updates the run |
-| `status_report(session, generation, process, report, stamp)` | An OSC 7501 report in the pane's output | Sets the run's activity (see Activity of an observed run) |
+| `status_report(session, generation, process, report, stamp)` | A change of the pane's OSC 7501 records | Sets the run's activity (see Activity of an observed run) |
+| `status_gap(session, generation, process)` | Changes of the records were lost | A turn end after it counts as a new result |
 | `mark_stale(session, generation)` | A transient read failure, a failed exit registration, a disconnect | The run stays, stale |
 | `mark_fresh(session, generation, process)` | A read verified a stale run's process again, after a read failure, a failed exit registration or a reconnect | Only the stale flag changes; another process is refused (`IdentityChanged`) |
 | `advance(session, generation)` | A reset, a run replacement, a verified prompt return | Removes the run; new generation |
@@ -446,25 +447,35 @@ failed, blocked or unsupported, with its reason.
 ### Activity of an observed run
 
 An observed run starts with Unknown activity, and one kind of evidence can
-change it: an OSC 7501 report the pane's output carries, of the root record,
-naming the run's product in `app` (#1049). The producer hands each report to
+change it: an OSC 7501 report the pane's output carries, naming the run's
+product in `app` (#1049, #1181). The session keeps the reports as the records
+of ADR 0037: the root record, and the children that wait for the user. The
+producer hands each change of them, in order, to
 `status_report(session, generation, process, report, stamp)`, which runs it
 through the status machine of ADR 0037, so report numbering, precedence and
 the `clear` release hold as for a managed launch, and a request's kind and a
-turn's result stay apart from its activity. A report read before the run was
-found (`NoRun`), under a generation the pane has left, for another process,
-of a child record or naming another product or none (`Unbound`) is refused,
-except the root record's release (`state=clear` with no `app`), which Codex
-0.180.0 sends when it exits: a release can only make the activity Unknown.
+turn's result stay apart from its activity.
+
+A report from a pane with no confirmed process starts the check and waits in
+the records, and no row ever comes from a report alone. A record naming the
+product a read found is also the interactive evidence that binds it, so a CLI
+that asks before it turns any mode on is found. Binding comes first and the
+waiting changes are applied in the same batch, so the row starts at what the
+CLI said. The reports go when the prompt returns (OSC 133 `D` or primary `A`),
+the process exits, another product replaces it or a new generation starts.
+Once a run is bound, another product's reports are dropped; `status_report`
+also refuses a change under a generation the pane has left, for another
+process or naming another product or none (`Unbound`), except the release
+(`state=clear` with no `app`), which Codex 0.180.0 sends when it exits: a
+release can only make the activity Unknown.
 
 Nothing else sets it. A hook needs the launch key an observed run never has.
 Screen rules are not taken: they were measured on managed launches, and an
 observed run gives no held-out trace that they add requests without false
 ones. OSC 9, OSC 777, BEL, the title, silence, output volume, process
-presence and exit codes prove no work and no result. The app answers no
-query: Claude Code 2.1.355 asks `OSC 7501 ; ?` at start on Windows and Linux
-and then sends no report, and Codex sends none, so both stay Unknown
-(`tests/fixtures/*/no-prompt-*.bin` in `tauminus-agents`).
+presence and exit codes prove no work and no result. The app answers the OSC
+7501 query (ADR 0037, amended by #1181), which Claude Code needs before it
+reports anything.
 
 The sixteen expansion products (#1062 to #1077) needed three more things a
 slot can say, each still read from the product's own `--help`:

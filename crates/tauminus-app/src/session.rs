@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use tauminus_domain::agent_gate::Refusal;
+use tauminus_domain::osc_status::QUERY_ANSWER;
 use tauminus_domain::{
     FlowControl, FlowSignal, OutputBatcher, PROMPT_TAIL, SessionId, SessionMeta, TerminalSize,
     Wants, Watermarks, at_secret_prompt,
@@ -19,6 +20,7 @@ use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, broadcast, mpsc, watc
 use tokio::time::Instant;
 use tracing::{debug, warn};
 
+use crate::pane_status::PaneStatus;
 use crate::ports::{
     Foreground, InputDelivery, LaunchError, OutputSink, OutputTap, Repaint, Secret, TerminalEvent,
     TerminalInput, TerminalStream, Terminator, TransferAnswer, TransferHost,
@@ -315,6 +317,9 @@ struct SessionControl {
     tap: TapSlot,
     /// The passive observer's feed, when it owns the pane. Set at attach.
     observed: Option<Arc<crate::observer::feed::PaneFeed>>,
+    /// What the program reported with OSC 7501; the feed's, for an observed
+    /// pane.
+    status: Arc<PaneStatus>,
     /// Bytes of output the session has shown.
     received: AtomicU64,
     /// The last of it: the prompt a password fill looks for.
@@ -694,7 +699,7 @@ impl SessionManager {
         if let Some(sink) = sink.as_ref().filter(|_| terminator.outlives()) {
             sink.send_answered();
         }
-        let agent = meta.agent;
+        let (agent, queries) = (meta.agent, query_input(&meta, terminator.as_ref(), &input));
         let feed = self.observer.get().cloned();
         // Claimed before the pump starts, so the feed hears the first byte,
         // and before the handle reaches the view.
@@ -702,6 +707,7 @@ impl SessionManager {
             .as_ref()
             .and_then(|feed| feed.attach(id, &meta, terminator.probe_root()));
         let control = Arc::new(SessionControl {
+            status: status_of(observed.as_deref()),
             observed,
             screen: Mutex::new(screen::ScreenHistory::new(slot.size)),
             desktop: Mutex::new(DesktopControl {
@@ -746,6 +752,7 @@ impl SessionManager {
         }
 
         let mut pump = Pump {
+            queries,
             view_requests,
             id,
             meta,
@@ -1249,6 +1256,14 @@ impl SessionManager {
         Ok(())
     }
 
+    /// The session's OSC 7501 scanner and records.
+    ///
+    /// # Errors
+    /// [`SessionError::NotFound`].
+    pub fn status(&self, id: SessionId) -> Result<Arc<PaneStatus>, SessionError> {
+        Ok(Arc::clone(&self.control(id)?.status))
+    }
+
     pub fn meta(&self, id: SessionId) -> Result<SessionMeta, SessionError> {
         lock(&self.sessions)
             .get(&id)
@@ -1460,6 +1475,24 @@ fn new_id() -> SessionId {
     SessionId::new((half(0) << 64) | half(1))
 }
 
+/// The observed pane's records, which its feed fills, else records of the
+/// session's own.
+fn status_of(observed: Option<&crate::observer::feed::PaneFeed>) -> Arc<PaneStatus> {
+    observed.map_or_else(Arc::default, |feed| Arc::clone(feed.status()))
+}
+
+/// Where the status query of a session is answered: a local terminal, which
+/// says so that it reads OSC 7501. A holder answers for its own, and no other
+/// kind of terminal is answered. Weak, so it never keeps the stream open.
+fn query_input(
+    meta: &SessionMeta,
+    terminator: &dyn Terminator,
+    input: &mpsc::Sender<TerminalInput>,
+) -> Option<mpsc::WeakSender<TerminalInput>> {
+    (meta.kind == tauminus_domain::SessionKind::Local && !terminator.outlives())
+        .then(|| input.downgrade())
+}
+
 /// What to do once a session's stream ended.
 struct Close {
     registry: Arc<Mutex<HashMap<SessionId, SessionEntry>>>,
@@ -1536,6 +1569,8 @@ impl Close {
 /// Moves one session's output from the stream to the view, and into the
 /// screen model whether or not there is one.
 struct Pump {
+    /// Where the status query is answered (see [`query_input`]).
+    queries: Option<mpsc::WeakSender<TerminalInput>>,
     view_requests: mpsc::Receiver<ViewRequest>,
     id: SessionId,
     meta: SessionMeta,
@@ -1969,8 +2004,20 @@ impl Pump {
         for tap in taps.into_iter().flatten() {
             tap.output(batch);
         }
-        if let Some(observed) = &self.control.observed {
-            observed.output(batch);
+        let asked = match &self.control.observed {
+            Some(observed) => observed.output(batch),
+            None => self.control.status.output(batch),
+        };
+        if asked {
+            self.answer_query();
+        }
+    }
+
+    /// One answer for a batch that asked, never waiting: a program that
+    /// does not read its input loses it.
+    fn answer_query(&self) {
+        if let Some(input) = self.queries.as_ref().and_then(mpsc::WeakSender::upgrade) {
+            let _ = input.try_send(TerminalInput::Data(QUERY_ANSWER.to_vec()));
         }
     }
 
