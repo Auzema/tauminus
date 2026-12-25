@@ -299,22 +299,24 @@ fn osc_states(out: &[PaneSignal]) -> Vec<(StatusState, u64)> {
 #[test]
 fn a_turn_end_followed_by_idle_in_one_chunk_keeps_both_in_order() {
     // As the codex replay sends them at the end of a turn.
-    for (end, bytes) in [
+    for (bytes, want) in [
         (
-            StatusState::Done,
             &b"\x1b]7501;app=demo:state=working\x07\x1b]7501;app=demo:state=done\x07\x1b]7501;app=demo:state=idle\x07"[..],
+            &[StatusState::Working, StatusState::Done, StatusState::Idle][..],
         ),
         (
-            StatusState::Error,
-            b"\x1b]7501;app=demo:state=working\x07\x1b]7501;app=demo:state=error\x07\x1b]7501;app=demo:state=idle\x07",
+            b"\x1b]7501;app=demo:state=error\x07\x1b]7501;app=demo:state=working\x07\x1b]7501;app=demo:state=idle\x07",
+            &[StatusState::Error, StatusState::Working, StatusState::Idle],
+        ),
+        // A turn end that is the last report comes back once.
+        (
+            b"\x1b]7501;app=demo:state=idle\x07\x1b]7501;app=demo:state=done\x07",
+            &[StatusState::Idle, StatusState::Done],
         ),
     ] {
         let states = osc_states(&feed(&mut pane(), bytes));
-        assert_eq!(
-            states.iter().map(|s| s.0).collect::<Vec<_>>(),
-            [StatusState::Working, end, StatusState::Idle]
-        );
-        assert!(states[0].1 < states[1].1 && states[1].1 < states[2].1);
+        assert_eq!(states.iter().map(|s| s.0).collect::<Vec<_>>(), want);
+        assert!(states.windows(2).all(|pair| pair[0].1 < pair[1].1));
     }
 }
 #[test]

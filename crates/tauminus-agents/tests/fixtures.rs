@@ -628,8 +628,16 @@ fn the_codex_turn_end_survives_a_replay_read_as_one_chunk() {
             _ => None,
         })
         .collect();
-    let done = states.iter().position(|&s| s == StatusState::Done).unwrap();
-    assert_eq!(states.get(done + 1), Some(&StatusState::Idle), "{states:?}");
+    assert_eq!(
+        states,
+        [
+            StatusState::Idle,
+            StatusState::Working,
+            StatusState::Done,
+            StatusState::Idle,
+            StatusState::Clear
+        ]
+    );
 }
 
 /// `bytes` as a session reads them: its scanner keeps the reports, and the
