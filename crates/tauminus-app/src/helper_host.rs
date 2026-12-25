@@ -560,6 +560,41 @@ impl SftpPort for Files {
     ) -> BoxFuture<'a, Result<Arc<dyn crate::ports::RemoteRead>, SftpError>> {
         nothing()
     }
+    fn copy_directory_for_choice<'a>(
+        &'a self,
+        _: &'a str,
+        _: u32,
+        _: Option<u64>,
+        _: bool,
+    ) -> BoxFuture<'a, Result<crate::ports::RemoteCopyDirectory, SftpError>> {
+        nothing()
+    }
+    fn download_interactive<'a>(
+        &'a self,
+        _: &'a crate::ports::Download,
+        _: watch::Sender<crate::ports::TransferProgress>,
+        _: watch::Receiver<()>,
+        _: Option<crate::FileVersion>,
+    ) -> BoxFuture<'a, Result<crate::ports::DownloadReceipt, SftpError>> {
+        nothing()
+    }
+    fn upload_interactive<'a>(
+        &'a self,
+        _: &'a crate::ports::Upload,
+        _: watch::Sender<crate::ports::TransferProgress>,
+        _: watch::Receiver<()>,
+        _: Option<crate::FileVersion>,
+    ) -> BoxFuture<'a, Result<u64, SftpError>> {
+        nothing()
+    }
+    fn open_write_interactive<'a>(
+        &'a self,
+        _: &'a crate::ports::HostCopy,
+        _: &'a RemoteEntry,
+        _: Option<crate::FileVersion>,
+    ) -> BoxFuture<'a, Result<Arc<dyn crate::ports::RemoteWrite>, SftpError>> {
+        nothing()
+    }
     fn discard<'a>(
         &'a self,
         _: &'a crate::ports::TransferJob,

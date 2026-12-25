@@ -235,23 +235,23 @@ interface ConnectionIssues {
   reconnecting: string[];
 }
 
+export function isLostConnection(connection: ConnectionView): boolean {
+  return (
+    connection.kind === "unreachable" ||
+    connection.kind === "needsAttention" ||
+    connection.kind === "reconnecting"
+  );
+}
+
 export function connectionIssues(
   hosts: Iterable<{ name: string; status: LinkView | undefined }>,
 ): ConnectionIssues {
   const issues: ConnectionIssues = { offline: [], reconnecting: [] };
   for (const { name, status } of hosts) {
-    if (status?.kind !== "status") continue;
-    switch (status.connection.kind) {
-      case "needsAttention":
-      case "unreachable":
-        issues.offline.push(name);
-        break;
-      case "reconnecting":
-        issues.reconnecting.push(name);
-        break;
-      default:
-        break;
-    }
+    const connection = connectionOf(status);
+    if (!connection || !isLostConnection(connection)) continue;
+    if (connection.kind === "reconnecting") issues.reconnecting.push(name);
+    else issues.offline.push(name);
   }
   return issues;
 }

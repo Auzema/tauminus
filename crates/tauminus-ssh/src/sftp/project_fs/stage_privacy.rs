@@ -289,10 +289,10 @@ pub(super) const SHELL_ACL_FALLBACK: &str = concat!(
     // 0041). The path must still name the opened file and not be a link.
     r#"f=/proc/self/fd/3; "#,
     r#"if [ -L "$p" ]; then if [ "$action" = parent ]; then v=ERR_MISMATCH; fi; "#,
-    // Only a file or a folder is opened, so a FIFO swapped in cannot block
-    // the read, and `command` keeps a failed open from ending the shell.
+    // The type check narrows the window for a FIFO swap. A swap before open
+    // can still block until the 10-second timeout refuses the save.
     r#"elif { [ -f "$p" ] || [ -d "$p" ]; } && command exec 3<"$p" 2>/dev/null; then "#,
-    r#"if [ -e "$f" ] && [ "$(stat -c %d:%i "$p" 2>/dev/null)" = "$(stat -L -c %d:%i "$f" 2>/dev/null)" ]; then "#,
+    r#"id=$(stat -c %d:%i "$p" 2>/dev/null); if [ -e "$f" ] && [ -n "$id" ] && [ "$id" = "$(stat -L -c %d:%i "$f" 2>/dev/null)" ]; then "#,
     r#"if [ "$action" = parent ]; then "#,
     r#"if [ -d "$f" ]; then a=$(getfacl -c "$f" 2>/dev/null) && v=ACL; else v=ERR_MISMATCH; fi; "#,
     r#"elif [ -f "$f" ] && [ "$(stat -L -c %a:%s "$f" 2>/dev/null)" = "600:$((${#nonce} / 2))" ] && [ "$(od -An -v -tx1 <&3 | tr -d " \n")" = "$nonce" ]; then "#,

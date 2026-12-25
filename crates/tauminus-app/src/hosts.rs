@@ -77,7 +77,6 @@ impl ImportReport {
 pub struct Revised {
     pub inventory: Arc<Inventory>,
     pub revision: u64,
-    labels: Arc<HashMap<HostId, Label>>,
 }
 
 impl Revised {
@@ -85,12 +84,6 @@ impl Revised {
         Self {
             inventory: Arc::new(inventory.clone()),
             revision,
-            labels: Arc::new(
-                inventory
-                    .hosts()
-                    .map(|host| (host.id.clone(), host.label.clone()))
-                    .collect(),
-            ),
         }
     }
 }
@@ -634,9 +627,9 @@ impl HostBook {
         self.shown
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .labels
-            .get(id)
-            .cloned()
+            .inventory
+            .host(id)
+            .map(|host| host.label.clone())
     }
 
     /// The list as it is now, without a copy, read-only. Holds the list's

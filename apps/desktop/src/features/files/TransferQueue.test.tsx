@@ -1,13 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
 import type { TransferView } from "@/ipc/index.ts";
 import { fakeFiles } from "@/ipc/fake-files.ts";
 import { FilesStore } from "./files-store.ts";
 import { Transfers } from "./TransferQueue.tsx";
+import { SftpPage } from "./SftpPage.tsx";
+import { sharedQueue } from "./shared-queue.ts";
 
 function downloadRow(overrides: Partial<TransferView>): TransferView {
   return {
@@ -152,4 +154,40 @@ it("escapes control and bidi marks in transfer status and bounds oversized route
   );
   expect(rows[1]?.textContent).toContain("Completed. <img src=x>^G<U+202E>ok. left<U+200E>over");
   await view.unmount();
+});
+
+it("renders only the row whose progress changed", async () => {
+  const client = fakeFiles();
+  // Count Reveal checks on the retained row. The store gets a fresh pending snapshot.
+  const renders = vi.fn<() => boolean>(() => true);
+  const unchanged = {
+    ...downloadRow({}),
+    get publicationPending() {
+      return renders();
+    },
+  };
+  const active = downloadRow({ id: 2, name: "log", status: { kind: "queued" } });
+  const rows = [unchanged, active];
+  vi.spyOn(client, "transfers").mockResolvedValue(rows);
+  const view = await render(
+    <SftpPage
+      client={client}
+      shell={{ hostActions: { unlockVaultThen: () => {} } }}
+      target="web"
+      hosts={[]}
+      links={new Map()}
+      compact={false}
+      initialQueueOpen
+    />,
+  );
+  await expect.element(view.getByText("report", { exact: true })).toBeVisible();
+  expect(renders).toHaveBeenCalled();
+  renders.mockClear();
+  rows[0] = downloadRow({ publicationPending: true });
+  rows[1] = { ...active, status: { kind: "transferring" }, done: 75 };
+  await sharedQueue(client, () => {}).refreshQueue();
+  await expect
+    .element(view.getByRole("progressbar", { name: "log progress" }))
+    .toHaveAttribute("value", "75");
+  expect(renders).not.toHaveBeenCalled();
 });

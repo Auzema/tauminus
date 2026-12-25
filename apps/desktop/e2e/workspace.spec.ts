@@ -427,7 +427,7 @@ test("marks a tab from a pane split after it opened", async ({ page }) => {
   await expect(tabs(page).first().getByRole("img", { name: "New output" })).toBeVisible();
 });
 
-test("opens the tab menu from the keyboard, and opens the local sharing preview", async ({
+test("opens the tab menu by keyboard, the local sharing preview and Captured lines", async ({
   page,
 }) => {
   await tabs(page).first().focus();

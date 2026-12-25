@@ -60,6 +60,12 @@ test("the status bar reopens running SFTP work and reveals the completed destina
   await work.click();
   await expect(summary).toHaveAttribute("aria-expanded", "true");
   await expect(list.getByRole("button", { name: "Reveal cat.jpg in destination" })).toBeVisible();
+  await summary.click();
+  const nav = tools.getByRole("navigation", { name: "Host tools sections" });
+  await nav.getByRole("button", { name: "Hosts", exact: true }).click();
+  await nav.getByRole("button", { name: "SFTP", exact: true }).click();
+  await expect(summary).toHaveAttribute("aria-expanded", "false");
+  await summary.click();
   const resume = list.getByRole("button", { name: "Resume notes.txt" });
   await expect(resume).toBeVisible();
   const clear = tools.getByRole("button", { name: "Clear history" });
