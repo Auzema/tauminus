@@ -82,6 +82,24 @@ void test("inventory requires both same-stem TS and TSX roots, including tests",
   assert.match(inventory(root), /#Frame .*Frame.test.tsx/);
 });
 
+void test("inventory lists a component once when files and include both name it", (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "desktop-inventory-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(path.join(root, "src"));
+  const write = (name, text) => writeFileSync(path.join(root, name), text);
+  write("src/frame.ts", "export const width = 200;");
+  write("src/Frame.tsx", "export function Frame(){return null}");
+  write(
+    "tsconfig.json",
+    JSON.stringify({
+      compilerOptions: { jsx: "preserve" },
+      files: ["src/Frame.tsx"],
+      include: ["src"],
+    }),
+  );
+  assert.equal(inventory(root).match(/#Frame /g).length, 1);
+});
+
 // Parse the same Markdown links a reader follows, including table cells and
 // reference links. Code samples and the remote issue are outside this check.
 const docs = path.resolve(import.meta.dirname, "../../../docs");

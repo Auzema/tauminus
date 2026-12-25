@@ -184,27 +184,12 @@ except OSError as e:
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
+#[expect(clippy::print_stderr, reason = "a skipped test must say so")]
 async fn linux_shell_fallback_reads_the_same_verdicts_without_python() {
     use super::stage_privacy::{ACL_SCRIPT, acl_probe_command};
     use std::os::unix::fs::{PermissionsExt as _, symlink};
     use tokio::process::Command;
 
-    if Command::new("getfacl")
-        .arg("--version")
-        .output()
-        .await
-        .is_err()
-    {
-        // CI installs acl, so a green run there shows these assertions ran.
-        assert!(
-            std::env::var_os("TAUMINUS_REQUIRE_ACL").is_none(),
-            "getfacl is required"
-        );
-        eprintln!("skipped: getfacl is not installed");
-        return;
-    }
-    let script = hex(ACL_SCRIPT.as_bytes());
-    let probe = |args: &[&str]| acl_probe_command(&script, args, false);
     async fn verdict(command: &str) -> String {
         let output = Command::new("/bin/sh")
             .args(["-c", command])
@@ -224,6 +209,23 @@ async fn linux_shell_fallback_reads_the_same_verdicts_without_python() {
         .unwrap()
         .into()
     }
+
+    if Command::new("getfacl")
+        .arg("--version")
+        .output()
+        .await
+        .is_err()
+    {
+        // CI installs acl, so a green run there shows these assertions ran.
+        assert!(
+            std::env::var_os("TAUMINUS_REQUIRE_ACL").is_none(),
+            "getfacl is required"
+        );
+        eprintln!("skipped: getfacl is not installed");
+        return;
+    }
+    let script = hex(ACL_SCRIPT.as_bytes());
+    let probe = |args: &[&str]| acl_probe_command(&script, args, false);
 
     let mut random = [0_u8; 8];
     SysRng.try_fill_bytes(&mut random).unwrap();

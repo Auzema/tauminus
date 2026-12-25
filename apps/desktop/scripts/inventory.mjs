@@ -142,7 +142,8 @@ function scan(project, desktop) {
     }
   }
   const rows = [];
-  for (const root of project.rootFiles) {
+  // A file in both "files" and "include" is a root twice on a case-sensitive file system.
+  for (const root of new Set(project.rootFiles)) {
     const file = relative(root);
     if (!production(file) || (!file.endsWith(".tsx") && owner(file) !== "design")) continue;
     const source = project.program.getSourceFile(root);
