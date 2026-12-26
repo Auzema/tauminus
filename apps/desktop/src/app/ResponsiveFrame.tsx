@@ -93,6 +93,32 @@ export function ResponsiveFrame({
   );
 }
 
+/** The phone's Agents screen. It is mounted for one visit. */
+function PhoneAgents({
+  store,
+  shell,
+  dismiss,
+  openRun,
+}: {
+  store: NonNullable<Workbench["agentSessions"]>;
+  shell: Workbench;
+  dismiss: () => void;
+  openRun: ReturnType<typeof useOpenRun>;
+}) {
+  const shown = useRef(false);
+  useLayoutEffect(() => {
+    shown.current = true;
+    return () => {
+      shown.current = false;
+    };
+  }, []);
+  const open = useOpenRow(shell, () => {
+    // A session found late dismisses only the visit that asked.
+    if (shown.current) dismiss();
+  });
+  return <AgentsList phone store={store} shell={shell} open={open} openRun={openRun} />;
+}
+
 function PhoneWorkspace({
   tab,
   setTab,
@@ -150,10 +176,6 @@ function PhoneWorkspace({
     previousScreen.current = screen;
   }, [screen]);
   const dismiss = () => go("Terminal");
-  const open = useOpenRow(shell, () => {
-    // A session found late leaves alone a screen gone to since the pick.
-    if (previousScreen.current === "Agents") dismiss();
-  });
   const openRun = useOpenRun(shell, dismiss);
   const inspectorOverlay = frame.inspectorOverlay !== undefined && (
     <Sheet side="right" label="Inspector" onClose={() => frame.onCloseInspectorOverlay?.()}>
@@ -173,7 +195,7 @@ function PhoneWorkspace({
   else if (active === "Hosts") body = hosts;
   else if (active === "Agents")
     body = shell.agentSessions ? (
-      <AgentsList phone store={shell.agentSessions} shell={shell} open={open} openRun={openRun} />
+      <PhoneAgents store={shell.agentSessions} shell={shell} dismiss={dismiss} openRun={openRun} />
     ) : (
       <p className="p-4">Agent sessions unavailable</p>
     );

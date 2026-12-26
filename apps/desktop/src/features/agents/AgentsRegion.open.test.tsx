@@ -1912,9 +1912,10 @@ describe("opening a row whose agent has no pane", () => {
   });
 
   it.each([
-    ["goes from the phone's Agents screen to the agent", "Agents", "Terminal"],
-    ["leaves the phone screen gone to since the pick", "More", "More"],
-  ] as const)("%s", async (_, then, shown) => {
+    ["goes from the phone's Agents screen to the agent", [], "Terminal"],
+    ["leaves the phone screen gone to since the pick", ["More"], "More"],
+    ["leaves a later visit to the phone's Agents screen open", ["More", "Agents"], "Agents"],
+  ] as const)("%s", async (_, visits, shown) => {
     const original = { width: window.innerWidth, height: window.innerHeight };
     try {
       await page.viewport(390, 844);
@@ -1929,7 +1930,10 @@ describe("opening a row whose agent has no pane", () => {
         .getByRole("button", { name: /^Codex\./u })
         .click();
       await waitFor(() => expect(backend.lists).toBe(1));
-      if (then !== "Agents") await view(then).click();
+      for (const name of visits) {
+        // oxlint-disable-next-line no-await-in-loop -- one screen after the other
+        await view(name).click();
+      }
       release();
       await waitFor(() => expect(backend.attached).toEqual(["session-1"]));
       await settle();
