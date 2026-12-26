@@ -1985,10 +1985,14 @@ impl Pump {
                 // Output that came before the picture is read before it
                 // takes the records' place.
                 self.flush();
-                if self.control.status.repaint_end()
-                    && let Some(observed) = &self.control.observed
-                {
-                    observed.reported();
+                if self.control.status.repaint_end() {
+                    if let Some(observed) = &self.control.observed {
+                        observed.reported();
+                    }
+                    let taps = lock(&self.control.tap.0).all();
+                    for tap in taps.into_iter().flatten() {
+                        tap.reported();
+                    }
                 }
                 self.drop_gone_view();
                 let watched = self.view.is_some();
@@ -2089,14 +2093,16 @@ impl Pump {
     /// screen model and the keeping of commands' output. O(1) under the
     /// lock; the taps run outside it.
     fn tap(&self, batch: &[u8]) {
-        let taps = lock(&self.control.tap.0).all();
-        for tap in taps.into_iter().flatten() {
-            tap.output(batch);
-        }
+        // The records first: the screen model takes a batch's status changes
+        // with the batch.
         let asked = match &self.control.observed {
             Some(observed) => observed.output(batch),
             None => self.control.status.output(batch),
         };
+        let taps = lock(&self.control.tap.0).all();
+        for tap in taps.into_iter().flatten() {
+            tap.output(batch);
+        }
         if asked {
             self.answer_query();
         }

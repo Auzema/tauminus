@@ -16,6 +16,14 @@ agent = "demo"
 version = 1
 
 [[rule]]
+name = "ask"
+region = "rows"
+pattern = '^Allow\?$'
+priority = 30
+activity = "needs-input"
+kind = "permission"
+
+[[rule]]
 name = "busy"
 region = "rows"
 pattern = 'esc to interrupt'
@@ -659,4 +667,67 @@ async fn another_programs_report_leaves_the_agents_records_alone() {
     tap.output(b"\x1b]7501;app=other:state=idle\x07\x1b]7501;app=demo:state=working\x07");
     settle().await;
     assert_eq!(drain(&mut receiver), NOTHING);
+}
+
+/// The report printed after a prompt reaches the consumer after the prompt
+/// was seen, whether they came in two batches or in one.
+#[tokio::test(start_paused = true)]
+async fn a_report_does_not_pass_the_prompt_printed_before_it() {
+    let ask: &[u8] = b"\x1b[2J\x1b[HAllow?";
+    let working: &[u8] = b"\x1b]7501;app=demo:state=working\x07";
+    for batches in [
+        vec![ask.to_vec(), working.to_vec()],
+        vec![[ask, working].concat()],
+    ] {
+        let screens = screens();
+        let (tap, mut receiver) = watch(&screens, &HostRef::Local, "demo");
+        tap.output(b"> ");
+        settle().await;
+        assert_eq!(drain(&mut receiver), ["ready:Idle"]);
+        for batch in &batches {
+            tap.output(batch);
+        }
+        settle().await;
+        assert_eq!(
+            drain(&mut receiver),
+            ["ask:NeedsInput(Some(Permission))", "osc:Working"],
+            "{} batches",
+            batches.len()
+        );
+    }
+}
+
+/// A bell counts before or after a report of the same batch, as printed.
+#[tokio::test(start_paused = true)]
+async fn a_bell_keeps_its_place_among_the_reports() {
+    let screens = screens();
+    let (tap, mut receiver) = watch(&screens, &HostRef::Local, "unknown-agent");
+    tap.output(b"\x1b]7501;app=unknown-agent:state=working\x07");
+    settle().await;
+    assert_eq!(drain(&mut receiver), ["osc:Working"]);
+    tap.output(b"\x07\x1b]7501;state=clear\x1b\\");
+    settle().await;
+    assert_eq!(drain(&mut receiver), ["weak", "osc:Clear"]);
+    tap.output(b"\x1b]7501;app=unknown-agent:state=working\x07");
+    settle().await;
+    assert_eq!(drain(&mut receiver), ["osc:Working"]);
+    tap.output(b"\x1b]7501;state=clear\x1b\\\x07");
+    settle().await;
+    assert_eq!(drain(&mut receiver), ["osc:Clear", "weak"]);
+}
+
+/// Reports whose output was dropped come after the loss, and no flood holds
+/// them back.
+#[tokio::test(start_paused = true)]
+async fn reports_of_dropped_output_still_come() {
+    let screens = screens();
+    let (tap, mut receiver) = watch(&screens, &HostRef::Local, "demo");
+    let flood = [
+        &b"\x1b]7501;app=demo:state=working\x07"[..],
+        &vec![b'x'; QUEUE_BYTES],
+    ]
+    .concat();
+    tap.output(&flood);
+    settle().await;
+    assert_eq!(drain(&mut receiver), ["gap", "osc:Working"]);
 }

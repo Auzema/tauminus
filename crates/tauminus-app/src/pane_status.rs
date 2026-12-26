@@ -6,9 +6,10 @@
 //!
 //! The session's pump scans each batch once: through the observer's feed
 //! when the observer owns the pane, so a prompt return ends the reports in
-//! output order, and with [`PaneStatus::output`] otherwise. Whoever follows
-//! the pane, the observer or a managed agent's record, drains the ordered
-//! changes from [`PaneStatus::records`] and keeps none of its own.
+//! output order, and with [`PaneStatus::output`] otherwise, before the taps
+//! hear the batch. Whoever follows the pane, the observer or a managed
+//! agent's screen model, drains the ordered changes from
+//! [`PaneStatus::records`] and keeps no records of its own.
 //!
 //! A terminal's holder keeps records too and ends its picture of the session
 //! with them, after a root `clear`. That picture replaces these records: it
@@ -22,14 +23,12 @@ use tauminus_domain::agent_status::HostTime;
 use tauminus_domain::osc_status::{
     OscScanner, OscSignal, StatusRecords, StatusReport, StatusState,
 };
-use tokio::sync::Notify;
 
 /// The scanner and records of one session.
 #[derive(Debug, Default)]
 pub struct PaneStatus {
     scanner: Mutex<OscScanner>,
     records: Mutex<StatusRecords>,
-    changed: Notify,
     /// The holder's records in the picture being painted.
     painted: Mutex<Option<Painted>>,
 }
@@ -58,14 +57,10 @@ impl PaneStatus {
         lock(&self.scanner).scan(bytes, found);
     }
 
-    /// Takes one report into the records and wakes their reader when a
-    /// change now waits. Returns whether one does.
+    /// Takes one report into the records. Returns whether a change now waits
+    /// that did not before.
     pub(crate) fn report(&self, report: StatusReport) -> bool {
-        let changed = lock(&self.records).apply(report, now());
-        if changed {
-            self.changed.notify_one();
-        }
-        changed
+        lock(&self.records).apply(report, now())
     }
 
     /// Scans a batch of a pane the observer does not own and takes its
@@ -117,22 +112,12 @@ impl PaneStatus {
         let Some(painted) = lock(&self.painted).take().filter(|one| one.cleared) else {
             return false;
         };
-        let changed = lock(&self.records).replace(painted.records, now());
-        if changed {
-            self.changed.notify_one();
-        }
-        changed
+        lock(&self.records).replace(painted.records, now())
     }
 
     /// The records. Hold the guard only to read or change them.
     pub fn records(&self) -> MutexGuard<'_, StatusRecords> {
         lock(&self.records)
-    }
-
-    /// Waits until a change waits to be drained. One reader at a time; a
-    /// change that came with nobody waiting wakes the next wait at once.
-    pub async fn changed(&self) {
-        self.changed.notified().await;
     }
 }
 

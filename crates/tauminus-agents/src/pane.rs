@@ -11,7 +11,7 @@ use std::time::Duration;
 use tauminus_app::ports::{PaneSignal, RuleRef};
 use tauminus_domain::TerminalSize;
 use tauminus_domain::agent_status::{Evidence, HostTime, ScreenReport, Stamp};
-use tauminus_domain::osc_status::{OscScanner, OscSignal, StatusChange};
+use tauminus_domain::osc_status::{OscScanner, OscSignal, StatusChange, StatusState};
 use tokio::time::Instant;
 
 use crate::rules::{MAX_ROWS, RuleSet, Verdict};
@@ -95,21 +95,57 @@ impl PaneScreen {
     /// weak report, however many sequences it holds. O(n) for n bytes plus
     /// the grid work the bytes ask for.
     pub fn feed(&mut self, bytes: &[u8], at: HostTime, out: &mut Vec<PaneSignal>) {
-        if bytes.is_empty() {
-            return;
+        self.take(bytes, Vec::new(), (Instant::now(), at), None, out);
+    }
+
+    /// Reads a batch of output and the status changes that came with it, as
+    /// [`Self::feed`] and [`Self::report`], in the stream's order: with
+    /// changes to give, the screen is looked at as it stood at the batch's
+    /// last report, so a prompt printed before a report is seen before the
+    /// report counts. The bell's report follows the changes, where a live
+    /// source ignores it, unless it was printed before a `clear`.
+    pub fn take(
+        &mut self,
+        bytes: &[u8],
+        changes: Vec<StatusChange>,
+        (now, at): (Instant, HostTime),
+        rules: Option<&(Arc<RuleSet>, bool)>,
+        out: &mut Vec<PaneSignal>,
+    ) {
+        let mut found = Vec::new();
+        self.osc.scan(bytes, &mut found);
+        let (mut reported, mut weak, mut cleared) = (0, false, false);
+        for (end, signal) in found {
+            match signal {
+                OscSignal::Notification(_) | OscSignal::Bell => (weak, cleared) = (true, false),
+                OscSignal::Status(report) => {
+                    reported = end;
+                    cleared |= weak && report.state == StatusState::Clear;
+                }
+                OscSignal::StatusQuery => {}
+            }
         }
-        self.screen.feed(bytes);
-        self.dirty = true;
-        let weak = self
-            .osc
-            .feed(bytes)
-            .iter()
-            .any(|signal| matches!(signal, OscSignal::Notification(_) | OscSignal::Bell));
-        if weak {
-            out.push(PaneSignal::Evidence {
-                evidence: Evidence::Weak(self.stamp(at)),
-                rule: None,
-            });
+        let (before, after) = bytes.split_at(reported);
+        self.draw(before);
+        if !changes.is_empty() {
+            out.extend(self.evaluate(now, at, rules));
+        }
+        let mut weak = weak.then(|| PaneSignal::Evidence {
+            evidence: Evidence::Weak(self.stamp(at)),
+            rule: None,
+        });
+        if cleared {
+            out.extend(weak.take());
+        }
+        self.report(changes, out);
+        out.extend(weak);
+        self.draw(after);
+    }
+
+    fn draw(&mut self, bytes: &[u8]) {
+        if !bytes.is_empty() {
+            self.screen.feed(bytes);
+            self.dirty = true;
         }
     }
 

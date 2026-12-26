@@ -4746,3 +4746,73 @@ async fn a_report_half_read_when_a_holder_paints_is_not_lost() {
     send(&events, TerminalEvent::Output(b"p=codex\x07".to_vec())).await;
     assert_eq!(waiting_changes(&manager, id), [StatusState::Working]);
 }
+
+/// What a tap found in the session's records, at each of its calls.
+#[derive(Debug, Default)]
+struct StatusTap {
+    status: Mutex<Option<Arc<PaneStatus>>>,
+    seen: Mutex<Vec<(&'static str, Vec<StatusState>)>>,
+}
+
+impl StatusTap {
+    fn take(&self, call: &'static str) {
+        let held = lock(&self.status).clone().unwrap();
+        let changes = held.records().drain();
+        let found = changes
+            .into_iter()
+            .filter_map(|change| match change {
+                StatusChange::Report { report, .. } => Some(report.state),
+                StatusChange::Gap => None,
+            })
+            .collect();
+        lock(&self.seen).push((call, found));
+    }
+}
+
+impl OutputTap for StatusTap {
+    fn output(&self, _: &[u8]) {
+        self.take("output");
+    }
+    fn resize(&self, _: TerminalSize) {}
+    fn reported(&self) {
+        self.take("repaint");
+    }
+    fn end(&self) {}
+}
+
+/// A tap takes a batch's status changes with the batch, so the records hold
+/// them by then; a repaint that changes them says so.
+#[tokio::test(start_paused = true)]
+async fn a_tap_finds_the_records_as_its_batch_left_them() {
+    let manager = SessionManager::new(config());
+    let (id, events, _input, _) = asked_on(
+        &manager,
+        tauminus_domain::SessionKind::Local,
+        Box::new(Kept),
+        16,
+    );
+    let tap = Arc::new(StatusTap::default());
+    *lock(&tap.status) = Some(manager.status(id).unwrap());
+    let kind = TapKind::Agent;
+    manager.set_tap(id, kind, Some(tap.clone())).unwrap();
+    let working = b"\x1b]7501;state=working:app=codex\x07".to_vec();
+    send(&events, TerminalEvent::Output(working)).await;
+    paint(
+        &events,
+        b"\x1b]7501;state=clear\x1b\\\x1b]7501;state=idle:app=codex\x1b\\",
+    )
+    .await;
+    // The same picture again changes nothing.
+    paint(
+        &events,
+        b"\x1b]7501;state=clear\x1b\\\x1b]7501;state=idle:app=codex\x1b\\",
+    )
+    .await;
+    assert_eq!(
+        *lock(&tap.seen),
+        [
+            ("output", vec![StatusState::Working]),
+            ("repaint", vec![StatusState::Idle])
+        ]
+    );
+}
