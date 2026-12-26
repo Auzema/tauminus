@@ -4592,3 +4592,135 @@ async fn an_observed_pane_tells_the_observer_of_a_repaint() {
     };
     assert_eq!(report.question, None);
 }
+
+/// Whether a write to another pane goes out when the source, `cols` wide,
+/// printed `gap` after the view asked, with `echo` sent to it.
+async fn goes_out(cols: u16, before: &[u8], gap: &[u8], echo: &[u8]) -> bool {
+    let manager = SessionManager::new(config());
+    let open = |cols| {
+        let (events_tx, events) = mpsc::channel(16);
+        let (input, input_rx) = mpsc::channel(8);
+        let stream = TerminalStream {
+            input,
+            events,
+            terminator: Box::new(CountingTerminator::default()),
+        };
+        let size = TerminalSize::new(cols, 8).unwrap();
+        let slot = manager.reserve().unwrap().with_size(size);
+        let id = manager.attach(slot, stream, RecordingSink::default(), SessionMeta::local());
+        (id, events_tx, input_rx)
+    };
+    let (source, events, _source_input) = open(cols);
+    let (peer, _peer_events, _peer_input) = open(cols);
+    send(&events, TerminalEvent::Output(before.to_vec())).await;
+    let seen = manager.received(source).unwrap();
+    send(&events, TerminalEvent::Output(gap.to_vec())).await;
+    let guards = [crate::agents::InputGuard {
+        session: source,
+        epoch: 0,
+        seen: Some(seen),
+    }];
+    manager.start_guarded_input(peer, &guards, echo, || std::task::Poll::Ready(true)) == Ok(())
+}
+
+/// What the shipped console host wrote for cmd.exe at `prompt $G`, measured on
+/// Windows 11 at 30 by 8: the start, then each write and its echo.
+const CMD_START: &[u8] = b"\x1b[1t\x1b[6n\x1b[c\x1b[?1004h\x1b[?9001h\x1b[1;1H\x1b[?7l\x1b[?7h\
+    \x1b]0;C:\\Windows\\system32\\cmd.exe - prompt  $G\x1b\\\
+    \x1b]0;C:\\Windows\\system32\\cmd.exe\x1b\\\r\n>";
+
+#[tokio::test(start_paused = true)]
+async fn a_completion_is_sent_on_over_the_echoes_cmd_writes() {
+    let mut before = CMD_START.to_vec();
+    for (typed, echoed) in [
+        ("g", "\x1b[2;2Hg\x1b[2;3H"),
+        ("it ch", "\x1b[2;3Hit ch\x1b[2;8H"),
+        ("eckout ", "\x1b[2;8Heckout \x1b[2;15H"),
+        ("0123456789", "\x1b[2;15H0123456789\x1b[2;25H"),
+        // Past the last column: the next row, with no newline.
+        ("abcdefghijklmnop", "\x1b[2;25Habcdefghijklmnop\x1b[3;11H"),
+        ("q", "\x1b[3;11Hq\x1b[3;12H"),
+        ("\u{4e2d}\u{6587}", "\x1b[3;12H\u{4e2d}\u{6587}\x1b[3;16H"),
+        ("e\u{301}", "\x1b[3;16He\u{301}\x1b[3;17H"),
+        ("z", "\x1b[3;17Hz\x1b[3;18H"),
+        ("\u{1f600}", "\x1b[3;18H\u{1f600}\x1b[3;20H"),
+    ] {
+        assert!(
+            goes_out(30, &before, echoed.as_bytes(), typed.as_bytes()).await,
+            "{typed:?}: {echoed:?}"
+        );
+        // A prefix of what was sent, as far as the echo got.
+        let longer = format!("{typed} and more");
+        assert!(goes_out(30, &before, echoed.as_bytes(), longer.as_bytes()).await);
+        before.extend_from_slice(echoed.as_bytes());
+    }
+}
+
+/// PowerShell's line editor on an empty line, as measured.
+#[tokio::test(start_paused = true)]
+async fn a_completion_is_sent_on_over_the_first_echo_powershell_writes() {
+    let start = b"\x1b[1t\x1b[6n\x1b[c\x1b[?1004h\x1b[?9001h\x1b[1;1H> ";
+    let echoed = b"\x1b[?25l\x1b[1;3H\x1b[93mg\x1b[39;49m\x1b[0m\x1b[1;4H\x1b[?25h";
+    assert!(goes_out(30, start, echoed, b"g").await);
+    // With text on the line it draws the line again from its start: a jump
+    // back, as the console host built into Windows made too.
+    let typed = [&start[..], echoed].concat();
+    let redrawn = b"\x1b[?25l\x1b[1;3H\x1b[93mgi\x1b[39;49m\x1b[0m\x1b[1;5H\x1b[?25h";
+    assert!(!goes_out(30, &typed, redrawn, b"i").await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_completion_is_refused_when_the_prompt_moved_on() {
+    // The line holds `>g`, and the cursor is at row 2, column 3.
+    let before = [CMD_START, b"\x1b[2;2Hg\x1b[2;3H"].concat();
+    for (what, gap) in [
+        ("another row", "\x1b[3;3Hit\x1b[3;5H"),
+        ("another row, no text", "\x1b[5;1H"),
+        ("a jump back", "\x1b[2;2Hit\x1b[2;4H"),
+        ("a jump back after the echo", "\x1b[2;3Hit\x1b[2;2H"),
+        ("columns the echo did not cover", "\x1b[2;3Hit\x1b[2;9H"),
+        ("columns short of the echo", "\x1b[2;3Hit\x1b[2;4H"),
+        ("a position with no text", "\x1b[2;9H"),
+        ("the home position", "\x1b[H"),
+        ("an erase", "\x1b[2;3H\x1b[K"),
+        ("a cleared screen", "\x1b[2J"),
+        ("a newline", "it\r\n"),
+        ("a carriage return", "it\r"),
+        ("a second prompt", "\x1b[2;3Hit\r\n>"),
+        ("a prompt drawn elsewhere", "\x1b[3;1H>\x1b[3;2H"),
+        ("a scroll", "\x1b[S"),
+        ("another form of position", "\x1b[2;3f"),
+        ("text that was not sent", "\x1b[2;3Hxy\x1b[2;5H"),
+    ] {
+        assert!(
+            !goes_out(30, &before, gap.as_bytes(), b"it").await,
+            "{what}"
+        );
+    }
+    // Nothing was sent to this pane: only a position it already has passes.
+    assert!(goes_out(30, &before, b"\x1b[?25l\x1b[2;3H\x1b[?25h", b"").await);
+    assert!(!goes_out(30, &before, b"\x1b[2;4H", b"").await);
+}
+
+/// Measured at 20 columns, the host writes a carriage return where the echo
+/// ends on the last column.
+#[tokio::test(start_paused = true)]
+async fn a_completion_is_refused_over_a_wrap_written_with_a_carriage_return() {
+    let before = [CMD_START, b"\x1b[2;2Habcdefghijklmnopq\x1b[2;19H"].concat();
+    assert!(!goes_out(20, &before, b"\x1b[2;19Hrs \r\x1b[3;1H", b"rs ").await);
+}
+
+/// At the bottom row a wrap scrolls the screen, as measured after ten Enters.
+#[tokio::test(start_paused = true)]
+async fn a_completion_is_refused_over_a_scroll() {
+    let mut before = CMD_START.to_vec();
+    for row in 3..=8 {
+        before.extend_from_slice(format!("\x1b[{};2H\r\n>", row - 1).as_bytes());
+    }
+    before.extend_from_slice(b"\x1b[8;2H\r\n>\x1b[8;2H\r\n>");
+    assert!(goes_out(30, &before, b"\x1b[8;2Hg\x1b[8;3H", b"g").await);
+    let typed = [before.as_slice(), b"\x1b[8;2Hg\x1b[8;3H"].concat();
+    let sent = b"abcdefghijklmnopqrstuvwxyz0123";
+    let scrolled = b"\x1b[8;3Habcdefghijklmnopqrstuvwxyz0123\x1b[8;3H";
+    assert!(!goes_out(30, &typed, scrolled, sent).await);
+}

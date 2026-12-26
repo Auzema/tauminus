@@ -418,14 +418,27 @@ impl Recent {
 
     /// Since the view accepted a completion, only display modes may
     /// change. On a peer write the source may also have echoed all or a
-    /// prefix of the suffix it already received.
-    fn still_completing(&self, received: u64, seen: u64, mut echo: &[u8]) -> bool {
+    /// prefix of the suffix it already received. The console host shipped on
+    /// Windows writes such an echo between cursor positions (#1181), so a
+    /// position passes where the echo so far leaves the cursor, and nowhere
+    /// else: not another row but by wrapping, not after a scroll.
+    fn still_completing(
+        &self,
+        received: u64,
+        seen: u64,
+        mut echo: &[u8],
+        size: TerminalSize,
+    ) -> bool {
         let gap = received.saturating_sub(seen);
         if gap > self.buf.len() as u64 {
             return false;
         }
-        let bytes = self.last(usize::try_from(gap).unwrap_or(self.buf.len()));
-        let mut rest = bytes.as_slice();
+        let gap = usize::try_from(gap).unwrap_or(self.buf.len());
+        let kept = self.last(self.buf.len());
+        let (before, bytes) = kept.split_at(kept.len() - gap);
+        // Followed only when a position is there to check.
+        let mut cursor = bytes.contains(&b'H').then(|| EchoCursor::at(before, size));
+        let mut rest = bytes;
         while let Some((&byte, next)) = rest.split_first() {
             if let Some(csi) = rest.strip_prefix(b"\x1b[") {
                 let Some(end) = csi.iter().position(|b| (0x40..=0x7e).contains(b)) else {
@@ -437,11 +450,16 @@ impl Recent {
                         .iter()
                         .all(|b| b.is_ascii_digit() || matches!(b, b';' | b':'));
                 let mode = matches!(command[0], b'h' | b'l') && matches!(params, b"?25" | b"?2004");
-                if !appearance && !mode {
+                let position = command[0] == b'H'
+                    && cursor.as_ref().is_some_and(|cursor| cursor.is_at(params));
+                if !appearance && !mode && !position {
                     return false;
                 }
                 rest = &command[1..];
             } else if !byte.is_ascii_control() && echo.first() == Some(&byte) {
+                if cursor.as_mut().is_some_and(|cursor| !cursor.echoed(byte)) {
+                    return false;
+                }
                 echo = &echo[1..];
                 rest = next;
             } else {
@@ -463,6 +481,62 @@ impl Recent {
             out.extend_from_slice(&newer[skip - older.len()..]);
         }
         out
+    }
+}
+
+/// Where the cursor was when the view asked, as the output kept before then
+/// leaves it, and where the echo takes it from there.
+struct EchoCursor {
+    terminal: avt::Terminal,
+    cols: usize,
+    /// The start of a character whose other bytes have not come.
+    part: Vec<u8>,
+}
+
+impl EchoCursor {
+    /// O(`before`), at most [`RECENT_OUTPUT`].
+    fn at(before: &[u8], size: TerminalSize) -> Self {
+        let (cols, rows) = (usize::from(size.cols()), usize::from(size.rows()));
+        #[expect(clippy::expect_used, reason = "a `TerminalSize` is never empty")]
+        let mut terminal = avt::Terminal::new(cols, rows).expect("a size with cells");
+        terminal.feed(String::from_utf8_lossy(before).as_ref());
+        Self {
+            terminal,
+            cols,
+            part: Vec::new(),
+        }
+    }
+
+    /// Takes one byte of the echo. False when its character scrolled the
+    /// screen: the cursor went back and no row down.
+    fn echoed(&mut self, byte: u8) -> bool {
+        self.part.push(byte);
+        let Ok(text) = std::str::from_utf8(&self.part) else {
+            return true;
+        };
+        let before = self.terminal.cursor();
+        self.terminal.feed(text);
+        self.part.clear();
+        let after = self.terminal.cursor();
+        after.row > before.row || after.col >= before.col
+    }
+
+    /// Whether the parameters of a `CSI H` name the cursor.
+    fn is_at(&self, params: &[u8]) -> bool {
+        let mut numbers = params.split(|&byte| byte == b';').map(|number| {
+            let number = std::str::from_utf8(number).ok()?;
+            if number.is_empty() {
+                Some(1)
+            } else {
+                number.parse::<usize>().ok().map(|n| n.max(1))
+            }
+        });
+        let row = numbers.next().flatten();
+        let col = numbers.next().unwrap_or(Some(1));
+        let cursor = self.terminal.cursor();
+        numbers.next().is_none()
+            && row == Some(cursor.row + 1)
+            && col == Some(cursor.col.min(self.cols - 1) + 1)
     }
 }
 
@@ -1052,13 +1126,15 @@ impl SessionManager {
         let mut outputs = Vec::with_capacity(panes.len());
         for (id, seen) in panes {
             let entry = sessions.get(&id).ok_or(Refusal::Retargeted)?;
+            // Before the ring's lock, which the pump takes first.
+            let size = lock(&entry.control.screen).size();
             let recent = lock(&entry.control.recent);
             if recent.transferring {
                 return Err(Refusal::Transferring);
             }
             let received = entry.control.received.load(Ordering::Relaxed);
             let echo = if id == target { &[][..] } else { source_echo };
-            if seen.is_some_and(|seen| !recent.still_completing(received, seen, echo)) {
+            if seen.is_some_and(|seen| !recent.still_completing(received, seen, echo, size)) {
                 return Err(Refusal::PromptMoved);
             }
             outputs.push(recent);
