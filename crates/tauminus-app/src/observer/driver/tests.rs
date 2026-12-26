@@ -112,7 +112,7 @@ async fn wait(ms: u64) {
 /// The user types a CLI's name at the shell, and the CLI turns its modes
 /// on.
 fn starts(world: &World, pane: &PaneFeed, session: u64, cli: &str, pid: u32) {
-    pane.submitted();
+    pane.submitted_lines(1);
     world.probe.set(root(session), agent(cli, pid));
     pane.output(b"\x1b[?2004h\x1b[?1049h");
 }
@@ -201,12 +201,12 @@ async fn a_lost_item_resyncs_the_pane_from_its_modes() {
         let pane = world.attach(1);
         // Before the task reads the queue: with room for two, the edge is
         // lost.
-        pane.submitted();
+        pane.submitted_lines(1);
         world.probe.set(root(1), agent("claude-code", CLAUDE));
         pane.output(b"\x1b]133;C\x07\x1b[?1049h");
         wait(3000).await;
         // A keystroke line in the CLI, which alone proves nothing.
-        pane.submitted();
+        pane.submitted_lines(1);
         wait(3000).await;
         world.shown(1)
     }
@@ -221,11 +221,11 @@ async fn a_lost_item_resyncs_the_pane_from_its_modes() {
 async fn a_submit_with_no_interactive_evidence_binds_nothing() {
     let world = World::new();
     let pane = world.attach(1);
-    pane.submitted();
+    pane.submitted_lines(1);
     world.probe.set(root(1), agent("claude-code", CLAUDE));
     pane.output(b"\x1b]133;C\x07");
     wait(3000).await;
-    pane.submitted();
+    pane.submitted_lines(1);
     wait(3000).await;
     assert_eq!(world.shown(1), None);
 }

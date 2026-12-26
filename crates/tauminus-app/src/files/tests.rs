@@ -254,7 +254,7 @@ async fn with_concurrency_two_and_five_jobs_exactly_two_transfer_at_any_time() {
 #[tokio::test]
 async fn the_default_is_three_at_once_and_each_transfer_has_a_session_of_its_own() {
     let (connector, files) = files();
-    assert_eq!(files.limits().concurrent, 3);
+    assert_eq!(files.inner.lock().limits.concurrent, 3);
     let id = open(&files).await;
     let fake = sftp(&connector);
     *fake.delay.lock().unwrap() = Duration::from_millis(40);
@@ -634,7 +634,7 @@ async fn cancelling_a_group_cancels_each_member_and_removes_part_files() {
 
 async fn queued_directory(files: &Files, session: u64) -> u64 {
     files
-        .stage_remote_directory(session, &[], "copies", "/copies", 0o755, None)
+        .stage_remote_directory_for_copy(session, &[], "copies", "/copies", (0o755, None), false)
         .await
         .unwrap()
         .0
@@ -651,8 +651,14 @@ async fn retirement_while_staging_never_discards_on_the_original_or_replacement_
         let reply = Arc::new(tokio::sync::Semaphore::new(0));
         *original.directory_stage_gate.lock().unwrap() = Some(Arc::clone(&reply));
         let sources = [source];
-        let pending =
-            files.stage_remote_directory(destination, &sources, "empty", "/empty", 0o700, None);
+        let pending = files.stage_remote_directory_for_copy(
+            destination,
+            &sources,
+            "empty",
+            "/empty",
+            (0o700, None),
+            false,
+        );
         tokio::pin!(pending);
         tokio::select! {
             biased;
@@ -699,11 +705,25 @@ async fn completed_children_wait_for_the_outer_directory_to_publish_before_revea
     });
     let session = open(&files).await;
     let (outer, root) = files
-        .stage_remote_directory(session, &[], "photos", "/home/ops/photos", 0o755, None)
+        .stage_remote_directory_for_copy(
+            session,
+            &[],
+            "photos",
+            "/home/ops/photos",
+            (0o755, None),
+            false,
+        )
         .await
         .unwrap();
     let (inner, work) = files
-        .stage_remote_directory(session, &[], "pets", &format!("{root}/pets"), 0o755, None)
+        .stage_remote_directory_for_copy(
+            session,
+            &[],
+            "pets",
+            &format!("{root}/pets"),
+            (0o755, None),
+            false,
+        )
         .await
         .unwrap();
     let child = files
@@ -745,7 +765,14 @@ async fn cancelled_publication_releases_completed_children_but_retryable_failure
         });
         let session = open(&files).await;
         let (parent, work) = files
-            .stage_remote_directory(session, &[], "photos", "/photos", 0o755, None)
+            .stage_remote_directory_for_copy(
+                session,
+                &[],
+                "photos",
+                "/photos",
+                (0o755, None),
+                false,
+            )
             .await
             .unwrap();
         let child = files
@@ -808,7 +835,14 @@ async fn ordinary_queue_rejection_discards_its_staged_directory() {
     queued_directory(&files, session).await;
     assert!(matches!(
         files
-            .stage_remote_directory(session, &[], "copies", "/copies", 0o755, None)
+            .stage_remote_directory_for_copy(
+                session,
+                &[],
+                "copies",
+                "/copies",
+                (0o755, None),
+                false
+            )
             .await,
         Err(FilesError::Busy(_))
     ));
@@ -832,7 +866,14 @@ async fn deleting_the_source_of_a_queued_empty_directory_neither_publishes_nor_d
     let busy = download(&files, destination, "busy");
     until(&files, busy, |row| row.progress.total > 0).await;
     let (directory, _) = files
-        .stage_remote_directory(destination, &[source], "empty", "/empty", 0o700, None)
+        .stage_remote_directory_for_copy(
+            destination,
+            &[source],
+            "empty",
+            "/empty",
+            (0o700, None),
+            false,
+        )
         .await
         .unwrap();
     files.seal_directory(directory, vec![]).unwrap();
@@ -1499,8 +1540,8 @@ async fn set_limits_never_stops_the_queue() {
         concurrent: 0,
         history_keep: 9_999,
     });
-    assert_eq!(files.limits().concurrent, 1);
-    assert_eq!(files.limits().history_keep, 200);
+    assert_eq!(files.inner.lock().limits.concurrent, 1);
+    assert_eq!(files.inner.lock().limits.history_keep, 200);
     let id = open(&files).await;
     let transfer = download(&files, id, "a");
     until(&files, transfer, |t| t.status == TransferStatus::Completed).await;
@@ -1806,7 +1847,7 @@ mod host_to_host {
             gate.await.unwrap();
             selected.copy(from, "/srv/a.bin", to, &work, false, "/tmp/s".into())
         });
-        files.cancel_unsealed_directories(&[folder]);
+        files.cancel_many(&files.retire_directory_admissions(&[folder]));
         resume.send(()).unwrap();
         assert!(matches!(
             pending.await.unwrap(),
@@ -1831,7 +1872,7 @@ mod host_to_host {
     async fn a_paused_sealed_directory_keeps_its_path_but_refuses_new_children() {
         let (_, files, from, to) = two_hosts(128).await;
         let (folder, work) = files
-            .stage_remote_directory(to, &[], "folder", "/out/folder", 0o755, None)
+            .stage_remote_directory_for_copy(to, &[], "folder", "/out/folder", (0o755, None), false)
             .await
             .unwrap();
         files.pause(folder).unwrap();
@@ -1849,7 +1890,7 @@ mod host_to_host {
             ),
             Err(FilesError::NoTransfer)
         ));
-        files.cancel_unsealed_directories(&[folder]);
+        files.cancel_many(&files.retire_directory_admissions(&[folder]));
         assert_eq!(get(&files, folder).status, TransferStatus::Paused);
         files.resume(folder).unwrap();
         until(&files, folder, |row| {
@@ -1897,18 +1938,18 @@ mod host_to_host {
         })
         .await;
         let (independent, _) = files
-            .stage_remote_directory(to, &[], "other", "/out/other", 0o755, None)
+            .stage_remote_directory_for_copy(to, &[], "other", "/out/other", (0o755, None), false)
             .await
             .unwrap();
         files.seal_staged_directory(inner).unwrap();
         files.seal_staged_directory(outer).unwrap();
         assert_eq!(get(&files, outer).status, TransferStatus::Queued);
-        files.cancel_unsealed_directories(&[outer, inner]);
+        files.cancel_many(&files.retire_directory_admissions(&[outer, inner]));
         for id in [child, sibling, inner, outer] {
             until(&files, id, |row| row.status == TransferStatus::Completed).await;
         }
         assert_eq!(get(&files, independent).status, TransferStatus::Queued);
-        files.cancel_unsealed_directories(&[independent]);
+        files.cancel_many(&files.retire_directory_admissions(&[independent]));
         assert!(!get(&files, child).publication_pending);
         assert_eq!(get(&files, child).destination, "/out/folder/nested/a.bin");
         let stored = dst.sftp.store.files.lock().unwrap();
@@ -1938,7 +1979,7 @@ mod host_to_host {
             row.status == TransferStatus::Transferring
         })
         .await;
-        files.cancel_unsealed_directories(&[folder]);
+        files.cancel_many(&files.retire_directory_admissions(&[folder]));
         until(&files, child, |row| row.status == TransferStatus::Cancelled).await;
         until(&files, folder, |row| {
             row.status == TransferStatus::Cancelled
@@ -1999,7 +2040,7 @@ mod host_to_host {
             .unwrap();
         files.seal_directory(folder, vec![copy, sibling]).unwrap();
         // Retirement can race a missing seal reply while a child is still writing.
-        files.cancel_unsealed_directories(&[folder]);
+        files.cancel_many(&files.retire_directory_admissions(&[folder]));
         let conflict = until(&files, copy, |t| t.status == TransferStatus::Conflict).await;
         until(&files, sibling, |t| t.status == TransferStatus::Completed).await;
         assert_eq!(get(&files, folder).status, TransferStatus::Queued);
@@ -2772,10 +2813,10 @@ async fn a_stop_after_download_publication_keeps_the_completed_row_and_warning()
     let note = "Replacement reached the destination. Could not sync the destination directory.";
     *fake.published_on_stop.lock().unwrap() = Some(note.to_owned());
     let id = files
-        .download_as(
+        .download_selected(
             session,
             "/report",
-            root.path(),
+            &root.path().into(),
             true,
             Some(("report", approval)),
         )

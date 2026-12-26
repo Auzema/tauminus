@@ -63,8 +63,6 @@ pub enum ProjectError {
     HomeRemove,
     #[error("project {0} is of This computer, which sync never carries")]
     LocalNotSynced(ProjectId),
-    #[error("position {position} is past the {len} projects on the host")]
-    Position { position: usize, len: usize },
 }
 
 impl ProjectError {
@@ -394,37 +392,6 @@ impl ProjectList {
         let removed = self.projects.remove(i);
         self.renumber();
         Ok(removed)
-    }
-
-    /// Moves a project to `position` among the projects of its own host;
-    /// the others keep their relative order. O(n).
-    pub fn move_to(&mut self, id: &ProjectId, position: usize) -> Result<(), ProjectError> {
-        let i = self.index(id)?;
-        let host = self.projects[i].host.clone();
-        let indices: Vec<usize> = self
-            .projects
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| p.host == host)
-            .map(|(i, _)| i)
-            .collect();
-        if position >= indices.len() {
-            return Err(ProjectError::Position {
-                position,
-                len: indices.len(),
-            });
-        }
-        let from = indices.iter().position(|&j| j == i).unwrap_or(0);
-        let (first, last) = (indices[0], indices[indices.len() - 1]);
-        let block = &mut self.projects[first..=last];
-        // A host's projects are contiguous, so the block is exactly them.
-        if from < position {
-            block[from..=position].rotate_left(1);
-        } else {
-            block[position..=from].rotate_right(1);
-        }
-        self.renumber();
-        Ok(())
     }
 
     /// Moves a project relative to a sibling anchor on its own host, returning

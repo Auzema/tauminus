@@ -12,7 +12,7 @@ use super::{
     MAX_SEEN_MARKS, MAX_SESSIONS, MAX_SETTINGS, MAX_TABS, MAX_WORKSPACES, ProjectSelectionRecord,
     QuarantineNotice, RecentRecord, SessionRecord, StateError, StateStore, TabRecord,
     WorkspaceRecord, WorkspaceSet, check_import, check_inventory, check_key, check_layout,
-    check_lookup, check_pane_tree, check_seen, check_set, check_setting,
+    check_lookup, check_seen, check_set, check_setting,
 };
 use super::{DiffNoteRecord, MAX_DIFF_NOTES_PER_PROJECT, check_diff_note};
 use crate::ports::BoxFuture;
@@ -143,6 +143,11 @@ impl MemoryStateStore {
         self.lock().tabs.insert(tab.id.clone(), tab);
     }
 
+    #[cfg(test)]
+    pub(crate) fn put_tree_unchecked(&self, id: String, tree: String) {
+        self.lock().pane_trees.insert(id, tree);
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -241,15 +246,6 @@ impl StateStore for MemoryStateStore {
         format!("{:032x}", state.next_id)
     }
 
-    fn put_workspace(&self, workspace: WorkspaceRecord) -> BoxFuture<'_, Result<(), StateError>> {
-        self.run(|s| {
-            workspace.check()?;
-            workspace_room(s, &workspace.id)?;
-            s.workspaces.insert(workspace.id.clone(), workspace);
-            Ok(())
-        })
-    }
-
     fn workspaces(&self) -> BoxFuture<'_, Result<Vec<WorkspaceRecord>, StateError>> {
         self.run(|s| {
             let mut all: Vec<_> = s.workspaces.values().cloned().collect();
@@ -274,26 +270,6 @@ impl StateStore for MemoryStateStore {
             }
             s.selections.retain(|(workspace, _), _| *workspace != id);
             Ok(existed)
-        })
-    }
-
-    fn put_tab(&self, tab: TabRecord) -> BoxFuture<'_, Result<(), StateError>> {
-        self.run(|s| {
-            tab.check()?;
-            if !s.workspaces.contains_key(&tab.workspace_id) {
-                return Err(StateError::Missing("workspace"));
-            }
-            full(&s.tabs, &tab.id, MAX_TABS, "tabs")?;
-            // A selection names a tab of its project in its workspace; a tab
-            // that moves to another project or workspace, or out of a
-            // project, is no longer selected where it was.
-            s.selections.retain(|(workspace, project), selected| {
-                *selected != tab.id
-                    || (tab.project_id.as_deref() == Some(project.as_str())
-                        && tab.workspace_id == *workspace)
-            });
-            s.tabs.insert(tab.id.clone(), tab);
-            Ok(())
         })
     }
 
@@ -467,27 +443,6 @@ impl StateStore for MemoryStateStore {
                 insert_set(s, set);
             }
             s.settings.insert(marker.0, marker.1);
-            Ok(())
-        })
-    }
-
-    fn delete_tab(&self, id: String) -> BoxFuture<'_, Result<bool, StateError>> {
-        self.run(|s| {
-            check_lookup("key", &id)?;
-            s.pane_trees.remove(&id);
-            s.selections.retain(|_, tab| *tab != id);
-            Ok(s.tabs.remove(&id).is_some())
-        })
-    }
-
-    fn put_pane_tree(&self, tab_id: String, tree: String) -> BoxFuture<'_, Result<(), StateError>> {
-        self.run(|s| {
-            check_key("tab id", &tab_id)?;
-            check_pane_tree(&tree)?;
-            if !s.tabs.contains_key(&tab_id) {
-                return Err(StateError::Missing("tab"));
-            }
-            s.pane_trees.insert(tab_id, tree);
             Ok(())
         })
     }
@@ -680,13 +635,6 @@ impl StateStore for MemoryStateStore {
         self.run(|s| {
             check_lookup("key", &host_id)?;
             Ok(s.inventory.get(&host_id).cloned())
-        })
-    }
-
-    fn delete_inventory(&self, host_id: String) -> BoxFuture<'_, Result<bool, StateError>> {
-        self.run(|s| {
-            check_lookup("key", &host_id)?;
-            Ok(s.inventory.remove(&host_id).is_some())
         })
     }
 

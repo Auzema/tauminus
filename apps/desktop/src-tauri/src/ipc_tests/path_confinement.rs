@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Raw IPC path-confinement tests for `fs_*`, `git_*`, and file/transfer
+//! Raw IPC path-confinement tests for `fs_list`, `inspector_*`, `git_*`, and file/transfer
 //! commands: parent-directory traversal (`..`), outside absolute paths, and
 //! symlink escapes must be refused before any target outside the root is read
 //! or modified.
@@ -22,9 +22,8 @@ fn fs_ipc_refuses_dotdot_outside_absolute_and_symlink_escapes() {
         }
         true
     });
-    let (app, dir) = app_with_builder("fs-path-confinement", |_| {}, builder);
-
-    let project_root = dir.0.join("project");
+    let (app, dir, project_root, project_id, scope) =
+        editor_project("fs-path-confinement", builder);
     let outside_dir = dir.0.join("outside");
     std::fs::create_dir_all(&project_root).unwrap();
     std::fs::create_dir_all(&outside_dir).unwrap();
@@ -40,22 +39,6 @@ fn fs_ipc_refuses_dotdot_outside_absolute_and_symlink_escapes() {
         std::os::unix::fs::symlink(&outside_file, project_root.join("escape_link.txt")).unwrap();
         std::os::unix::fs::symlink(&outside_dir, project_root.join("escape_dir")).unwrap();
     }
-
-    let project_id = call(
-        &app,
-        "project_add",
-        json!({
-            "input": {
-                "host": null,
-                "path": project_root.to_string_lossy(),
-                "name": "confinement"
-            }
-        }),
-    )
-    .unwrap()["added"]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
 
     let outside_abs = outside_file.to_string_lossy().into_owned();
     let outside_dir_abs = outside_dir.to_string_lossy().into_owned();
@@ -84,7 +67,7 @@ fn fs_ipc_refuses_dotdot_outside_absolute_and_symlink_escapes() {
         assert_eq!(err["code"], "invalid_argument", "fs_list allowed {bad}");
     }
 
-    // fs_stat, fs_read, fs_read_range, fs_write: refuse .., outside absolute,
+    // inspector_read, inspector_read_range, inspector_write: refuse .., outside absolute,
     // direct file symlink, and path through symlinked directory.
     let mut file_escapes = vec!["../outside/outside.txt".to_owned(), outside_abs.clone()];
     if cfg!(unix) {
@@ -92,23 +75,18 @@ fn fs_ipc_refuses_dotdot_outside_absolute_and_symlink_escapes() {
         file_escapes.push("escape_dir/outside.txt".to_owned());
     }
 
+    let baseline = json!({
+        "kind": "baseline",
+        "size": outside_secret.len(),
+        "modified": null,
+        "sha256": tauminus_app::project_files::sha256_hex(outside_secret)
+    });
     for bad in &file_escapes {
-        let stat_err = call(
-            &app,
-            "fs_stat",
-            json!({ "projectId": project_id, "path": bad }),
-        )
-        .unwrap_err();
-        assert_eq!(
-            stat_err["code"], "invalid_argument",
-            "fs_stat allowed {bad}"
-        );
-
         let read_err = call(
             &app,
-            "fs_read",
+            "inspector_read",
             json!({
-                "projectId": project_id,
+                "projectId": project_id, "scope": scope,
                 "path": bad,
                 "encoding": null,
                 "onData": "__CHANNEL__:101"
@@ -117,49 +95,56 @@ fn fs_ipc_refuses_dotdot_outside_absolute_and_symlink_escapes() {
         .unwrap_err();
         assert_eq!(
             read_err["code"], "invalid_argument",
-            "fs_read allowed {bad}"
+            "inspector_read allowed {bad}"
         );
 
         let range_err = call(
             &app,
-            "fs_read_range",
+            "inspector_read_range",
             json!({
-                "projectId": project_id,
+                "projectId": project_id, "scope": scope,
                 "path": bad,
-                "offset": 0,
-                "length": 16,
+                "range": {"offset": 0,
+                "length": 16},
                 "onData": "__CHANNEL__:102"
             }),
         )
         .unwrap_err();
         assert_eq!(
             range_err["code"], "invalid_argument",
-            "fs_read_range allowed {bad}"
+            "inspector_read_range allowed {bad}"
         );
 
-        let write_meta = json!({
-            "projectId": project_id,
-            "path": bad,
-            "encoding": "UTF-8",
-            "bom": false,
-            "lineEnding": "lf",
-            "replace": true
-        });
-        let write_err =
-            call_fs_write(&app, &write_meta, InvokeBody::Raw(b"overwritten".to_vec())).unwrap_err();
-        assert_eq!(
-            write_err["code"], "invalid_argument",
-            "fs_write allowed {bad}"
-        );
+        for expected in [&Value::Null, &baseline] {
+            let write_meta = json!({
+                "projectId": project_id, "scope": scope,
+                "path": bad,
+                "encoding": "UTF-8",
+                "bom": false,
+                "lineEnding": "lf",
+                "expected": expected
+            });
+            let write_err = call_raw_write(
+                &app,
+                "inspector_write",
+                &write_meta,
+                InvokeBody::Raw(b"overwritten".to_vec()),
+            )
+            .unwrap_err();
+            assert_eq!(
+                write_err["code"], "invalid_argument",
+                "inspector_write allowed {bad}"
+            );
+        }
     }
 
     // No bytes from the outside file may have been streamed over IPC channels.
     assert!(
         captured.lock().unwrap().is_empty(),
-        "fs_read/fs_read_range must not stream bytes on rejected paths"
+        "inspector_read/inspector_read_range must not stream bytes on rejected paths"
     );
 
-    // fs_create: refuses .., outside absolute path, and creating through a symlinked directory.
+    // create: refuses .., outside absolute path, and creating through a symlinked directory.
     let mut create_escapes = vec!["../outside/created.txt".to_owned(), outside_new_abs];
     if cfg!(unix) {
         create_escapes.push("escape_dir/created.txt".to_owned());
@@ -168,18 +153,17 @@ fn fs_ipc_refuses_dotdot_outside_absolute_and_symlink_escapes() {
         for kind in ["file", "dir"] {
             let err = call(
                 &app,
-                "fs_create",
-                json!({ "projectId": project_id, "path": bad, "kind": kind }),
+                "inspector_mutate", json!({"projectId": project_id, "scope": scope,"action":{"kind":"create", "path": bad, "entry": kind }}),
             )
             .unwrap_err();
             assert_eq!(
                 err["code"], "invalid_argument",
-                "fs_create({kind}) allowed {bad}"
+                "create({kind}) allowed {bad}"
             );
         }
     }
 
-    // fs_rename: refuses escaping `from` and escaping `to`.
+    // rename: refuses escaping `from` and escaping `to`.
     let mut rename_from_escapes = vec!["../outside/outside.txt".to_owned(), outside_abs];
     if cfg!(unix) {
         rename_from_escapes.push("escape_dir/outside.txt".to_owned());
@@ -187,18 +171,17 @@ fn fs_ipc_refuses_dotdot_outside_absolute_and_symlink_escapes() {
     for bad in &rename_from_escapes {
         let err = call(
             &app,
-            "fs_rename",
-            json!({
-                "projectId": project_id,
+            "inspector_mutate",
+            json!({"projectId": project_id, "scope": scope,"action":{"kind":"rename",
                 "from": bad,
                 "to": "renamed.txt",
                 "replace": true
-            }),
+            }}),
         )
         .unwrap_err();
         assert_eq!(
             err["code"], "invalid_argument",
-            "fs_rename(from) allowed {bad}"
+            "rename(from) allowed {bad}"
         );
     }
 
@@ -209,38 +192,30 @@ fn fs_ipc_refuses_dotdot_outside_absolute_and_symlink_escapes() {
     for bad in &rename_to_escapes {
         let err = call(
             &app,
-            "fs_rename",
-            json!({
-                "projectId": project_id,
+            "inspector_mutate",
+            json!({"projectId": project_id, "scope": scope,"action":{"kind":"rename",
                 "from": "inside.txt",
                 "to": bad,
                 "replace": true
-            }),
+            }}),
         )
         .unwrap_err();
-        assert_eq!(
-            err["code"], "invalid_argument",
-            "fs_rename(to) allowed {bad}"
-        );
+        assert_eq!(err["code"], "invalid_argument", "rename(to) allowed {bad}");
     }
 
-    // fs_copy: refuses escaping `from` (including direct file symlink) and escaping `to`.
+    // copy: refuses escaping `from` (including direct file symlink) and escaping `to`.
     for bad in &file_escapes {
         let err = call(
             &app,
-            "fs_copy",
-            json!({
-                "projectId": project_id,
+            "inspector_mutate",
+            json!({"projectId": project_id, "scope": scope,"action":{"kind":"copy",
                 "from": bad,
                 "to": "copied.txt",
                 "replace": true
-            }),
+            }}),
         )
         .unwrap_err();
-        assert_eq!(
-            err["code"], "invalid_argument",
-            "fs_copy(from) allowed {bad}"
-        );
+        assert_eq!(err["code"], "invalid_argument", "copy(from) allowed {bad}");
     }
 
     let mut copy_to_escapes = vec!["../outside/copied.txt".to_owned(), outside_copied_abs];
@@ -250,16 +225,15 @@ fn fs_ipc_refuses_dotdot_outside_absolute_and_symlink_escapes() {
     for bad in &copy_to_escapes {
         let err = call(
             &app,
-            "fs_copy",
-            json!({
-                "projectId": project_id,
+            "inspector_mutate",
+            json!({"projectId": project_id, "scope": scope,"action":{"kind":"copy",
                 "from": "inside.txt",
                 "to": bad,
                 "replace": true
-            }),
+            }}),
         )
         .unwrap_err();
-        assert_eq!(err["code"], "invalid_argument", "fs_copy(to) allowed {bad}");
+        assert_eq!(err["code"], "invalid_argument", "copy(to) allowed {bad}");
     }
 
     // Outside directory and files remain untouched.
@@ -543,95 +517,54 @@ fn transfer_and_file_ipc_refuses_dotdot_and_escape_paths() {
         }),
     );
 
-    // transfer_download, transfer_upload, transfer_copy
-    assert_refused(
-        "transfer_download",
-        json!({ "id": 1, "remote": "/srv/../secret.txt", "into": root_str, "overwrite": false }),
-    );
-    assert_refused(
-        "transfer_download",
-        json!({ "id": 1, "remote": "/srv/ok.txt", "into": dotdot_dir, "overwrite": false }),
-    );
-    assert_refused(
-        "transfer_upload",
-        json!({ "id": 1, "local": dotdot_file, "into": "/srv/ok", "overwrite": false }),
-    );
-    assert_refused(
-        "transfer_upload",
-        json!({ "id": 1, "local": inside_str, "into": "/srv/../escape", "overwrite": false }),
-    );
-    assert_refused(
-        "transfer_copy",
-        json!({ "from": 1, "path": "/srv/../a", "to": 2, "into": "/srv/b", "overwrite": false }),
-    );
-    assert_refused(
-        "transfer_copy",
-        json!({ "from": 1, "path": "/srv/a", "to": 2, "into": "/srv/../b", "overwrite": false }),
-    );
-
-    // transfer_sftp_file
-    assert_refused(
-        "transfer_sftp_file",
-        json!({
-            "spec": {
-                "from": null,
-                "path": dotdot_file,
-                "to": null,
-                "into": root_str,
-                "name": "ok.txt",
-                "replace": null
-            }
-        }),
-    );
-    assert_refused(
-        "transfer_sftp_file",
-        json!({
-            "spec": {
-                "from": null,
-                "path": inside_str,
-                "to": null,
-                "into": dotdot_dir,
-                "name": "ok.txt",
-                "replace": null
-            }
-        }),
-    );
-    assert_refused(
-        "transfer_sftp_file",
-        json!({
-            "spec": {
-                "from": null,
-                "path": inside_str,
-                "to": null,
-                "into": root_str,
-                "name": "../outside.txt",
-                "replace": null
-            }
-        }),
-    );
-    assert_refused(
-        "transfer_sftp_file",
-        json!({
-            "spec": {
-                "from": 1,
-                "path": "/srv/../secret.txt",
-                "to": null,
-                "into": root_str,
-                "name": "ok.txt",
-                "replace": null
-            }
-        }),
-    );
-
-    // transfer_local
-    assert_refused(
-        "transfer_local",
-        json!({ "path": dotdot_file, "into": root_str }),
-    );
-    assert_refused(
-        "transfer_local",
-        json!({ "path": inside_str, "into": dotdot_dir }),
-    );
+    for (from, path, to, into, name) in [
+        (
+            None,
+            dotdot_file.as_str(),
+            None,
+            root_str.as_str(),
+            "ok.txt",
+        ),
+        (
+            None,
+            inside_str.as_str(),
+            None,
+            dotdot_dir.as_str(),
+            "ok.txt",
+        ),
+        (
+            None,
+            inside_str.as_str(),
+            None,
+            root_str.as_str(),
+            "../outside.txt",
+        ),
+        (
+            Some(1),
+            "/srv/../secret.txt",
+            None,
+            root_str.as_str(),
+            "ok.txt",
+        ),
+        (Some(1), "/srv/ok.txt", None, dotdot_dir.as_str(), "ok.txt"),
+        (None, dotdot_file.as_str(), Some(1), "/srv/ok", "ok.txt"),
+        (
+            None,
+            inside_str.as_str(),
+            Some(1),
+            "/srv/../escape",
+            "ok.txt",
+        ),
+        (Some(1), "/srv/../a", Some(2), "/srv/b", "a"),
+        (Some(1), "/srv/a", Some(2), "/srv/../b", "a"),
+    ] {
+        assert_refused(
+            "transfer_sftp_file",
+            json!({"spec": {
+                "from":from,"path":path,"to":to,"into":into,"name":name,"replace":null
+            }}),
+        );
+    }
 
     // transfer_existing_entries
     assert_refused(

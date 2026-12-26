@@ -9,8 +9,22 @@ import type { TransferAck, TransferView } from "@/ipc/index.ts";
 
 import { FilesStore, joinPath, modeText, parseMode, sorted } from "./files-store.ts";
 
-async function opened(): Promise<FilesStore> {
-  const store = new FilesStore(fakeFiles(), "db", () => {});
+async function download(client: ReturnType<typeof fakeFiles>, store: FilesStore, name = "app.log") {
+  const { local, remote } = store.getSnapshot();
+  await client.copyFile({
+    from: store.session!,
+    path: joinPath(remote.path, name),
+    to: null,
+    into: local.path,
+    name,
+    replace: null,
+  });
+  await store.refreshQueue();
+}
+
+async function opened(client = fakeFiles()): Promise<FilesStore> {
+  const store = new FilesStore(client, "db", () => {});
+  await store.openLocal();
   await store.open();
   return store;
 }
@@ -136,7 +150,7 @@ describe("FilesStore", () => {
   });
   it("keeps the remote session usable when this computer has no home folder", async () => {
     const client = fakeFiles();
-    vi.spyOn(client, "localHome").mockRejectedValue(new Error("no home folder"));
+    const home = vi.spyOn(client, "localHome").mockRejectedValue(new Error("no home folder"));
     const close = vi.spyOn(client, "close");
     const store = new FilesStore(client, "db", () => {});
     try {
@@ -144,8 +158,11 @@ describe("FilesStore", () => {
       expect(store.getSnapshot()).toMatchObject({
         status: "open",
         remote: { path: "/home/ops" },
-        local: { error: "no home folder" },
       });
+      expect(home).not.toHaveBeenCalled();
+      const local = new FilesStore(client, "", () => {});
+      await local.openLocal();
+      expect(local.getSnapshot().local.error).toBe("no home folder");
       expect(store.session).toBeDefined();
     } finally {
       store.close();
@@ -257,9 +274,9 @@ describe("FilesStore", () => {
   it("downloads the selected file and refreshes the local folder", async () => {
     vi.useFakeTimers();
     try {
-      const store = await opened();
-      store.select("remote", "app.log");
-      await store.download();
+      const client = fakeFiles();
+      const store = await opened(client);
+      await download(client, store);
       expect(store.getSnapshot().transfers[0]?.name).toBe("app.log");
       await vi.advanceTimersByTimeAsync(2000);
       const { transfers, local } = store.getSnapshot();
@@ -268,27 +285,6 @@ describe("FilesStore", () => {
     } finally {
       vi.useRealTimers();
     }
-  });
-
-  it("says why a file could not be queued", async () => {
-    const store = await opened();
-    store.select("local", "notes.txt");
-    await store.upload();
-    // The fake lands the file after a few 100 ms ticks.
-    await new Promise((resolve) => setTimeout(resolve, 600));
-    await store.upload();
-    expect(store.getSnapshot().notice).toMatch(/notes\.txt: .*already exists/);
-    store.setOverwrite(true);
-    await store.upload();
-    expect(store.getSnapshot().transfers).toHaveLength(2);
-  });
-
-  it("changes files on the server and lists the folder again", async () => {
-    const store = await opened();
-    expect(await store.change({ kind: "mkdir", path: "/home/ops/new" })).toBe(true);
-    expect(store.getSnapshot().remote.entries.map((e) => e.name)).toContain("new");
-    expect(await store.change({ kind: "mkdir", path: "/home/ops/new" })).toBe(false);
-    expect(store.getSnapshot().remote.error).toMatch(/exists/);
   });
 
   it("selects one entry, or toggles with a modifier", async () => {
@@ -336,17 +332,14 @@ describe("watching transfers", () => {
           return now;
         },
       };
-      const store = new FilesStore(client, "db", () => {});
-      await store.open();
-      store.select("remote", "app.log");
-      await store.download();
+      const store = await opened(client);
+      await download(client, store);
       await vi.waitFor(async () => {
         await vi.advanceTimersByTimeAsync(100);
         if (hold === undefined) throw new Error("not held yet");
       });
       await store.goRemote("/home/ops/deploy");
-      store.select("remote", "run.sh");
-      await store.download();
+      await download(client, store, "run.sh");
       hold?.();
       await vi.advanceTimersByTimeAsync(5000);
       const names = store.getSnapshot().transfers.map((t) => [t.name, t.status.kind]);
@@ -361,10 +354,9 @@ describe("watching transfers", () => {
 });
 
 async function queued(options: Parameters<typeof fakeFiles>[0]) {
-  const store = new FilesStore(fakeFiles(options), "db", () => {});
-  await store.open();
-  store.select("remote", "app.log");
-  await store.download();
+  const client = fakeFiles(options);
+  const store = await opened(client);
+  await download(client, store);
   return store;
 }
 
@@ -455,10 +447,8 @@ describe("the queue from the store", () => {
           return inner.transfers();
         },
       };
-      const store = new FilesStore(client, "db", () => {});
-      await store.open();
-      store.select("remote", "app.log");
-      await store.download();
+      const store = await opened(client);
+      await download(client, store);
       await vi.advanceTimersByTimeAsync(200);
       const id = store.getSnapshot().transfers[0]?.id ?? 0;
       await store.pause(id);
@@ -495,10 +485,8 @@ describe("the queue from the store", () => {
           return rows;
         },
       };
-      const store = new FilesStore(client, "db", () => {});
-      await store.open();
-      store.select("remote", "app.log");
-      await store.download();
+      const store = await opened(client);
+      await download(client, store);
       await vi.advanceTimersByTimeAsync(200);
       const id = store.getSnapshot().transfers[0]?.id ?? 0;
       await store.cancel(id);
@@ -556,11 +544,9 @@ describe("the queue from the store", () => {
     vi.useFakeTimers();
     try {
       const client = fakeFiles({ failOnce: ["app.log"], historyKeep: 0 });
-      const store = new FilesStore(client, "db", () => {});
-      await store.open();
+      const store = await opened(client);
       store.watchQueue(true);
-      store.select("remote", "app.log");
-      await store.download();
+      await download(client, store);
       await vi.advanceTimersByTimeAsync(1500);
       const id = store.getSnapshot().transfers[0]?.id ?? 0;
       expect(kinds(store)).toEqual(["failed"]);
@@ -604,11 +590,9 @@ describe("the queue from the store", () => {
           return inner.ackTransfers(acks);
         },
       };
-      const first = new FilesStore(client, "db", () => {});
-      await first.open();
+      const first = await opened(client);
       const hide = first.watchQueue(true);
-      first.select("remote", "app.log");
-      await first.download();
+      await download(client, first);
       // The transfer completes. The next poll is held while the view closes.
       hold = true;
       await vi.advanceTimersByTimeAsync(1100);
@@ -619,8 +603,7 @@ describe("the queue from the store", () => {
       await vi.advanceTimersByTimeAsync(100);
       expect(acked).toEqual([]);
       // A reopened view reads the same row and refreshes the destination.
-      const second = new FilesStore(client, "db", () => {});
-      await second.open();
+      const second = await opened(client);
       second.watchQueue(true);
       await vi.advanceTimersByTimeAsync(100);
       expect(kinds(second)).toEqual(["completed"]);
@@ -649,11 +632,9 @@ describe("the queue from the store", () => {
           return inner.ackTransfers(acks);
         },
       };
-      store = new FilesStore(client, "db", () => {});
-      await store.open();
+      store = await opened(client);
       store.watchQueue(true);
-      store.select("remote", "app.log");
-      await store.download();
+      await download(client, store);
       await vi.advanceTimersByTimeAsync(5000);
       // Acknowledged once, with the state already showing the outcome.
       expect(seen).toEqual([{ ids: [expect.any(Number)], shown: ["completed"] }]);
@@ -685,11 +666,9 @@ describe("the queue from the store", () => {
           return inner.ackTransfers(sent);
         },
       };
-      store = new FilesStore(client, "db", () => {});
-      await store.open();
+      store = await opened(client);
       store.watchQueue(true);
-      store.select("remote", "app.log");
-      await store.download();
+      await download(client, store);
       await vi.advanceTimersByTimeAsync(200);
       const id = store.getSnapshot().transfers[0]?.id ?? 0;
       await store.pause(id);
@@ -791,11 +770,9 @@ describe("the queue from the store", () => {
           return inner.ackTransfers(acks);
         },
       };
-      const store = new FilesStore(client, "db", () => {});
-      await store.open();
+      const store = await opened(client);
       store.watchQueue(true);
-      store.select("remote", "app.log");
-      await store.download();
+      await download(client, store);
       await vi.advanceTimersByTimeAsync(1500);
       expect(sent).toHaveLength(1);
       const id = store.getSnapshot().transfers[0]?.id ?? 0;
@@ -813,10 +790,11 @@ describe("the queue from the store", () => {
   it("cancels a group", async () => {
     vi.useFakeTimers();
     try {
-      const store = await queued({ concurrent: 1 });
+      const client = fakeFiles({ concurrent: 1 });
+      const store = await opened(client);
+      await download(client, store);
       await store.goRemote("/home/ops/deploy");
-      store.select("remote", "run.sh");
-      await store.download();
+      await download(client, store, "run.sh");
       const ids = store.getSnapshot().transfers.map((t) => t.id);
       await store.cancelGroup(ids);
       expect(kinds(store)).toEqual(["cancelled", "cancelled"]);
@@ -855,14 +833,12 @@ describe("the queue from the store", () => {
     vi.useFakeTimers();
     try {
       const client = fakeFiles({ steps: 8 });
-      const first = new FilesStore(client, "db", () => {});
-      await first.open();
-      first.select("remote", "app.log");
-      await first.download();
+      const first = await opened(client);
+      await download(client, first);
       first.close();
       const second = new FilesStore(client, "db", () => {});
       await second.open();
-      await second.refresh();
+      await second.refreshQueue();
       await second.pause(first.getSnapshot().transfers[0]?.id ?? 0);
       expect(second.getSnapshot().transfers.map((t) => t.name)).toEqual(["app.log"]);
     } finally {
@@ -892,28 +868,4 @@ describe("helpers", () => {
       sorted([entry("b", "file"), entry("z", "dir"), entry("a", "file")]).map((e) => e.name),
     ).toEqual(["z", "a", "b"]);
   });
-});
-
-it("does not restart polling when an enqueue finishes after the pane closes", async () => {
-  vi.useFakeTimers();
-  try {
-    const client = fakeFiles();
-    const store = new FilesStore(client, "db", () => {});
-    await store.open();
-    let finish!: (id: number) => void;
-    vi.spyOn(client, "upload").mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          finish = resolve;
-        }),
-    );
-    store.select("local", "notes.txt");
-    const enqueue = store.upload();
-    store.close();
-    finish(3);
-    await enqueue;
-    expect(vi.getTimerCount()).toBe(0);
-  } finally {
-    vi.useRealTimers();
-  }
 });

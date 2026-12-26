@@ -177,7 +177,10 @@ async fn save_demo(
         workspaces.load().await.unwrap().doc.tabs.is_empty(),
         "adding projects creates zero tabs"
     );
-    projects.move_to(&first.id, 1).await.unwrap();
+    projects
+        .move_relative(&first.id, &tauminus_domain::ProjectMoveTarget::StepDown)
+        .await
+        .unwrap();
     assert_eq!(
         projects
             .list()

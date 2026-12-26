@@ -3,8 +3,7 @@
 
 // The guard helper of an SSH host (ADR 0045): what the host has, and the
 // Install helper and Update helper actions. The install starts only from a
-// click here, in Host tools or in the launcher's reason for an unavailable
-// agent, and runs only after the user confirms the offer the dialog shows.
+// click in Host tools and runs only after the user confirms the offer.
 // A file that fails its check at the helper's path is never replaced: the
 // dialog shows the command that removes it by hand.
 //
@@ -668,38 +667,6 @@ function Review({
         against this SHA-256 before it is used.
       </p>
     </>
-  );
-}
-
-/**
- * The helper dialog the launcher opens for a saved host. It reads the host's
- * login on each change `watch` observes ([`useHostLogin`]) and shows a
- * status only while that login is known and is the one it was read under.
- */
-export function HostGuardHelperDialog({
-  client,
-  hostId,
-  label,
-  watch,
-  onClose,
-}: {
-  client: () => Promise<GuardClient>;
-  hostId: string;
-  /** The host's name as the list shows it now. */
-  label: string;
-  watch: LoginWatch;
-  onClose: () => void;
-}) {
-  const current = useHostLogin(client, hostId, watch);
-  return (
-    <GuardHelperDialog
-      client={client}
-      hostId={hostId}
-      current={current}
-      label={label}
-      onChanged={() => {}}
-      onClose={onClose}
-    />
   );
 }
 

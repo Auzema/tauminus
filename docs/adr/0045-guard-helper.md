@@ -802,8 +802,8 @@ failure row above applies. Each is listed with how Tauminus detects it.
 The install follows the plan rules of
 [ADR 0043](0043-host-installs.md#one-action-one-confirmation-one-list-of-commands):
 
-- It starts only from an **Install helper** or **Update helper** click, in
-  the host's settings or in the launcher's reason for an unavailable agent.
+- It starts only when you click **Install helper** or **Update helper** in
+  Host tools.
 - The backend builds a single-use plan: host id, the effective account
   (`id -u`), the host's policy revision, the target, the helper version, the
   bundled SHA-256 and the destination path. The dialog shows the host, the
@@ -1275,8 +1275,8 @@ another way, the code's way is recorded here.
   the destination with the user an identity sets in place of the saved one,
   and the port) and the identity, so the same address behind another bastion
   is another binding. `guard_helper_login` gives the login the host resolves
-  to now, without connecting. Host tools and the launcher's dialog share one
-  gate (`useHostLogin`). Each change they observe in the host's entry, its
+  to now, without connecting. Host tools uses `useHostLogin` to track
+  the login. Each change it observes in the host's entry, its
   link state or the vault's identities takes the next revision and starts a
   lookup; connected, connecting and connected again are three revisions. A
   status, its offer or its `rm` step shows only when the lookup for the latest

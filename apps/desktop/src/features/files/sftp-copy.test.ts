@@ -5,7 +5,8 @@ import { describe, expect, it, vi } from "vitest";
 import type { EntryView } from "@/ipc/index.ts";
 import { fakeFiles } from "@/ipc/fake-files.ts";
 import {
-  copySelection,
+  type Location,
+  type Picked,
   copyWithConflicts,
   restartGroup,
   type ChooseConflicts,
@@ -341,11 +342,30 @@ describe("folder publication on an SFTP-only destination", () => {
   });
 });
 
-describe("copySelection", () => {
+function queueCopy(
+  client: ReturnType<typeof fakeFiles>,
+  source: Location,
+  dest: Location,
+  entries: readonly Picked[],
+  ids: number[],
+) {
+  return copyWithConflicts(
+    client,
+    entries.map((entry) => ({ source, entry })),
+    dest,
+    async () => undefined,
+    ids,
+    () => {},
+    () => true,
+    () => {},
+  );
+}
+
+describe("copying a selection", () => {
   it("enqueues two files and all the files in a folder in a single group", async () => {
     const client = fakeFiles();
     const upload = vi
-      .spyOn(client, "upload")
+      .spyOn(client, "copyFile")
       .mockResolvedValueOnce(1)
       .mockResolvedValueOnce(2)
       .mockResolvedValueOnce(3);
@@ -354,7 +374,7 @@ describe("copySelection", () => {
       .mockResolvedValue({ id: 4, workPath: "/staged/photos" });
     const session = (await client.open("db", () => Promise.resolve({ kind: "cancel" }))).id;
     const ids: number[] = [];
-    await copySelection(
+    await queueCopy(
       client,
       { host: "", path: "/home/me" },
       { host: "db", path: "/home/ops", session },
@@ -363,11 +383,10 @@ describe("copySelection", () => {
         { name: "two", kind: "file" },
         { name: "photos", kind: "dir" },
       ],
-      false,
       ids,
     );
     expect(ids).toEqual([1, 2, 4, 3]);
-    expect(upload.mock.calls.map((args) => args.slice(1, 3))).toEqual([
+    expect(upload.mock.calls.map((args) => [args[0].path, args[0].into])).toEqual([
       ["/home/me/one", "/home/ops"],
       ["/home/me/two", "/home/ops"],
       ["/home/me/photos/cat.jpg", "/staged/photos"],
@@ -385,14 +404,13 @@ describe("copySelection", () => {
     const client = fakeFiles();
     const src = await client.open("source", cancelPrompt);
     const dst = await client.open("destination", cancelPrompt);
-    vi.spyOn(client, "list").mockResolvedValue({ path: "/empty", parent: "/", entries: [] });
+    vi.spyOn(client, "list").mockResolvedValueOnce({ path: "/empty", parent: "/", entries: [] });
     const ids: number[] = [];
-    await copySelection(
+    await queueCopy(
       client,
       { host: "source", session: src.id, path: "/" },
       { host: "destination", session: dst.id, path: "/home/ops" },
       [{ kind: "dir", name: "empty", mode: 0o700 }],
-      false,
       ids,
     );
     const row = (await client.transfers()).find((item) => item.id === ids[0]);
@@ -402,12 +420,11 @@ describe("copySelection", () => {
     const client = fakeFiles();
     const mkdir = vi.spyOn(client, "localChange");
     await expect(
-      copySelection(
+      queueCopy(
         client,
         { host: "", path: "/home/me" },
         { host: "", path: "/home/me/photos" },
         [{ name: "photos", kind: "dir" }],
-        false,
         [],
       ),
     ).rejects.toThrow("outside");
@@ -418,15 +435,15 @@ describe("copySelection", () => {
     const change = vi
       .spyOn(client, "change")
       .mockResolvedValue({ id: 42, workPath: "/stage/copy" });
-    const upload = vi.spyOn(client, "upload").mockResolvedValue(43);
+    await client.open("db", cancelPrompt);
+    const upload = vi.spyOn(client, "copyFile").mockResolvedValue(43);
     const seal = vi.spyOn(client, "localChange").mockResolvedValue();
     const ids: number[] = [];
-    await copySelection(
+    await queueCopy(
       client,
       { host: "", path: "/home/me" },
       { host: "db", path: "/home/ops", session: 1 },
       [{ kind: "dir", name: "photos", mode: 0o700, modified: 1600000000 }],
-      false,
       ids,
     );
     expect(change).toHaveBeenCalledWith(1, {
@@ -437,7 +454,14 @@ describe("copySelection", () => {
       mode: 0o700,
       modified: 1600000000,
     });
-    expect(upload).toHaveBeenCalledWith(1, "/home/me/photos/cat.jpg", "/stage/copy", false);
+    expect(upload).toHaveBeenCalledWith({
+      from: null,
+      to: 1,
+      path: "/home/me/photos/cat.jpg",
+      into: "/stage/copy",
+      name: "cat.jpg",
+      replace: null,
+    });
     expect(seal).toHaveBeenCalledWith({ kind: "sealDirectory", id: 42, children: [43] });
     expect(ids).toEqual([42, 43]);
   });
@@ -452,16 +476,15 @@ it("stops planning before queueing a folder if its listing reports a different s
     entries: [{ name: "readme.txt", kind: "file", size: 1, mode: null, modified: null }],
   });
   const make = vi.spyOn(client, "localChange");
-  const download = vi.spyOn(client, "download");
+  const download = vi.spyOn(client, "copyFile");
   const ids: number[] = [];
 
   await expect(
-    copySelection(
+    queueCopy(
       client,
       { host: "db", session: 1, path: "/work" },
       { host: "", path: "/home/me" },
       [folder],
-      false,
       ids,
     ),
   ).rejects.toThrow("The source folder changed");
@@ -507,15 +530,14 @@ it("does not create an incomplete folder when its listing exceeded the host cap"
     new Error("The folder contains more than 100000 entries"),
   );
   const make = vi.spyOn(client, "change");
-  const queue = vi.spyOn(client, "upload");
+  const queue = vi.spyOn(client, "copyFile");
   const ids: number[] = [];
   await expect(
-    copySelection(
+    queueCopy(
       client,
       { host: "", path: "/home/me" },
       { host: "db", session: 1, path: "/home/ops" },
       [{ name: "photos", kind: "dir" }],
-      false,
       ids,
     ),
   ).rejects.toThrow("100000");
@@ -537,16 +559,16 @@ it("cancels only the incomplete subtree when preparing a nested destination fail
   vi.spyOn(client, "change")
     .mockResolvedValueOnce({ id: 20, workPath: "/stage/package" })
     .mockRejectedValueOnce(new Error("Could not create nested folder"));
-  vi.spyOn(client, "upload").mockResolvedValueOnce(19).mockResolvedValueOnce(21);
+  vi.spyOn(client, "list").mockResolvedValue({ path: "/target", parent: null, entries: [] });
+  vi.spyOn(client, "copyFile").mockResolvedValueOnce(19).mockResolvedValueOnce(21);
   const cancel = vi.spyOn(client, "cancelGroup").mockResolvedValue(2);
   const seal = vi.spyOn(client, "localChange");
   await expect(
-    copySelection(
+    queueCopy(
       client,
       { host: "", path: "/src" },
       { host: "db", path: "/target", session: 1 },
       [child, { kind: "dir", name: "package" }],
-      false,
       [],
     ),
   ).rejects.toThrow("Could not create nested folder");
@@ -566,16 +588,16 @@ it("copies regular descendants on either side of a link and retains Unix backsla
     ],
   });
   vi.spyOn(client, "change").mockResolvedValue();
-  const upload = vi.spyOn(client, "upload").mockResolvedValue(1);
-  await copySelection(
+  vi.spyOn(client, "list").mockResolvedValue({ path: "/target", parent: null, entries: [] });
+  const upload = vi.spyOn(client, "copyFile").mockResolvedValue(1);
+  await queueCopy(
     client,
     { host: "", path: "/local" },
     { host: "remote", session: 1, path: "/target" },
     [{ kind: "dir", name: "folder" }],
-    false,
     [],
   );
-  expect(upload.mock.calls.map((call) => call[1])).toEqual([
+  expect(upload.mock.calls.map(([spec]) => spec.path)).toEqual([
     "/local/folder/before",
     "/local/folder/after\\name",
   ]);
@@ -587,12 +609,11 @@ it("seals inner and empty folders before their parent and preserves file retries
   await client.localChange({ kind: "chmod", path: "/home/me/photos/empty", mode: 0o500 });
   const session = (await client.open("db", () => Promise.resolve({ kind: "cancel" }))).id;
   const ids: number[] = [];
-  await copySelection(
+  await queueCopy(
     client,
     { host: "", path: "/home/me" },
     { host: "db", session, path: "/home/ops" },
     [{ kind: "dir", name: "photos", mode: 0o555 }],
-    false,
     ids,
   );
   await client.close(session);
@@ -637,6 +658,7 @@ describe.each([
       let next = 0;
       const reads: string[] = [];
       vi.spyOn(client, "list").mockImplementation(async (session, dir) => {
+        if (session === 2) return { path, parent: null, entries: [] };
         expect(session).toBe(1);
         expect(next).toBe(0);
         reads.push(dir);
@@ -648,7 +670,6 @@ describe.each([
         next++;
         return { id: next, workPath: "/stage/" + next };
       });
-      const transfer = vi.spyOn(client, "copy").mockImplementation(async () => ++next);
       const selectedCopy = vi.spyOn(client, "copyFile").mockImplementation(async () => ++next);
       vi.spyOn(client, "localChange").mockResolvedValue();
       const ids: number[] = [];
@@ -670,30 +691,23 @@ describe.each([
           () => {},
         );
       } else {
-        await copySelection(client, src, dest, [folder], false, ids);
+        await queueCopy(client, src, dest, [folder], ids);
       }
       expect(reads).toEqual(
         restarting ? ["/data", "/data/tree", "/data/tree/sub"] : ["/data/tree", "/data/tree/sub"],
       );
-      expect(selectedCopy.mock.calls).toEqual(
-        restarting
-          ? [
-              [
-                {
-                  from: 1,
-                  path: "/data/tree/sub/readme",
-                  to: 2,
-                  into: "/stage/3",
-                  name: "readme",
-                  replace: null,
-                },
-              ],
-            ]
-          : [],
-      );
-      expect(transfer.mock.calls).toEqual(
-        restarting ? [] : [[1, "/data/tree/sub/readme", 2, "/stage/2", false]],
-      );
+      expect(selectedCopy.mock.calls).toEqual([
+        [
+          {
+            from: 1,
+            path: "/data/tree/sub/readme",
+            to: 2,
+            into: restarting ? "/stage/3" : "/stage/2",
+            name: "readme",
+            replace: null,
+          },
+        ],
+      ]);
     },
   );
 });
@@ -707,14 +721,13 @@ it("rejects an oversized source selection before making a destination", async ()
     entries: Array.from({ length: 100_000 }, () => file),
   });
   const make = vi.spyOn(client, "change");
-  const upload = vi.spyOn(client, "upload");
+  const upload = vi.spyOn(client, "copyFile");
   await expect(
-    copySelection(
+    queueCopy(
       client,
       { host: "", path: "/src" },
       { host: "other", session: 2, path: "/dst" },
       [{ name: "tree", kind: "dir" }],
-      false,
       [],
     ),
   ).rejects.toThrow("100,000");
@@ -734,7 +747,7 @@ it("refuses reuse of a destination folder and never copies into an unverified st
     ids: [1],
     roots: [{ host: "", parent: source.path, name: "notes.txt", kind: "file" }],
   };
-  const upload = vi.spyOn(client, "upload");
+  const upload = vi.spyOn(client, "copyFile");
   await expect(
     restartGroup(
       client,

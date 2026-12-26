@@ -10,8 +10,7 @@ use std::sync::Arc;
 
 use tauminus_app::HostBook;
 use tauminus_app::ports::ProjectStore;
-use tauminus_app::settings::SettingsBook;
-use tauminus_app::state::StateStore;
+use tauminus_app::settings::{SettingsBook, SettingsStore};
 use tauminus_app::workspaces::Workspaces;
 use tauminus_domain::settings::{Registry, Scope, Value, ValueSource};
 use tauminus_domain::workspace::{
@@ -38,7 +37,6 @@ impl Drop for Directory {
 
 struct Device {
     hosts: Arc<HostBook>,
-    state: Arc<SqliteStateStore>,
     projects: JsonProjectStore,
     workspace: Workspaces,
     settings: SettingsBook,
@@ -59,13 +57,12 @@ impl Device {
         let settings = SettingsBook::open(
             Registry::builtin(),
             Arc::new(JsonSettingsStore::new(path.join("settings.json"))),
-            state.clone(),
+            state,
         )
         .await
         .unwrap();
         Self {
             hosts,
-            state,
             projects: JsonProjectStore::new(path.join("projects.json")),
             workspace,
             settings,
@@ -133,16 +130,33 @@ async fn save(path: &Path, host: &HostId) {
         .await
         .unwrap();
     device.workspace.flush().await.unwrap();
+    drop(device);
+    let settings = JsonSettingsStore::new(path.join("settings.json"));
+    let mut doc = settings.load().await.unwrap();
+    doc.app
+        .insert("files.confirmDuplicate".into(), Value::Bool(false));
+    settings.save(&doc).await.unwrap();
     // The old version's bytes replace one tree, as an upgrade finds them.
-    device
-        .state
-        .put_pane_tree("tab-notes".into(), OLD_SPLIT.into())
-        .await
-        .unwrap();
+    let db = rusqlite::Connection::open(path.join("state.db")).unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE pane_trees SET tree=?1 WHERE tab_id='tab-notes'",
+            [OLD_SPLIT]
+        )
+        .unwrap(),
+        1
+    );
 }
 
 async fn verify_restart(path: &Path, host: &HostId) {
     let device = Device::open(path).await;
+    assert!(
+        device
+            .settings
+            .entries(None)
+            .iter()
+            .all(|entry| entry.def.id != "files.confirmDuplicate")
+    );
     let loaded = device.workspace.load().await.unwrap();
     assert_eq!(loaded.unreadable_tabs, Vec::<String>::new());
     assert_eq!(loaded.missing_hosts, Vec::<String>::new());

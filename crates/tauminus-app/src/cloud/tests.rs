@@ -7,6 +7,10 @@ use super::*;
 use crate::HostBook;
 use crate::fakes::FakeHostStore;
 
+fn import_deadline() -> tokio::time::Instant {
+    tokio::time::Instant::now() + std::time::Duration::from_secs(30)
+}
+
 fn instance(id: &str, name: &str, public: Option<&str>, region: &str) -> Instance {
     Instance {
         origin: Origin::parse(&format!("aws-ec2:111122223333:{region}:{id}")).unwrap(),
@@ -50,9 +54,12 @@ async fn new_instances_are_added_under_provider_account_and_region() {
         instance("i-1", "web", Some("203.0.113.7"), "eu-west-1"),
         instance("i-2", "db", None, "us-east-1"),
     ]);
-    let preview = book.cloud_plan(&listing, Address::Public).await;
+    let preview = plan(&book.snapshot().await, &listing, Address::Public);
     assert_eq!(preview.add.len(), 2);
-    let (report, inventory) = book.import_cloud(&listing, Address::Public).await.unwrap();
+    let (report, inventory) = book
+        .import_cloud_by(&listing, Address::Public, import_deadline())
+        .await
+        .unwrap();
     assert_eq!(report.added.len(), 2);
     let web = by_origin(&inventory, "aws-ec2:111122223333:eu-west-1:i-1");
     assert_eq!(web.address.as_str(), "203.0.113.7");
@@ -77,9 +84,12 @@ async fn new_instances_are_added_under_provider_account_and_region() {
     assert_eq!(path(web), ["AWS EC2", "111122223333", "eu-west-1"]);
     assert_eq!(path(db), ["AWS EC2", "111122223333", "us-east-1"]);
     // Again: nothing to do, and no group made twice.
-    let again = book.cloud_plan(&listing, Address::Public).await;
+    let again = plan(&book.snapshot().await, &listing, Address::Public);
     assert_eq!(again, Plan::default());
-    let (_, inventory) = book.import_cloud(&listing, Address::Public).await.unwrap();
+    let (_, inventory) = book
+        .import_cloud_by(&listing, Address::Public, import_deadline())
+        .await
+        .unwrap();
     assert_eq!(inventory.groups().count(), 4);
 }
 
@@ -92,7 +102,9 @@ async fn a_host_found_again_keeps_what_the_user_set_and_follows_its_address() {
         Some("203.0.113.7"),
         "eu-west-1",
     )]);
-    book.import_cloud(&first, Address::Public).await.unwrap();
+    book.import_cloud_by(&first, Address::Public, import_deadline())
+        .await
+        .unwrap();
     let origin = "aws-ec2:111122223333:eu-west-1:i-1";
     book.edit(|i| {
         let mut host = by_origin(i, origin).clone();
@@ -109,10 +121,13 @@ async fn a_host_found_again_keeps_what_the_user_set_and_follows_its_address() {
         Some("203.0.113.9"),
         "eu-west-1",
     )]);
-    let plan = book.cloud_plan(&moved, Address::Public).await;
+    let plan = plan(&book.snapshot().await, &moved, Address::Public);
     assert_eq!(plan.moved.len(), 1);
     assert_eq!(plan.add.len(), 0);
-    let (report, inventory) = book.import_cloud(&moved, Address::Public).await.unwrap();
+    let (report, inventory) = book
+        .import_cloud_by(&moved, Address::Public, import_deadline())
+        .await
+        .unwrap();
     assert_eq!(report.moved.len(), 1);
     let host = by_origin(&inventory, origin);
     assert_eq!(host.address.as_str(), "203.0.113.9");
@@ -127,7 +142,9 @@ async fn a_host_gone_is_tagged_only_when_its_account_listed_whole_and_untagged_w
         instance("i-1", "web", Some("203.0.113.7"), "eu-west-1"),
         instance("i-2", "db", Some("203.0.113.8"), "eu-west-1"),
     ]);
-    book.import_cloud(&both, Address::Public).await.unwrap();
+    book.import_cloud_by(&both, Address::Public, import_deadline())
+        .await
+        .unwrap();
     let only_web = listing(vec![instance(
         "i-1",
         "web",
@@ -142,15 +159,21 @@ async fn a_host_gone_is_tagged_only_when_its_account_listed_whole_and_untagged_w
         ..only_web.clone()
     };
     assert_eq!(
-        book.cloud_plan(&partial, Address::Public).await.gone,
+        plan(&book.snapshot().await, &partial, Address::Public).gone,
         Vec::<HostId>::new()
     );
-    let (report, inventory) = book.import_cloud(&only_web, Address::Public).await.unwrap();
+    let (report, inventory) = book
+        .import_cloud_by(&only_web, Address::Public, import_deadline())
+        .await
+        .unwrap();
     assert_eq!(report.gone.len(), 1);
     let db = by_origin(&inventory, "aws-ec2:111122223333:eu-west-1:i-2");
     assert!(db.tags().iter().any(|t| t.as_str() == GONE_TAG));
     // Never deleted; and once listed again, untagged.
-    let (report, inventory) = book.import_cloud(&both, Address::Public).await.unwrap();
+    let (report, inventory) = book
+        .import_cloud_by(&both, Address::Public, import_deadline())
+        .await
+        .unwrap();
     assert_eq!((report.back.len(), report.added.len()), (1, 0));
     let db = by_origin(&inventory, "aws-ec2:111122223333:eu-west-1:i-2");
     assert!(!db.tags().iter().any(|t| t.as_str() == GONE_TAG));
@@ -164,7 +187,7 @@ async fn a_host_gone_is_tagged_only_when_its_account_listed_whole_and_untagged_w
         ..both
     };
     assert_eq!(
-        book.cloud_plan(&other, Address::Public).await.gone,
+        plan(&book.snapshot().await, &other, Address::Public).gone,
         Vec::<HostId>::new()
     );
 }
@@ -189,18 +212,17 @@ async fn odd_addresses_and_taken_names_are_skipped_or_told_apart() {
     nothing.private = None;
     let mut dashed = instance("i-6", "dash", Some("-oProxyCommand=x"), "eu-west-1");
     dashed.private = None;
-    let plan = book
-        .cloud_plan(
-            &listing(vec![
-                instance("i-1", "web", Some("203.0.113.7"), "eu-west-1"),
-                metadata,
-                loopback,
-                nothing,
-                dashed,
-            ]),
-            Address::Public,
-        )
-        .await;
+    let plan = plan(
+        &book.snapshot().await,
+        &listing(vec![
+            instance("i-1", "web", Some("203.0.113.7"), "eu-west-1"),
+            metadata,
+            loopback,
+            nothing,
+            dashed,
+        ]),
+        Address::Public,
+    );
     assert_eq!(plan.add.len(), 1);
     assert_eq!(
         plan.add[0].label.as_str(),
@@ -212,9 +234,11 @@ async fn odd_addresses_and_taken_names_are_skipped_or_told_apart() {
     // Private asked for, and an instance with none: skipped, not public.
     let mut public_only = instance("i-7", "pub", Some("203.0.113.9"), "eu-west-1");
     public_only.private = None;
-    let plan = book
-        .cloud_plan(&listing(vec![public_only]), Address::Private)
-        .await;
+    let plan = super::plan(
+        &book.snapshot().await,
+        &listing(vec![public_only]),
+        Address::Private,
+    );
     assert_eq!(plan.skipped[0].1, "it has no private address");
 }
 
@@ -245,7 +269,9 @@ async fn a_host_full_of_tags_is_told_gone_and_keeps_every_tag() {
         Some("203.0.113.7"),
         "eu-west-1",
     )]);
-    book.import_cloud(&one, Address::Public).await.unwrap();
+    book.import_cloud_by(&one, Address::Public, import_deadline())
+        .await
+        .unwrap();
     let tags: Vec<Tag> = (0..MAX_TAGS)
         .map(|n| Tag::parse(&format!("t{n:02}")).unwrap())
         .chain([Tag::parse(PROD_TAG).unwrap()])
@@ -259,7 +285,7 @@ async fn a_host_full_of_tags_is_told_gone_and_keeps_every_tag() {
     .await
     .unwrap();
     let (report, inventory) = book
-        .import_cloud(&listing(Vec::new()), Address::Public)
+        .import_cloud_by(&listing(Vec::new()), Address::Public, import_deadline())
         .await
         .unwrap();
     assert_eq!(report.gone, Vec::<HostId>::new());
@@ -294,7 +320,9 @@ async fn two_hosts_of_one_origin_both_follow_it() {
         Some("203.0.113.7"),
         "eu-west-1",
     )]);
-    book.import_cloud(&one, Address::Public).await.unwrap();
+    book.import_cloud_by(&one, Address::Public, import_deadline())
+        .await
+        .unwrap();
     // As two devices that imported one account leave it after a sync.
     let twin = book.new_host_id().unwrap();
     book.edit(|inventory| {
@@ -311,9 +339,13 @@ async fn two_hosts_of_one_origin_both_follow_it() {
         Some("203.0.113.9"),
         "eu-west-1",
     )]);
-    let planned = book.cloud_plan(&moved, Address::Public).await;
+    let planned = plan(&book.snapshot().await, &moved, Address::Public);
     assert_eq!(planned.moved.len(), 2);
-    let planned = book.cloud_plan(&listing(Vec::new()), Address::Public).await;
+    let planned = plan(
+        &book.snapshot().await,
+        &listing(Vec::new()),
+        Address::Public,
+    );
     assert_eq!(planned.gone.len(), 2);
 }
 
@@ -326,10 +358,12 @@ async fn a_stopped_instance_keeps_its_host_s_public_address() {
         Some("203.0.113.7"),
         "eu-west-1",
     )]);
-    book.import_cloud(&one, Address::Public).await.unwrap();
+    book.import_cloud_by(&one, Address::Public, import_deadline())
+        .await
+        .unwrap();
     // Stopped: EC2 drops the public address and keeps the private one.
     let stopped = listing(vec![instance("i-1", "web", None, "eu-west-1")]);
-    let planned = book.cloud_plan(&stopped, Address::Public).await;
+    let planned = plan(&book.snapshot().await, &stopped, Address::Public);
     assert_eq!(planned.moved, []);
     assert_eq!(planned.gone, []);
 }
@@ -436,12 +470,14 @@ async fn an_answer_not_all_read_or_a_region_refused_marks_nothing_gone() {
         Some("203.0.113.7"),
         "eu-west-1",
     )]);
-    book.import_cloud(&one, Address::Public).await.unwrap();
+    book.import_cloud_by(&one, Address::Public, import_deadline())
+        .await
+        .unwrap();
     let unread = Listing {
         unreadable: 2,
         ..listing(Vec::new())
     };
-    let planned = book.cloud_plan(&unread, Address::Public).await;
+    let planned = plan(&book.snapshot().await, &unread, Address::Public);
     assert_eq!(planned.gone, []);
     assert_eq!(planned.skipped[0].0, "2 more");
     let refused = Listing {
@@ -449,7 +485,7 @@ async fn an_answer_not_all_read_or_a_region_refused_marks_nothing_gone() {
         failed: vec![("region eu-west-1".into(), "UnauthorizedOperation".into())],
         ..listing(Vec::new())
     };
-    let planned = book.cloud_plan(&refused, Address::Public).await;
+    let planned = plan(&book.snapshot().await, &refused, Address::Public);
     assert_eq!(planned.gone, []);
     assert_eq!(planned.skipped, refused.failed);
 }

@@ -572,9 +572,9 @@ impl<R: tauri::Runtime> tauminus_app::SaveGate for AutoSaveGate<R> {
 }
 
 /// Saves editor text over the connection and root the file was read from,
-/// with the staged replace of `fs_write`. A scope that changed since the read
+/// using staged replacement. A scope that changed since the read
 /// is refused before any I/O, as for a read or a mutation. The text and its
-/// metadata arrive as `fs_write`'s do: a raw body and the
+/// metadata arrive as a raw body and the
 /// `x-tauminus-fs-write` header.
 ///
 /// With `expected`, the file is compared with it before staging and again

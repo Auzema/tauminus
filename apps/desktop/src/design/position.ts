@@ -36,28 +36,6 @@ export function clampToWindow(
 }
 
 /**
- * A popup under an anchor, flipped above it when it does not fit below and
- * fits above, then clamped. `up` tells the caller which side won.
- */
-export function placeBeside(
-  anchor: Box,
-  size: Size,
-  view: Size,
-  gap = 4,
-  edge = EDGE,
-): { left: number; top: number; up: boolean } {
-  const fitsBelow = anchor.bottom + gap + size.h + edge <= view.h;
-  const fitsAbove = anchor.top - gap - size.h >= edge;
-  const up = !fitsBelow && fitsAbove;
-  const top = up ? anchor.top - gap - size.h : anchor.bottom + gap;
-  return {
-    left: clampAxis(anchor.left, size.w, view.w, edge),
-    top: clampAxis(top, size.h, view.h, edge),
-    up,
-  };
-}
-
-/**
  * A popup of natural height `size.h` under an anchor or above it, on whichever
  * side has room for all of it, else on the roomier side with its height cut
  * to that room (`maxHeight`, for an overflow-y: auto box). The result is

@@ -2874,7 +2874,7 @@ describe("HostsPanel", () => {
     expect(names()).toEqual(["This computer", "Home", "web", "api", "ui"]);
 
     // Simulate a peer's project reorder landing in projects.json and sync reporting changed: true.
-    await projects.move(ui.id, 0);
+    await projects.moveRelative(ui.id, { kind: "stepUp" });
     pushStatus?.({
       ...initial,
       last: {

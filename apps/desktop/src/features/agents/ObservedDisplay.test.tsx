@@ -247,7 +247,7 @@ it("drops a replaced run from an open chooser and never routes to the replacemen
   expect(shell.workspace.activeTab?.focused).toBe(paneC);
 });
 
-it("follows panes that move while the chooser is open, within a tab and into another", async () => {
+it("follows panes that move while the chooser is open, within a tab", async () => {
   const shell = await boot();
   shell.workspace.newTab(HOME_TERMINAL);
   shell.workspace.split("row");
@@ -272,12 +272,9 @@ it("follows panes that move while the chooser is open, within a tab and into ano
   await menu.getByRole("menuitem", { name: /pane 1/ }).click();
   expect(shell.workspace.activeTab?.focused).toBe(paneB);
 
-  // The other tab's pane joins this tab: its run goes with its session.
+  // Moving within this tab leaves the other session in its original tab.
   const ref = { observationId: `o${d}`, generation: 1 };
-  expect(shell.observedRuns.resolve(ref)?.tabId).toBe(other.id);
-  expect(shell.workspace.mergeTab(other.id, tab.id, "row").ok).toBe(true);
-  await vi.waitFor(() => expect(shell.observedRuns.resolve(ref)?.tabId).toBe(tab.id));
-  expect(shell.observedRuns.resolve(ref)?.pane).toBe(paneD);
+  expect(shell.observedRuns.resolve(ref)).toMatchObject({ tabId: other.id, pane: paneD });
 });
 
 it("refuses a gone run without moving focus", async () => {

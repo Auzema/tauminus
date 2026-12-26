@@ -338,7 +338,7 @@
       item.headers = boundedHeaders(options?.headers);
       if (checkpoint) item.headers.set("x-tauminus-checkpoint-order", checkpointDocument + "-" + sequence);
       item.transferReceipt = cmd === "transfer_receipt" ||
-        ["transfer_local", "transfer_download", "transfer_upload", "transfer_copy", "transfer_sftp_file"].includes(cmd);
+        cmd === "transfer_sftp_file";
       item.cleanup = cmd === "transfer_cancel_group";
       capture(item, payload);
       // Only the empty-path variant releases an already-issued native plan.

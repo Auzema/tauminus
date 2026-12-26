@@ -10,7 +10,6 @@ import {
   type FsListingView,
   type FsRangeView,
   type FsReadView,
-  type FsWriteView,
   type InspectorSaveView,
   type LineEndingSpec,
   type MetadataReasonSpec,
@@ -18,14 +17,7 @@ import {
 import { isCommandError } from "./command-error.ts";
 import { SessionCommandError } from "./sessions.ts";
 
-export type {
-  CreateKindSpec,
-  FsEntryView,
-  FsListingView,
-  FsWriteView,
-  LineEndingSpec,
-  MetadataReasonSpec,
-};
+export type { CreateKindSpec, FsEntryView, FsListingView, LineEndingSpec, MetadataReasonSpec };
 
 export type FsReadResult =
   | (Extract<FsReadView, { kind: "text" | "image" | "pdf" }> & { readonly bytes: Uint8Array })
@@ -34,35 +26,6 @@ export type FsReadResult =
 
 export interface FsRangeResult extends FsRangeView {
   readonly bytes: Uint8Array;
-}
-
-export interface FsWriteOptions {
-  readonly encoding?: string;
-  readonly bom?: boolean;
-  readonly lineEnding?: LineEndingSpec;
-  readonly replace?: boolean;
-}
-
-/** Project-scoped file operations over local FS or SFTP (issue #174). */
-export interface ProjectFilesClient {
-  list(projectId: string, path: string): Promise<FsListingView>;
-  stat(projectId: string, path: string): Promise<FsEntryView>;
-  read(projectId: string, path: string, encoding?: string): Promise<FsReadResult>;
-  readRange(
-    projectId: string,
-    path: string,
-    offset: number,
-    length: number,
-  ): Promise<FsRangeResult>;
-  write(
-    projectId: string,
-    path: string,
-    text: string,
-    options?: FsWriteOptions,
-  ): Promise<FsWriteView>;
-  create(projectId: string, path: string, kind: CreateKindSpec): Promise<FsEntryView>;
-  rename(projectId: string, from: string, to: string, replace: boolean): Promise<FsEntryView>;
-  copy(projectId: string, from: string, to: string, replace: boolean): Promise<FsEntryView>;
 }
 
 function concatChunks(chunks: readonly Uint8Array[]): Uint8Array {

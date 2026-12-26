@@ -49,7 +49,7 @@ pub(crate) const MAX_RECORDING_BOOKMARKS_TOTAL_BYTES: usize = 4 * 1024 * 1024 + 
 /// Maximum total number of elements across all JSON arrays in an IPC payload.
 pub(crate) const MAX_ARRAY_ITEMS: usize = 65_536;
 
-/// Raw binary ceiling for `fs_write` and `inspector_write` (matching their
+/// Raw binary ceiling for `inspector_write` (matching its
 /// `MAX_EDIT_BYTES * 3` file-edit ceiling).
 const MAX_EDIT_RAW_BYTES: usize = 30 * 1024 * 1024;
 
@@ -85,7 +85,7 @@ fn max_total_string_bytes(command: &str) -> usize {
 
 fn max_raw_bytes(command: &str) -> usize {
     match command {
-        "fs_write" | "inspector_write" => MAX_EDIT_RAW_BYTES,
+        "inspector_write" => MAX_EDIT_RAW_BYTES,
         "recording_save_checkpoints" => crate::recordings::MAX_CHECKPOINTS,
         _ => 0,
     }
@@ -234,7 +234,7 @@ mod tests {
         let body =
             InvokeBody::Json(json!({ "id": "host-1", "data": "hello", "nested": [1, true] }));
         assert!(check_invoke_body("session_write", &body).is_ok());
-        assert!(check_invoke_body("fs_write", &InvokeBody::Raw(vec![0u8; 1024])).is_ok());
+        assert!(check_invoke_body("inspector_write", &InvokeBody::Raw(vec![0u8; 1024])).is_ok());
     }
 
     #[test]
@@ -401,7 +401,7 @@ mod tests {
         );
 
         let over_edit = InvokeBody::Raw(vec![0u8; MAX_EDIT_RAW_BYTES + 1]);
-        let edit_err = check_invoke_body("fs_write", &over_edit).unwrap_err();
+        let edit_err = check_invoke_body("inspector_write", &over_edit).unwrap_err();
         assert_eq!(edit_err.code, ErrorCode::LimitReached);
     }
 }

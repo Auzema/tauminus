@@ -79,7 +79,7 @@ describe("dedupeNames", () => {
 });
 
 describe("TabNames", () => {
-  it("numbers agent titles per strip and keeps each tab's explicit name when its panes move", () => {
+  it("numbers agent titles per strip and keeps each tab's explicit name", () => {
     const { workspace, names, made, ids } = setup((terminal) => terminal.defaultTitle);
     const place = { ...HOME_TERMINAL, kind: "agent" } as const;
     workspace.newTab(place, "agent-a");
@@ -96,7 +96,6 @@ describe("TabNames", () => {
     const [first, second] = ids();
     workspace.renameTab(first!, "Release");
     workspace.renameTab(second!, "Review");
-    expect(workspace.mergeTab(second!, first!, "row").ok).toBe(true);
     expect(agentNames()).toEqual({
       "agent-a": "Release",
       "agent-b": "Review",

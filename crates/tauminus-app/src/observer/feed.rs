@@ -124,16 +124,6 @@ pub enum Observed {
     },
 }
 
-impl Observed {
-    pub const fn session(&self) -> SessionId {
-        match self {
-            Self::Evidence { session, .. }
-            | Self::Resync { session, .. }
-            | Self::Status { session, .. } => *session,
-        }
-    }
-}
-
 /// The observer task's ends of the queues.
 #[derive(Debug)]
 pub struct FeedQueues {
@@ -497,12 +487,6 @@ impl PaneFeed {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .submits(bytes)
-    }
-
-    /// The session accepted a write that [`Self::submits`]: typed, sent as
-    /// bytes or pasted.
-    pub fn submitted(&self) {
-        self.submitted_lines(1);
     }
 
     /// The session accepted a write that submits `lines` lines: one
