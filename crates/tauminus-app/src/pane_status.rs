@@ -36,6 +36,8 @@ pub struct PaneStatus {
 
 #[derive(Debug, Default)]
 struct Painted {
+    /// Its own, so the output's keeps what it has half read.
+    scanner: OscScanner,
     records: StatusRecords,
     /// The picture said what the holder has.
     cleared: bool,
@@ -84,9 +86,8 @@ impl PaneStatus {
         asked
     }
 
-    /// A holder starts to paint the session: whatever was half read is gone.
+    /// A holder starts to paint the session. A picture it broke off is gone.
     pub(crate) fn repaint_start(&self) {
-        *lock(&self.scanner) = OscScanner::new();
         *lock(&self.painted) = Some(Painted::default());
     }
 
@@ -94,13 +95,11 @@ impl PaneStatus {
     /// reports touch no record yet. A question's text is kept only with
     /// `text`. O(n).
     pub(crate) fn repaint(&self, bytes: &[u8], text: bool) {
-        let mut found = Vec::new();
-        self.scan(bytes, &mut found);
         let mut painted = lock(&self.painted);
         let Some(painted) = painted.as_mut() else {
             return;
         };
-        for (_, signal) in found {
+        for signal in painted.scanner.feed(bytes) {
             let OscSignal::Status(mut report) = signal else {
                 continue;
             };

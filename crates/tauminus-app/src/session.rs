@@ -1977,13 +1977,13 @@ impl Pump {
                 }
             }
             Repaint::Bytes(bytes) => {
-                // Output that came before this piece is read before it.
-                self.flush();
                 let text = self.control.observed.is_none();
                 self.control.status.repaint(&bytes, text);
                 lock(&self.control.screen).paint_screen(&bytes);
             }
             Repaint::End { same } => {
+                // Output that came before the picture is read before it
+                // takes the records' place.
                 self.flush();
                 if self.control.status.repaint_end()
                     && let Some(observed) = &self.control.observed

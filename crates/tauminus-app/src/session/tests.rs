@@ -4724,3 +4724,25 @@ async fn a_completion_is_refused_over_a_scroll() {
     let scrolled = b"\x1b[8;3Habcdefghijklmnopqrstuvwxyz0123\x1b[8;3H";
     assert!(!goes_out(30, &typed, scrolled, sent).await);
 }
+
+/// A report cut in two by the start of a repaint is read whole: the holder
+/// sends its end after the picture started.
+#[tokio::test(start_paused = true)]
+async fn a_report_half_read_when_a_holder_paints_is_not_lost() {
+    let manager = SessionManager::new(config());
+    let (id, events, _input, _) = asked_on(
+        &manager,
+        tauminus_domain::SessionKind::Local,
+        Box::new(Kept),
+        16,
+    );
+    let half = b"\x1b]7501;state=working:ap".to_vec();
+    send(&events, TerminalEvent::Output(half)).await;
+    send(
+        &events,
+        TerminalEvent::Repaint(Repaint::Start { fresh: true }),
+    )
+    .await;
+    send(&events, TerminalEvent::Output(b"p=codex\x07".to_vec())).await;
+    assert_eq!(waiting_changes(&manager, id), [StatusState::Working]);
+}
