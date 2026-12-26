@@ -549,17 +549,17 @@ The sets are independent; one never stands in for another. An agent session alwa
 
 ### 22.3 Updates
 
-- 22.3-R1 Updating the app and updating a host's dependencies are two separate actions; there is no "Update all".
+- 22.3-R1 The app update and the host dependency check are separate actions.
 - 22.3-R2 Application update (this device): current and latest version, release notes, Check for updates, download progress, errors and retry, Up to date, Offline, **Ready to restart**. The restart can be postponed.
 - 22.3-R3 Before the restart, the sessions and tasks it affects on this device are listed (local terminals and agents, transfers, forwarding, SSH sessions). It never says that everything is safe.
 - 22.3-R4 Host dependencies (choose the host first): the agent CLIs with version, time of the check, install source, compatibility, status as in 2.5.
 - 22.3-R5 A failed check keeps the last known data and differs from "not installed".
-- 22.3-R6 An agent CLI is installed or updated only on request, on the chosen host, through the method that fits the OS and the existing install source; a manual install is never replaced by another mechanism.
+- 22.3-R6 Users install and update agent CLIs themselves on the chosen host.
 - 22.3-R7 *Withdrawn by [ADR 0052](../adr/0052-remove-tmux-and-herdr.md).* With sessions running, the impact is shown and the update can be postponed or continued; the tmux server is never killed and the runtime never restarted by itself.
 - 22.3-R8 *Withdrawn by [ADR 0052](../adr/0052-remove-tmux-and-herdr.md).* A runtime that can hand sessions over keeps them through the update. Otherwise the sessions that would be lost are listed first.
-- 22.3-R9 A failed check can be retried. An agent CLI with no safe update method shows instructions for a manual update.
+- 22.3-R9 Users can retry a failed check.
 - 22.3-R10 Results go into the same inventory as preflight (4.5).
-- 22.3-R11 Agent CLIs: listed with their status and how they are managed. A direct Update only when a safe update method is known; otherwise **Open instructions** for their install source.
+- 22.3-R11 Each agent CLI row shows its status and its install source when known. **Open instructions** shows how to update it manually.
 - 22.3-R12 Cases to handle: up to date, update available, host offline, missing permission, check failed.
 
 ## 23 Desktop and mobile (spec:1104-1134)
@@ -604,7 +604,7 @@ The sets are independent; one never stands in for another. An agent session alwa
 - 26-R1 A worktree per task, on this computer or on a remote host, with its own branch and folder. The user chooses the agent and the host for each worktree. A project can declare setup commands that run in a new worktree.
 - 26-R2 A worktree is created on the user's action, from New tab, from the palette or from an issue (section 29, deferred to #809). It shows in the tree under its project. *Creation by an agent through the `tauminus` command is deferred until a runtime exists ([ADR 0052](../adr/0052-remove-tmux-and-herdr.md)).*
 - 26-R3 *Deferred until a runtime exists ([ADR 0052](../adr/0052-remove-tmux-and-herdr.md)).* Fan-out: one prompt sent to several agents, each in its own worktree, with a view that compares their results and diffs.
-- 26-R4 *Deferred until a runtime exists ([ADR 0052](../adr/0052-remove-tmux-and-herdr.md)).* The `tauminus` command: an agent can create worktrees and start workers through it. A worker stays on its parent's host and project, never gets more rights than its parent (never full access unless the parent has it). No limit caps how many workers run at once; #807 revisits that.
+- 26-R4 *Deferred until a runtime exists ([ADR 0052](../adr/0052-remove-tmux-and-herdr.md)).* The `tauminus` command: an agent can create worktrees and start workers through it. A worker stays on its parent's host and project, never gets more rights than its parent (never YOLO). No limit caps how many workers run at once; #807 revisits that.
 - 26-R5 *Deferred until a runtime exists ([ADR 0052](../adr/0052-remove-tmux-and-herdr.md)).* Starting a run with orchestration enabled authorizes it for that run and project, including the project's configured setup commands. The backend verifies each request against the authorized parent session. The grant ends when the run ends or the user revokes it.
 - 26-R6 Review loop: the diff of a worktree (section 12), line notes sent back to the agent, a drafted commit message and pull request from the diff, failing checks and review comments sent back to the agent (section 29). Sending failing checks and review comments is deferred to #809.
 - 26-R7 An agent run can be replayed from its recording, with its tool calls on the timeline (section 16).
@@ -613,13 +613,13 @@ The sets are independent; one never stands in for another. An agent session alwa
 
 ## 27 Agent modes and safety (spec:1209-1242, ADR 0038)
 
-- 27-R1 Modes: supervised (every action the agent's CLI holds for approval in its supervised mode waits for the user) or full access. The mode is stored per device and never synced.
-- 27-R2 Full access applies to This computer only; an agent on a saved host runs supervised (ADR 0038 amendment). On This computer, full access needs the user's yes in a system dialog that names the host; the web view cannot grant it.
+- 27-R1 Interactive starts use Normal mode unless a local full access grant applies. Normal mode uses the CLI's approval settings. Grants stay on this device and never sync.
+- 27-R2 Interactive starts on saved hosts use Normal mode, until 27-R3 brings supervised mode back for guarded hosts. Full access (YOLO) applies only to selected tools on This computer. The user confirms the grant in a native dialog that names this computer and the tools. The web view cannot grant it.
 - 27-R3 The prod guard covers agents. On a guarded host the agent runs only in supervised mode, and full access is refused. Deferred to #814.
 - 27-R4 On a guarded host every shell command an agent's tool call would run is checked by the same rules as a typed command, through the agent's approval step. A flagged command waits for confirmation on the desktop or the phone. Other tools (file edits, MCP calls) go through the CLI's supervised approval. Deferred to #814.
 - 27-R5 If the check is missing, fails, times out or cannot verify the current policy revision, the call is denied. Approval from an older revision requires another check. If the policy owner is offline, the agent gets the reason and the refused call is not replayed on reconnect. Deferred to #814.
 - 27-R6 An agent CLI that cannot enforce the required approvals or disable unsupported tools cannot run on a guarded host. Deferred to #814.
-- 27-R7 Tauminus passes the approval settings on the command line at every start. For each CLI, a test checks that an edit to the agent's own settings file cannot turn approvals off; a CLI where it can is treated as having no approval step.
+- 27-R7 Normal mode adds no approval flags. When supervision is required, the adapter supplies the approval flags it supports. Codex uses flags for stable releases before 0.149.0. Newer releases need a verified helper and an exact version match. For each CLI, a test checks that an edit to the agent's own settings file cannot turn required approvals off; a CLI where it can is treated as having no approval step.
 - 27-R8 Agent sessions get no agent forwarding, no password fill and no vault secret in their environment.
 - 27-R9 Agent CLI tokens stay in the vault. Copying a token to a host needs a per-host confirmation that warns when the host has other users. Tokens never sync.
 - 27-R10 Every tool call, approval and denial is recorded as a sealed event, written even while the vault is locked. Deferred to #814.
@@ -727,7 +727,7 @@ Issue #815 takes the prod guard out of the first release, and #814 brings it bac
 
 - A1 No agent gains rights by itself. Orchestration runs only on the user's action or an automation the user set up, and what needs a runtime is unavailable until one exists ([ADR 0052](../adr/0052-remove-tmux-and-herdr.md)). A worker never gets more rights than its parent (25.8, 26).
 - A2 No automatic input goes into a session in Needs input without a confirmation for that session. Re-check status at the point of sending; skip Unknown or cached and report why (9.1, 15, ADR 0038). Idle does not authorise sending (2.1).
-- A3 Full access applies to This computer only; saved hosts run agents supervised (ADR 0038 amendment). It is granted only in a native dialog naming the host; the webview cannot grant it; mode is per device and never synced (27).
+- A3 When you open an agent on a saved host, the CLI controls approvals. Full access (YOLO) needs confirmation in a native dialog that names this computer and the tools. The grant stays on this device and never syncs. The web view cannot grant full access (27).
 - A4 Agent sessions get no agent forwarding, no password fill, no vault secret in the environment (27).
 - A5 Every tool call, approval and denial is a sealed event, written even while the vault is locked (27). Deferred to #814 with 27-R10.
 - A6 Chat view is never built from the CLI's screen; content is sanitised, links ask, remote images do not load (28). Design Mode payloads are labelled untrusted (14.3). Deferred to #811.

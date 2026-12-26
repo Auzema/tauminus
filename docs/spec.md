@@ -1376,8 +1376,7 @@ The device-local Agent CLIs selection is excluded from sync and import.
 
 ### 22.3 Updates
 
-Updating the app and updating a host's dependencies are **two separate
-actions**; there is no "Update all".
+The app can update itself. It only checks agent CLIs on a host.
 
 - **Application update** (this device): current and latest version, release
   notes, Check for updates, download progress, errors and retry, Up to date,
@@ -1390,15 +1389,10 @@ actions**; there is no "Update all".
   status as in 2.5. A fact is said once: the time of the host's last check sits
   beside its button, and a row repeats neither its state nor that time.
   - A failed check keeps the last known data and differs from "not installed".
-  - An agent CLI is installed or updated only on request, on the chosen host,
-    through the method that fits the OS and the existing install source; a
-    manual install is never replaced by another mechanism.
-  - A failed check can be retried. An agent CLI with no safe update method shows
-    instructions for a manual update.
-  - Results go into the same inventory as preflight (4.5).
-- **Agent CLIs:** listed with their status and how they are managed. A direct
-  Update only when a safe update method is known; otherwise **Open
-  instructions** for their install source.
+  - Retry a failed check. Results go into the same inventory as preflight (4.5).
+- **Agent CLIs** show their status and install source when known.
+  **Open instructions** shows how to update a CLI manually.
+  Tauminus does not install or update agent CLIs.
   - Check dependencies also reads the newest release of each catalog
     product's release package (`registry.npmjs.org`, dist-tags `latest`),
     from this device and never from the host, one request per package on
@@ -1567,7 +1561,8 @@ actions**; there is no "Update all".
 ([ADR 0038](adr/0038-agents-on-guarded-hosts.md))
 
 - **Launch policy (supersedes prior modes in sections 17, 22 and 26):** Normal
-  inherits the CLI policy for interactive starts. YOLO applies only to
+  uses the CLI's approval settings. Interactive starts on saved hosts use
+  Normal, until #814 brings supervised mode back for guarded hosts. YOLO applies only to
   explicitly started local processes for installed, version-checked CLIs.
   Settings names each found CLI that YOLO leaves out and why: no
   approval-free mode, an unknown version or a release not verified for YOLO

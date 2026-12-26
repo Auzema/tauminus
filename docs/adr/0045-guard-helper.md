@@ -966,7 +966,11 @@ Where the plan or the spec and an ADR disagree, the ADR records the decision.
     cargo test --locked -p tauminus-agents --test guarded_codex_cli -- --ignored --nocapture
   ```
 
-  Stable unguarded Codex releases before 0.149.0 use
+  Clarification (2026-12-26, #1038). The flags and helper versions below
+  apply only when supervision is required. Interactive starts on saved
+  hosts use Normal mode and leave approvals to Codex.
+
+  Stable Codex releases before 0.149.0 use
   `--ask-for-approval untrusted --sandbox workspace-write`. Codex 0.149.0
   removed the explicit `untrusted` setting from its CLI and user config.
   Its project-trust default applies only when the config omits
