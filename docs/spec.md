@@ -1551,7 +1551,9 @@ The app can update itself. It only checks agent CLIs on a host.
 - An agent run can be replayed from its recording, with its tool calls on the
   timeline (section 16).
 - Removing a worktree asks first and states whether its branch and changes
-  are kept.
+  are kept. A worker's unchanged checkout is the exception: the app removes it
+  and its branch without a question when the worker ends, and keeps both on
+  any doubt.
 - Worktrees isolate files, not shared resources: two worktrees can still
   compete for a port, a database or a service, and the app says so when it
   sees a conflict.

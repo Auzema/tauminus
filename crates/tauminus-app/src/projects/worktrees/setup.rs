@@ -219,7 +219,7 @@ impl Projects {
         let bound = declaration.bound.as_ref();
         let root = &declaration.root;
         let tree = self
-            .add_task_checkout(id, host, root, name, &setup.pins, bound)
+            .add_task_checkout(id, host, root, (name, "HEAD"), &setup.pins, bound)
             .await?;
         let result = if approved.is_some() {
             self.setup_remote_checkout(id, host, &declaration, &tree)

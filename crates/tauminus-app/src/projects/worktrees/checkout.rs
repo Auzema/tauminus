@@ -61,6 +61,7 @@ pub(super) async fn register(
     bound: &dyn BoundHostExec,
     root: &HostPath,
     tree: &TaskWorktree,
+    start: &str,
     origin: &[PathPin],
 ) -> Result<(), TaskWorktreeError> {
     let args = [
@@ -70,7 +71,7 @@ pub(super) async fn register(
         tree.branch.as_str(),
         "--",
         tree.path.as_str(),
-        "HEAD",
+        start,
     ];
     let mut request = crate::project_git::request(root, &args, 16_384, Duration::from_secs(120));
     let reference = format!("refs/heads/{}", tree.branch);
@@ -160,7 +161,9 @@ mod tests {
             path: HostPath::parse(OsFamily::Posix, "/project-task-review").unwrap(),
             identity: None,
         };
-        let error = register(&bound, &root, &tree, &[]).await.unwrap_err();
+        let error = register(&bound, &root, &tree, "HEAD", &[])
+            .await
+            .unwrap_err();
         assert!(bound.0.into_inner().unwrap().is_empty());
         error
     }

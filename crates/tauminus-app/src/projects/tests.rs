@@ -1721,3 +1721,150 @@ async fn the_folder_dialog_starts_only_at_a_folder_the_guarded_check_reads() {
     assert_eq!(r.projects.local_start(r"\\server\share\code").await, None);
     assert_eq!(r.folders.probes.load(Ordering::Relaxed), asked);
 }
+
+/// Git for task worktrees of `/srv/api`, on this computer and over SSH. It keeps the
+/// arguments of each `worktree add`.
+#[derive(Clone, Default)]
+struct WorktreeGit {
+    generation: Option<u64>,
+    added: Arc<StdMutex<Vec<Vec<String>>>>,
+}
+
+const COMMIT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const SAME: crate::ports::DirIdentity = crate::ports::DirIdentity {
+    device: 1,
+    inode: 1,
+};
+
+impl HostExec for WorktreeGit {
+    fn run<'a>(
+        &'a self,
+        _: &'a HostRef,
+        request: ExecRequest,
+    ) -> BoxFuture<'a, Result<ExecOutput, ExecError>> {
+        crate::ports::BoundHostExec::run(self, request)
+    }
+
+    fn bind<'a>(
+        &'a self,
+        host: &'a HostRef,
+        _: bool,
+    ) -> BoxFuture<'a, Result<Arc<dyn crate::ports::BoundHostExec>, ExecError>> {
+        let bound = Self {
+            generation: (*host != HostRef::Local).then_some(1),
+            added: Arc::clone(&self.added),
+        };
+        Box::pin(async move { Ok(Arc::new(bound) as _) })
+    }
+}
+
+impl crate::ports::BoundHostExec for WorktreeGit {
+    fn ssh_connection_generation(&self) -> Option<u64> {
+        self.generation
+    }
+
+    fn dir_identity<'a>(
+        &'a self,
+        _: &'a str,
+    ) -> BoxFuture<'a, Result<Option<crate::ports::DirIdentity>, ExecError>> {
+        Box::pin(async { Ok(Some(SAME)) })
+    }
+
+    fn inspect_file<'a>(
+        &'a self,
+        _: &'a str,
+    ) -> BoxFuture<'a, Result<Option<crate::ports::PinnedFile>, ExecError>> {
+        Box::pin(async {
+            Ok(Some(crate::ports::PinnedFile {
+                id: SAME,
+                generation: None,
+                bytes: b"ref: refs/heads/main\n".to_vec(),
+            }))
+        })
+    }
+
+    fn git_config_pin<'a>(
+        &'a self,
+        path: &'a str,
+    ) -> BoxFuture<'a, Result<crate::ports::PathPin, ExecError>> {
+        Box::pin(async move {
+            Ok(crate::ports::PathPin::RemoteGitConfig {
+                path: path.to_owned(),
+                id: SAME,
+                sha256: String::new(),
+            })
+        })
+    }
+
+    fn path_absent<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<bool, ExecError>> {
+        Box::pin(async move { Ok(!path.ends_with("/.git")) })
+    }
+
+    fn run_cancellable(
+        &self,
+        request: ExecRequest,
+        _: Option<watch::Receiver<bool>>,
+    ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
+        let has = |word: &str| request.argv.iter().any(|arg| arg == word);
+        let answer = if has("add") {
+            self.added.lock().unwrap().push(request.argv.clone());
+            ok(0, "")
+        } else if has("branch") {
+            ok(0, "")
+        } else if has("config") {
+            ok(1, "")
+        } else if has("HEAD^{commit}") {
+            ok(0, &format!("{COMMIT}\n"))
+        } else if has("--absolute-git-dir") {
+            ok(0, "/srv/api\n/srv/api/.git\n/srv/api/.git\n")
+        } else if has("--git-common-dir") {
+            ok(0, "/srv/api/.git\n")
+        } else if has("--show-toplevel") {
+            ok(0, "/srv/api\n")
+        } else {
+            ok(0, "main\n")
+        };
+        Box::pin(async move { Ok(answer) })
+    }
+}
+
+#[tokio::test]
+async fn only_an_agents_worktree_starts_anywhere_but_head() {
+    let r = rig().await;
+    let local = add(&r, &HostRef::Local, "/srv/api").await.unwrap().project;
+    // The same path on a saved host is not a project of this computer's repository.
+    let remote = add(&r, &r.web, "/srv/api").await.unwrap().project;
+    let git = WorktreeGit::default();
+    let projects = Projects::open(
+        Arc::clone(&r.store) as Arc<dyn ProjectStore>,
+        Arc::clone(&r.folders) as Arc<dyn HostFolders>,
+        Arc::new(git.clone()),
+        Arc::clone(&r.hosts),
+        None,
+    )
+    .await
+    .unwrap();
+
+    projects
+        .create_task_worktree(&local.id, "/srv/api", "local")
+        .await
+        .unwrap();
+    let origin = projects
+        .remote_worktree_source(&remote.id, "/srv/api", &r.web)
+        .await
+        .unwrap();
+    projects
+        .create_remote_task_worktree(&remote.id, "/srv/api", &r.web, "remote", &origin)
+        .await
+        .unwrap();
+    let folder = HostPath::parse(OsFamily::Posix, "/srv/api/sub").unwrap();
+    let made = projects
+        .create_agent_worktree(&folder, Some("agent"), "1a2b3c4d")
+        .await
+        .unwrap();
+
+    assert_eq!(made.project, local.id);
+    let added = git.added.lock().unwrap();
+    let starts: Vec<_> = added.iter().map(|argv| argv.last().unwrap()).collect();
+    assert_eq!(starts, ["HEAD", "HEAD", COMMIT]);
+}
