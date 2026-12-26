@@ -521,3 +521,20 @@ fn a_write_of_several_lines_submits_each_up_to_the_cap() {
     pane.submitted_lines(1000);
     assert_eq!(drain(&mut queues).len(), MAX_SUBMITS);
 }
+
+/// What a holder painted may be all a pane ever says: its notice goes when
+/// the queue has room, with no more output.
+#[tokio::test]
+async fn a_repaint_notice_with_no_room_goes_when_there_is_room() {
+    let (_hub, feed, mut queues) = passive(1);
+    let pane = pane(&feed, &mut queues, 1);
+    pane.submitted();
+    // Full with the submit.
+    pane.reported();
+    assert!(matches!(
+        queues.evidence.recv().await,
+        Some(Observed::Evidence { .. })
+    ));
+    let next = tokio::time::timeout(std::time::Duration::from_secs(5), queues.evidence.recv());
+    assert!(matches!(next.await, Ok(Some(Observed::Status { .. }))));
+}

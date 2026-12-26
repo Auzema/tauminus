@@ -505,14 +505,20 @@ impl PaneFeed {
     }
 
     /// The session's records changed by other than its output: its holder
-    /// painted them.
+    /// painted them. No output may follow, so with no room the notice waits
+    /// for it in a task of its own. Called on the session's pump.
     pub fn reported(&self) {
-        let at = Instant::now();
         let item = Observed::Status {
             session: self.session,
-            at,
+            at: Instant::now(),
         };
-        self.queue(&mut self.lock(), item, at);
+        if let Some(item) = self.try_offer(item) {
+            let queue = self.evidence.clone();
+            tokio::spawn(async move {
+                // A gone observer reads nothing.
+                let _ = queue.send(item).await;
+            });
+        }
     }
 
     /// How many lines input the session is about to write submits: each CR
