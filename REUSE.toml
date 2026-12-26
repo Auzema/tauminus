@@ -44,6 +44,20 @@ SPDX-FileCopyrightText = [
 ]
 SPDX-License-Identifier = "MIT"
 
+# Microsoft's console host and its licence, from the NuGet package
+# Microsoft.Windows.Console.ConPTY (microsoft/terminal).
+[[annotations]]
+path = ["apps/desktop/src-tauri/console-host/*/**"]
+precedence = "override"
+SPDX-FileCopyrightText = "Microsoft Corporation"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["apps/desktop/src-tauri/console-host/SHA256SUMS"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 Tauminus contributors"
+SPDX-License-Identifier = "GPL-3.0-or-later"
+
 [[annotations]]
 path = ["vendor/portable-pty/**"]
 precedence = "override"

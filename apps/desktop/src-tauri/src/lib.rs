@@ -1034,10 +1034,39 @@ fn manage_cloud<R: tauri::Runtime>(app: &tauri::App<R>, config_dir: &std::path::
     app.manage(machines);
 }
 
+/// On Windows, local terminals run in the console host shipped with the app;
+/// `tauminus_pty` logs why when the one built into Windows stays. Other systems
+/// have nothing to pick.
+fn use_console_host<R: tauri::Runtime>(app: &tauri::App<R>) {
+    #[cfg(windows)]
+    match app.path().resource_dir() {
+        Ok(resources) => {
+            let _ = tauminus_pty::use_shipped_console_host(&resources);
+        }
+        Err(error) => tracing::warn!(%error, "terminals use the console host built into Windows"),
+    }
+    #[cfg(not(windows))]
+    let _ = app;
+}
+
+/// Every test of this crate that opens a terminal picks the shipped console
+/// host first, from the repository.
+#[cfg(all(test, windows))]
+pub(crate) fn use_console_host_in_tests() {
+    static PICKED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    PICKED.get_or_init(|| {
+        let resources = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        tauminus_pty::use_shipped_console_host(resources)
+            .expect("the shipped console host is used");
+    });
+}
+
 /// Builds every adapter and use case and hands them to Tauri as state. The
 /// app and the IPC tests share it, so a command never asks for state the
 /// app does not manage.
 pub(crate) fn install<R: tauri::Runtime>(app: &tauri::App<R>, paths: Paths) {
+    #[cfg(all(test, windows))]
+    use_console_host_in_tests();
     app.manage(paths.clone());
     let Paths {
         config_dir,
@@ -1422,6 +1451,8 @@ pub fn run() -> anyhow::Result<()> {
             let updates = app.state::<update::Updates>();
             updates.set_staging_dir(update_staging.clone());
             let _ = update::apply_postponed_on_startup(app.handle(), &updates, &update_staging);
+            // Before the first terminal, which `install` makes possible.
+            use_console_host(app);
             install(app, paths);
             lifecycle::setup_tray(app);
             notices::agents::listen(app.handle())?;

@@ -5,6 +5,13 @@
 //! output is given, and what the replies to the program's queries come from.
 //!
 //! What this returns is meant to be written to a terminal as it is.
+//!
+//! The model also reads what the program says with OSC 7501, from the raw
+//! bytes, since `avt` keeps only 1,024 bytes of an OSC. It answers the status
+//! query among its other replies, once for each piece of output that asks,
+//! keeps the records, and ends the screen it gives with them (#1181). A
+//! return to the shell's prompt, OSC 133 `D` or a primary `A`, withdraws
+//! them.
 
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -14,7 +21,12 @@ use serde::{Deserialize, Serialize};
 
 use avt::{Line, Observation, Observer, Operation, Pen, ScreenKind, Sequence, Terminal};
 use tauminus_domain::TerminalSize;
+use tauminus_domain::agent_status::HostTime;
 use tauminus_domain::hold::Profile;
+use tauminus_domain::osc_status::{
+    OscScanner, OscSignal, QUERY_ANSWER, StatusRecords, StatusReport, StatusState,
+};
+use tauminus_domain::shell_marks::{Mark, MarkScanner, ScanEvent};
 
 use super::history::{History, HistoryState, Kept};
 use super::modes::{Facts, Modes};
@@ -207,9 +219,66 @@ pub(super) struct Rows {
     pub(super) open: bool,
 }
 
+/// What the program said about itself.
+#[derive(Default)]
+struct Status {
+    scanner: OscScanner,
+    marks: MarkScanner,
+    records: StatusRecords,
+}
+
+impl Status {
+    /// Takes the next output. Returns where its first status query ends.
+    /// O(n) in its length.
+    fn read(&mut self, bytes: &[u8]) -> Option<usize> {
+        let mut signals = Vec::new();
+        self.scanner.scan(bytes, &mut signals);
+        let mut marks = Vec::new();
+        let _ = self.marks.scan(bytes, &mut marks);
+        let returns = marks.iter().filter_map(|event| match *event {
+            ScanEvent::Mark {
+                mark: Mark::Done { .. } | Mark::Prompt { secondary: false },
+                end,
+                ..
+            } => Some((end, None)),
+            ScanEvent::Mark { .. } | ScanEvent::AltScreen { .. } => None,
+        });
+        let mut found: Vec<(usize, Option<OscSignal>)> = signals
+            .into_iter()
+            .map(|(end, signal)| (end, Some(signal)))
+            .chain(returns)
+            .collect();
+        // In output order: no two of them end at the same byte.
+        found.sort_by_key(|&(end, _)| end);
+        let mut asked = None;
+        for (end, signal) in found {
+            match signal {
+                Some(OscSignal::StatusQuery) => asked = asked.or(Some(end)),
+                Some(OscSignal::Status(report)) => self.take(report),
+                None if self.records.effective().is_some() => self.take(StatusReport {
+                    state: StatusState::Clear,
+                    question: None,
+                    app: None,
+                    id: None,
+                }),
+                Some(OscSignal::Notification(_) | OscSignal::Bell) | None => {}
+            }
+        }
+        asked
+    }
+
+    fn take(&mut self, report: StatusReport) {
+        // Nothing here reads the changes, only where they lead.
+        if self.records.apply(report, HostTime(0)) {
+            self.records.drain();
+        }
+    }
+}
+
 pub(super) struct Model {
     terminal: Terminal,
     state: State,
+    status: Status,
     /// The output read so far.
     fed: u64,
     /// The start of a character whose other bytes have not come.
@@ -278,6 +347,7 @@ impl Model {
                 alternate: false,
                 row: String::new(),
             },
+            status: Status::default(),
             fed,
             prefix: Vec::new(),
             held: String::new(),
@@ -379,10 +449,53 @@ impl Model {
         self.state.clears
     }
 
+    /// The records as text that reads them back; see
+    /// [`StatusRecords::encode`].
+    pub(super) fn records(&self) -> String {
+        self.status.records.encode()
+    }
+
+    /// Takes back the records that [`records`](Self::records) wrote, in place
+    /// of any this has.
+    pub(super) fn set_records(&mut self, text: &str) {
+        let mut scanner = OscScanner::new();
+        self.status.records = StatusRecords::default();
+        for signal in scanner.feed(text.as_bytes()) {
+            if let OscSignal::Status(report) = signal {
+                self.status.take(report);
+            }
+        }
+    }
+
+    /// Reads output that the screen does not get, for the records and a
+    /// report cut in it. A query in it is not answered.
+    pub(super) fn hear(&mut self, bytes: &[u8]) {
+        let _ = self.status.read(bytes);
+    }
+
+    /// Keeps the records and what was half read of them from the model this
+    /// one replaces.
+    pub(super) fn keep_records(&mut self, from: &mut Self) {
+        std::mem::swap(&mut self.status, &mut from.status);
+    }
+
     /// Reads the next output. O(n) in its length plus the rows it scrolls.
     pub(super) fn feed(&mut self, bytes: &[u8]) {
         #[cfg(test)]
         assert!(!self.poisoned, "a fault for a test");
+        let Some(asked) = self.status.read(bytes) else {
+            return self.show(bytes);
+        };
+        // The answer goes among the replies where the query was.
+        self.show(&bytes[..asked]);
+        if self.state.replies.len() + QUERY_ANSWER.len() <= REPLIES {
+            let answer = std::str::from_utf8(QUERY_ANSWER).unwrap_or_default();
+            self.state.replies.push_str(answer);
+        }
+        self.show(&bytes[asked..]);
+    }
+
+    fn show(&mut self, bytes: &[u8]) {
         let mut at = self.fed - self.prefix.len() as u64;
         self.fed += bytes.len() as u64;
         let joined;
@@ -537,6 +650,8 @@ impl Model {
         let mut bytes = String::from("\x1b[H");
         bytes.push_str(&self.terminal.dump_screen());
         self.state.modes.restore(&mut bytes);
+        // Before a dump of an unfinished sequence, which they would break.
+        bytes.push_str(&self.status.records.encode());
         // The unfinished end comes again as output, so the terminal that
         // gets this reads it whole.
         let unfinished = !self.terminal.parser_in_ground_state();
@@ -711,6 +826,7 @@ fn introduces(ch: char) -> bool {
 mod tests {
     use super::super::testing::{Random, User, blank, size};
     use super::*;
+    use tauminus_domain::agent_status::InputKind;
 
     /// Everything a new terminal is given, then what follows.
     fn attach(user: &mut User, model: &Model, from: Option<u64>, all: &[u8]) {
@@ -1064,5 +1180,102 @@ mod tests {
         // The cursor is where the text before the query left it.
         model.feed("\u{4e2d}x\x1b[6n".as_bytes());
         assert_eq!(model.replies(), "\x1b[1;4R");
+    }
+
+    const ANSWER: &str =
+        "\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\";
+
+    /// The records a terminal that reads OSC 7501 takes from `text`.
+    fn taken(text: &str) -> StatusRecords {
+        let mut records = StatusRecords::default();
+        for signal in OscScanner::new().feed(text.as_bytes()) {
+            if let OscSignal::Status(report) = signal {
+                records.apply(report, HostTime(0));
+            }
+        }
+        records
+    }
+
+    #[test]
+    fn a_status_query_is_answered_once_for_a_piece_of_output() {
+        let mut model = blank(20, 4);
+        model.feed(b"\x1b]7501;?\x1b\\text\x1b]7501;?\x07");
+        assert_eq!(model.replies(), ANSWER);
+        // Cut in two: one answer.
+        model.feed(b"\x1b]75");
+        assert_eq!(model.replies(), "");
+        model.feed(b"01;?\x07");
+        assert_eq!(model.replies(), ANSWER);
+        // In the query's place among the other replies.
+        let mut model = blank(20, 4);
+        model.feed(b"ab\x1b]7501;?\x07cd\x1b[6n");
+        assert_eq!(model.replies(), format!("{ANSWER}\x1b[1;5R"));
+        model.feed(b"\x1b[6n\x1b]7501;?\x07");
+        assert_eq!(model.replies(), format!("\x1b[1;5R{ANSWER}"));
+    }
+
+    #[test]
+    fn a_query_in_replayed_output_is_not_answered_again() {
+        let all = b"ab\x1b]7501;?\x07\x1b]75";
+        let mut model = blank(20, 4);
+        model.feed(all);
+        let _ = model.replies();
+        let saved = model.save(0).unwrap();
+        let output = |from| Some(all[usize::try_from(from).unwrap()..].to_vec());
+        let mut back = Model::load(saved, model.size(), model.profile(), output).unwrap();
+        assert_eq!(back.replies(), "");
+        // What was half read of the next one is still there.
+        back.feed(b"01;?\x07");
+        assert_eq!(back.replies(), ANSWER);
+    }
+
+    #[test]
+    fn the_screen_ends_with_the_status_records() {
+        let mut model = blank(20, 4);
+        model.feed(b"\x1b]133;D;0\x07text");
+        assert!(!model.screen(0).unwrap().bytes.contains("7501"));
+        // Longer than the 1,024 bytes `avt` keeps of an OSC.
+        let root = format!(
+            "\x1b]7501;state=blocked:app=codex:kind=question:msg={}\x07",
+            "QUFB".repeat(600)
+        );
+        model.feed(root.as_bytes());
+        model.feed(b"\x1b]7501;state=blocked:app=codex:kind=permission:id=w\x07");
+        let screen = model.screen(0).unwrap().bytes;
+        assert!(!screen.contains("7501;?"), "a picture asks nothing");
+        let mut records = taken(&screen);
+        assert_eq!(
+            records.effective(),
+            Some(StatusState::Blocked(Some(InputKind::Permission)))
+        );
+        let child = StatusReport {
+            state: StatusState::Clear,
+            question: None,
+            app: None,
+            id: Some("w".into()),
+        };
+        records.apply(child, HostTime(0));
+        assert_eq!(
+            records.effective(),
+            Some(StatusState::Blocked(Some(InputKind::Question)))
+        );
+        // Back at the prompt the program's status is gone, and said to be.
+        model.feed(b"\x1b]133;A\x07");
+        let screen = model.screen(0).unwrap().bytes;
+        assert!(screen.contains("\x1b]7501;state=clear\x1b\\"));
+        assert_eq!(taken(&screen).effective(), None);
+    }
+
+    /// A program that asks and never reads gets whole answers, up to the
+    /// bound of the replies.
+    #[test]
+    fn answers_nobody_reads_stay_within_the_replies() {
+        let mut model = blank(20, 4);
+        for _ in 0..200 {
+            model.feed(b"\x1b]7501;?\x07");
+        }
+        let replies = model.replies();
+        assert_eq!(replies.len(), ANSWER.len() * (REPLIES / ANSWER.len()));
+        assert_eq!(replies.matches(ANSWER).count(), REPLIES / ANSWER.len());
     }
 }

@@ -1,6 +1,6 @@
 # ADR 0037: Agent status from evidence
 
-- Status: accepted, amended 2026-12-04 (`M5-04`: the status hook is a mode of the guard helper, and the journal reader's stream), amended 2026-11-30 (two layers, OSC 7501, screen rules), amended 2026-12-01 (herdr-core carries the OSC 7501 kind; a runtime that keeps its sessions keeps its instance), amended 2026-12-02 (spike `M5-01` results: one journal per host with generations, agent keys, Codex hook trust, OSC 7501 per agent and through tmux, Cancelling as a view state), amended 2026-12-11 (guarded hosts are deferred to #814); amended 2026-12-22 by [ADR 0052](0052-remove-tmux-and-herdr.md) (tmux and Herdr sessions are no longer a source of status or identity); amended 2026-12-24 by [ADR 0053](0053-session-holders.md) (a session kept by a holder is known by the id of that holder)
+- Status: accepted, amended 2026-12-04 (`M5-04`: the status hook is a mode of the guard helper, and the journal reader's stream), amended 2026-11-30 (two layers, OSC 7501, screen rules), amended 2026-12-01 (herdr-core carries the OSC 7501 kind; a runtime that keeps its sessions keeps its instance), amended 2026-12-02 (spike `M5-01` results: one journal per host with generations, agent keys, Codex hook trust, OSC 7501 per agent and through tmux, Cancelling as a view state), amended 2026-12-11 (guarded hosts are deferred to #814); amended 2026-12-22 by [ADR 0052](0052-remove-tmux-and-herdr.md) (tmux and Herdr sessions are no longer a source of status or identity); amended 2026-12-24 by [ADR 0053](0053-session-holders.md) (a session kept by a holder is known by the id of that holder), amended 2026-12-26 by [#1181](https://github.com/KKloudTarus/tauminus/issues/1181) (the app answers the OSC 7501 query, OSC 7501 moves the activity over a hook, a turn starts at Working)
 - Date: 2026-11-30
 
 ## Context
@@ -69,8 +69,10 @@ stale; it does not change it.
    updatable and overridable per host.
 4. Process only: the session shows Unknown.
 
-A live hook source wins over screen rules; when the process exits, the hook
-loses its precedence. A report older than one already applied from the same
+Amended 2026-12-26: for the activity, a live OSC 7501 comes before the hooks
+(see the amendment on OSC 7501 below).
+A live hook source wins over screen rules, except over a prompt the screen
+shows; when the process exits, the hook loses its precedence. A report older than one already applied from the same
 source is ignored. Screen rules may set the activity but never a Completed
 result: a turn they see end is Unconfirmed. OSC 9, OSC 777 and BEL count as
 weak evidence for Needs input only.
@@ -370,6 +372,9 @@ the guard.
 
 ### Precedence without a timer
 
+Amended 2026-12-26: a hook no longer keeps precedence over a live OSC 7501,
+so the denied permission below now reads Idle.
+
 No timer changes status. A hook keeps precedence until evidence ends it: a
 hook event, the end of the process, or the end of the session. A newer report
 from a lower source does not change the status. Explain status shows it as a
@@ -525,3 +530,61 @@ guarded. A host tagged `prod` follows the rules this ADR gives for other
 hosts: the Codex hook trust flag is passed after the user's yes for that host
 and project folder, and the guard hook and guard check of ADR 0038 do not run.
 The status hook and the journal stream are unchanged.
+
+## Amendment: OSC 7501 moves the activity (#1181)
+
+Amended 2026-12-26. On a real session with every hook, taking the activity
+from OSC 7501 was right 98.9 % of the time and the rule above 57.8 %
+([measurements](https://github.com/KKloudTarus/tauminus/blob/assets/agent-status-epic/MEASUREMENTS.md)).
+
+### The terminal answers
+
+Claude Code asks `OSC 7501 ; ? ST` when it starts and reports nothing until a
+terminal answers. A local terminal answers, on every platform, with one
+constant, `OSC 7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth ST`.
+Nothing from the program goes into it. It answers once for a batch of output
+that asks, never while old output is replayed or repainted. A terminal kept by
+a holder is answered by the holder. SSH is #1184; Telnet, Serial and Mosh are
+never answered. On Windows the built-in console host drops an answer, so
+reports of Claude Code need the console host Tauminus ships (#1181).
+
+### Records
+
+A pane keeps the root record of one program and at most 16 children that wait
+for the user. A child counts only while it is `blocked`; when the last one
+leaves, the root's own state shows again. A root `clear` drops the children.
+The same root state, kind and question again is no change. Every change is
+applied in order. At most 8 wait to be read; past that the first 8 and the
+latest are kept and the loss is marked as a gap.
+
+### Terminals in a holder
+
+A holder (ADR 0053) reads the raw output, since its screen model keeps only
+1,024 bytes of an OSC. It answers the query in live output, never in output it
+replays, and keeps its own records, which go to a newer holder with the rest
+of the session. A return to the shell's prompt withdraws them. Every screen it
+paints ends with them as OSC 7501 text: a root `clear`, then the waiting
+children and the root. The app takes a painted set in place of its own records
+and applies only a difference, so no result comes twice, a `clear` sent while
+the app was away stays, and nothing in a repaint is answered. A screen the
+holder can no longer paint carries no records, and a picture without the root
+`clear`, as an older holder paints, leaves the app's records as they are.
+
+### Rules
+
+1. While OSC 7501 is live it holds the status. A hook's Idle, Working or Needs
+   input is kept for Explain status and moves nothing. A hook's turn end,
+   cancel and session end still act. This holds on every platform.
+2. A prompt the screen shows wins over OSC 7501 and over a live hook, so a
+   printed report cannot open the send gate.
+3. Send text stays refused while the last hook said Needs input, until a later
+   hook or an OSC 7501 `working` that came after it, also one that only repeats
+   what the records show. The automatic gate still
+   never opens on a report.
+4. A turn starts at Working. Idle, `clear` and a session end give Unconfirmed
+   only when a turn ran, so a trust question leaves no result and an exit there
+   is not an interrupted turn. `done` and `error` are always a result, and the
+   same state reported twice is one.
+
+The state still says which transition the last hook gave and which OSC 7501
+gave, apart from the activity (#1185 reads it).

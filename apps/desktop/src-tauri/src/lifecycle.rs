@@ -1847,15 +1847,20 @@ mod tests {
             mac_main, &expected,
             "the macOS window differs beyond its frame"
         );
-        // No other platform file brings the frame back.
-        for file in ["tauri.windows.conf.json", "tauri.linux.conf.json"] {
-            assert!(
-                !std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join(file)
-                    .exists(),
-                "{file} overrides the window"
-            );
-        }
+        // No other platform file brings the frame back. The Windows one only
+        // adds bundled files (#1181), so it has no `app` section to merge.
+        let windows_file: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.windows.conf.json")).unwrap();
+        assert!(
+            windows_file.get("app").is_none(),
+            "tauri.windows.conf.json overrides the window"
+        );
+        assert!(
+            !std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tauri.linux.conf.json")
+                .exists(),
+            "tauri.linux.conf.json overrides the window"
+        );
     }
 
     #[test]

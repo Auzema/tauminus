@@ -23,22 +23,18 @@
 //! Times are milliseconds since the task started, as the tracker takes
 //! them; evidence keeps the time the session path saw it.
 //!
-//! An OSC 7501 report goes to the pane's bound run, under the generation
-//! and process the tracker bound it with, numbered in the order the task
-//! takes them and stamped on the host's clock. A report with no bound run,
-//! or from before the run was found, is dropped: a run's activity starts
-//! from the first report after it was found (ADR 0051), even when the read
-//! that found it was applied first.
+//! The changes of a pane's OSC 7501 records go to its bound run, each in a
+//! batch of its own, so every one is published in order. With no bound run
+//! they stay in the records until the tracker binds one (ADR 0051).
 //!
 //! [`Feed`]: super::feed::Feed
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use tauminus_domain::SessionId;
-use tauminus_domain::agent_status::{HostTime, Stamp};
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
@@ -58,26 +54,8 @@ pub struct Driver {
     queues: FeedQueues,
     tracker: RunTracker,
     epoch: Instant,
-    /// The host's clock at `epoch`, in milliseconds since the Unix epoch:
-    /// a report's stamp is on the host's clock, as [`HostTime`] is.
-    wall_epoch: u64,
     watches: HashMap<SessionId, Watch>,
     exits: Arc<Notify>,
-    /// The last status report's number.
-    reports: u64,
-}
-
-/// The run a status report seen at `at` belongs to: the pane's bound run,
-/// unless the report came before the run was found. Such a report is not
-/// the run's (ADR 0051), even when the read that found the run was
-/// applied before the report was taken off the queue.
-fn report_target(
-    bound: Option<(RunGeneration, ProcessIdentity, u64)>,
-    at: u64,
-) -> Option<(RunGeneration, ProcessIdentity)> {
-    bound
-        .filter(|&(_, _, found)| at >= found)
-        .map(|(generation, process, _)| (generation, process))
 }
 
 impl std::fmt::Debug for Driver {
@@ -112,14 +90,8 @@ impl Driver {
             queues,
             tracker: RunTracker::new(),
             epoch: Instant::now(),
-            wall_epoch: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .ok()
-                .and_then(|since| u64::try_from(since.as_millis()).ok())
-                .unwrap_or(0),
             watches: HashMap::new(),
             exits: Arc::new(Notify::new()),
-            reports: 0,
         }
     }
 
@@ -176,11 +148,6 @@ impl Driver {
         self.ms(Instant::now())
     }
 
-    /// `ms`, milliseconds since the task started, on the host's clock.
-    fn wall(&self, ms: u64) -> u64 {
-        self.wall_epoch.saturating_add(ms)
-    }
-
     fn ms(&self, at: Instant) -> u64 {
         u64::try_from(at.saturating_duration_since(self.epoch).as_millis()).unwrap_or(u64::MAX)
     }
@@ -192,8 +159,10 @@ impl Driver {
                 root,
                 generation,
                 at,
+                status,
             } => {
                 self.tracker.track(session, root, generation);
+                self.tracker.keep(session, status);
                 // A new local session starts with every mode off.
                 let at = self.ms(at);
                 self.tracker
@@ -238,25 +207,13 @@ impl Driver {
                 self.tracker
                     .evidence(session, Evidence::Attach { interactive }, at);
             }
-            Observed::Status {
-                session,
-                report,
-                at,
-            } => {
+            Observed::Status { session, at } => {
                 let at = self.ms(at);
-                let Some((generation, process)) = report_target(self.tracker.bound(session), at)
-                else {
-                    return;
-                };
-                self.reports += 1;
-                let stamp = Stamp {
-                    seq: self.reports,
-                    at: HostTime(self.wall(at)),
-                };
-                // A refused report changes nothing.
-                let _ = self.hub.batch(|batch| {
-                    batch.status_report(session, generation, process, &report, stamp)
-                });
+                for change in self.tracker.reported(session, at) {
+                    let tracker = &mut self.tracker;
+                    self.hub
+                        .batch(|batch| tracker.apply_report(batch, session, change));
+                }
             }
         }
     }

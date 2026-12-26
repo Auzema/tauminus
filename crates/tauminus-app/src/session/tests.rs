@@ -10,6 +10,7 @@ use tokio::sync::mpsc::error::TrySendError;
 use super::*;
 use crate::LocalShells;
 use crate::ports::{OutputTap, PtyLauncher, SinkClosed};
+use tauminus_domain::osc_status::{StatusChange, StatusState};
 
 mod views;
 
@@ -4335,5 +4336,559 @@ async fn an_observed_pane_feeds_the_observer() {
     assert_eq!(
         queues.lifecycle.try_recv(),
         Ok(Lifecycle::Ended { session: id })
+    );
+}
+
+/// The kinds of terminal the query is sent through, each with what keeps it.
+fn asked_on(
+    manager: &SessionManager,
+    kind: tauminus_domain::SessionKind,
+    terminator: Box<dyn Terminator>,
+    capacity: usize,
+) -> (
+    SessionId,
+    mpsc::Sender<TerminalEvent>,
+    mpsc::Receiver<TerminalInput>,
+    RecordingSink,
+) {
+    let (events_tx, events) = mpsc::channel(16);
+    let (input, input_rx) = mpsc::channel(capacity);
+    let stream = TerminalStream {
+        input,
+        events,
+        terminator,
+    };
+    let sink = RecordingSink::default();
+    let slot = manager.reserve().unwrap();
+    let id = manager.attach(slot, stream, sink.clone(), SessionMeta::of(kind));
+    (id, events_tx, input_rx, sink)
+}
+
+fn answer() -> TerminalInput {
+    TerminalInput::Data(QUERY_ANSWER.to_vec())
+}
+
+const QUERY: &[u8] = b"\x1b]7501;?\x1b\\";
+
+async fn send(events: &mpsc::Sender<TerminalEvent>, event: TerminalEvent) {
+    events.send(event).await.unwrap();
+    // Past the flush interval, so the batch is out.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_local_terminal_answers_the_status_query_once_for_a_batch() {
+    let manager = SessionManager::new(config());
+    let (_, events, mut input, _) = asked_on(
+        &manager,
+        tauminus_domain::SessionKind::Local,
+        Box::new(CountingTerminator::default()),
+        16,
+    );
+    let twice = [QUERY, b"text", b"\x1b]7501;?\x07"].concat();
+    send(&events, TerminalEvent::Output(twice)).await;
+    assert_eq!(input.try_recv().unwrap(), answer());
+    assert!(input.try_recv().is_err(), "one answer");
+    // A query cut in two chunks is one query.
+    send(&events, TerminalEvent::Output(QUERY[..5].to_vec())).await;
+    assert!(input.try_recv().is_err(), "half a query");
+    send(&events, TerminalEvent::Output(QUERY[5..].to_vec())).await;
+    assert_eq!(input.try_recv().unwrap(), answer());
+    assert!(input.try_recv().is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_repaint_and_other_kinds_of_terminal_are_not_answered() {
+    use tauminus_domain::SessionKind;
+    let manager = SessionManager::new(config());
+    let (_, events, mut input, _) = asked_on(
+        &manager,
+        SessionKind::Local,
+        Box::new(CountingTerminator::default()),
+        16,
+    );
+    send(
+        &events,
+        TerminalEvent::Repaint(Repaint::Start { fresh: true }),
+    )
+    .await;
+    send(
+        &events,
+        TerminalEvent::Repaint(Repaint::Bytes(QUERY.to_vec())),
+    )
+    .await;
+    send(
+        &events,
+        TerminalEvent::Repaint(Repaint::End { same: false }),
+    )
+    .await;
+    assert!(input.try_recv().is_err(), "replayed");
+    for (kind, terminator) in [
+        (
+            SessionKind::Ssh,
+            Box::new(CountingTerminator::default()) as Box<dyn Terminator>,
+        ),
+        (SessionKind::Telnet, Box::new(CountingTerminator::default())),
+        (SessionKind::Serial, Box::new(CountingTerminator::default())),
+        (SessionKind::Mosh, Box::new(CountingTerminator::default())),
+        // Its holder answers.
+        (SessionKind::Local, Box::new(Kept)),
+    ] {
+        let (_, events, mut input, _) = asked_on(&manager, kind, terminator, 16);
+        send(&events, TerminalEvent::Output(QUERY.to_vec())).await;
+        assert!(input.try_recv().is_err(), "{kind:?}");
+    }
+}
+
+/// A program that does not read its input loses the answer; its output
+/// still shows.
+#[tokio::test(start_paused = true)]
+async fn an_answer_never_waits_for_the_program() {
+    let manager = SessionManager::new(config());
+    let (id, events, mut input, sink) = asked_on(
+        &manager,
+        tauminus_domain::SessionKind::Local,
+        Box::new(CountingTerminator::default()),
+        1,
+    );
+    manager.write(id, b"typed".to_vec()).await.unwrap();
+    send(&events, TerminalEvent::Output(QUERY.to_vec())).await;
+    send(&events, TerminalEvent::Output(b"more".to_vec())).await;
+    assert!(sink.output().ends_with(b"more"), "the pump went on");
+    let typed = input.try_recv().unwrap().at_writer().unwrap().0;
+    assert_eq!(typed, TerminalInput::Data(b"typed".to_vec()));
+    assert!(input.try_recv().is_err(), "no answer waits behind it");
+}
+
+/// A session's records hold what its program reported, on every kind of
+/// terminal.
+#[tokio::test(start_paused = true)]
+async fn live_output_fills_the_records_and_a_repaint_does_not_ask() {
+    use tauminus_domain::osc_status::StatusState;
+    let manager = SessionManager::new(config());
+    let (id, events, _input, _) = asked_on(
+        &manager,
+        tauminus_domain::SessionKind::Ssh,
+        Box::new(CountingTerminator::default()),
+        16,
+    );
+    send(
+        &events,
+        TerminalEvent::Output(b"\x1b]7501;state=working:app=codex\x07".to_vec()),
+    )
+    .await;
+    assert_eq!(
+        manager.status(id).unwrap().records().effective(),
+        Some(StatusState::Working)
+    );
+}
+
+async fn paint(events: &mpsc::Sender<TerminalEvent>, bytes: &[u8]) {
+    send(
+        events,
+        TerminalEvent::Repaint(Repaint::Start { fresh: true }),
+    )
+    .await;
+    send(
+        events,
+        TerminalEvent::Repaint(Repaint::Bytes(bytes.to_vec())),
+    )
+    .await;
+    send(events, TerminalEvent::Repaint(Repaint::End { same: false })).await;
+}
+
+/// The states of the changes that wait in a session's records.
+fn waiting_changes(manager: &SessionManager, id: SessionId) -> Vec<StatusState> {
+    let changes = manager.status(id).unwrap().records().drain();
+    changes
+        .into_iter()
+        .map(|change| match change {
+            StatusChange::Report { report, .. } => report.state,
+            StatusChange::Gap => panic!("gap"),
+            StatusChange::StillWorking { .. } => StatusState::Working,
+        })
+        .collect()
+}
+
+/// A holder's picture replaces the records: only a difference is a change,
+/// no result comes twice, a `clear` sent meanwhile stays, and nothing in it
+/// is answered.
+#[tokio::test(start_paused = true)]
+async fn a_repaint_replaces_the_records_with_only_a_difference() {
+    let manager = SessionManager::new(config());
+    let (id, events, mut input, _) = asked_on(
+        &manager,
+        tauminus_domain::SessionKind::Local,
+        Box::new(Kept),
+        16,
+    );
+    let live = b"\x1b]7501;state=working:app=codex\x07\x1b]7501;state=done:app=codex\x07";
+    send(&events, TerminalEvent::Output(live.to_vec())).await;
+    assert_eq!(
+        waiting_changes(&manager, id),
+        [StatusState::Working, StatusState::Done]
+    );
+    paint(
+        &events,
+        b"screen\x1b]7501;state=clear\x1b\\\x1b]7501;state=done:app=codex\x1b\\",
+    )
+    .await;
+    assert_eq!(waiting_changes(&manager, id), []);
+    paint(
+        &events,
+        b"\x1b]7501;state=clear\x1b\\\x1b]7501;state=blocked:app=codex:id=w\x1b\\\
+          \x1b]7501;state=working:app=codex\x1b\\\x1b]7501;?\x07",
+    )
+    .await;
+    assert_eq!(waiting_changes(&manager, id), [StatusState::Blocked(None)]);
+    // A picture that does not say what its holder has leaves them.
+    paint(&events, b"screen\x1b]7501;state=idle:app=codex\x07").await;
+    assert_eq!(waiting_changes(&manager, id), []);
+    paint(&events, b"\x1b]7501;state=clear\x1b\\").await;
+    assert_eq!(waiting_changes(&manager, id), [StatusState::Clear]);
+    assert!(input.try_recv().is_err(), "a picture is never answered");
+}
+
+/// A session that is observed tells the observer of what a repaint changed,
+/// and keeps no question text.
+#[tokio::test(start_paused = true)]
+async fn an_observed_pane_tells_the_observer_of_a_repaint() {
+    use crate::observer::feed::{Feed, Observed};
+    use crate::observer::{ObservationHub, ObserverMode};
+    use crate::ports::{ObserverCapability, ProbeRoot};
+
+    struct KeptShell;
+    impl Terminator for KeptShell {
+        fn terminate(&self) {}
+        fn outlives(&self) -> bool {
+            true
+        }
+        fn probe_root(&self) -> Option<ProbeRoot> {
+            Some(ProbeRoot::new(9))
+        }
+    }
+
+    let hub = Arc::new(ObservationHub::new(ObserverMode::Passive));
+    hub.register_backend(
+        tauminus_domain::HostRef::Local,
+        ObserverCapability::Supported,
+    );
+    let (feed, mut queues) = Feed::new(hub);
+    let manager = SessionManager::new(config());
+    manager.set_observer_feed(Arc::new(feed));
+    let (id, events, _input, _) = asked_on(
+        &manager,
+        tauminus_domain::SessionKind::Local,
+        Box::new(KeptShell),
+        16,
+    );
+    paint(
+        &events,
+        b"\x1b]7501;state=clear\x1b\\\x1b]7501;state=blocked:app=codex:msg=SGk\x1b\\",
+    )
+    .await;
+    assert!(matches!(
+        queues.evidence.try_recv(),
+        Ok(Observed::Status { session, .. }) if session == id
+    ));
+    let changes = manager.status(id).unwrap().records().drain();
+    let [StatusChange::Report { report, .. }] = changes.as_slice() else {
+        panic!("{changes:?}");
+    };
+    assert_eq!(report.question, None);
+}
+
+/// Whether a write to another pane goes out when the source, `cols` wide,
+/// printed `gap` after the view asked, with `echo` sent to it.
+async fn goes_out(cols: u16, before: &[u8], gap: &[u8], echo: &[u8]) -> bool {
+    let manager = SessionManager::new(config());
+    let open = |cols| {
+        let (events_tx, events) = mpsc::channel(16);
+        let (input, input_rx) = mpsc::channel(8);
+        let stream = TerminalStream {
+            input,
+            events,
+            terminator: Box::new(CountingTerminator::default()),
+        };
+        let size = TerminalSize::new(cols, 8).unwrap();
+        let slot = manager.reserve().unwrap().with_size(size);
+        let id = manager.attach(slot, stream, RecordingSink::default(), SessionMeta::local());
+        (id, events_tx, input_rx)
+    };
+    let (source, events, _source_input) = open(cols);
+    let (peer, _peer_events, _peer_input) = open(cols);
+    send(&events, TerminalEvent::Output(before.to_vec())).await;
+    let seen = manager.received(source).unwrap();
+    send(&events, TerminalEvent::Output(gap.to_vec())).await;
+    let guards = [crate::agents::InputGuard {
+        session: source,
+        epoch: 0,
+        seen: Some(seen),
+    }];
+    manager.start_guarded_input(peer, &guards, echo, || std::task::Poll::Ready(true)) == Ok(())
+}
+
+/// What the shipped console host wrote for cmd.exe at `prompt $G`, measured on
+/// Windows 11 at 30 by 8: the start, then each write and its echo.
+const CMD_START: &[u8] = b"\x1b[1t\x1b[6n\x1b[c\x1b[?1004h\x1b[?9001h\x1b[1;1H\x1b[?7l\x1b[?7h\
+    \x1b]0;C:\\Windows\\system32\\cmd.exe - prompt  $G\x1b\\\
+    \x1b]0;C:\\Windows\\system32\\cmd.exe\x1b\\\r\n>";
+
+#[tokio::test(start_paused = true)]
+async fn a_completion_is_sent_on_over_the_echoes_cmd_writes() {
+    let mut before = CMD_START.to_vec();
+    for (typed, echoed) in [
+        ("g", "\x1b[2;2Hg\x1b[2;3H"),
+        ("it ch", "\x1b[2;3Hit ch\x1b[2;8H"),
+        ("eckout ", "\x1b[2;8Heckout \x1b[2;15H"),
+        ("0123456789", "\x1b[2;15H0123456789\x1b[2;25H"),
+        // Past the last column: the next row, with no newline.
+        ("abcdefghijklmnop", "\x1b[2;25Habcdefghijklmnop\x1b[3;11H"),
+        ("q", "\x1b[3;11Hq\x1b[3;12H"),
+        ("\u{4e2d}\u{6587}", "\x1b[3;12H\u{4e2d}\u{6587}\x1b[3;16H"),
+        ("e\u{301}", "\x1b[3;16He\u{301}\x1b[3;17H"),
+        ("z", "\x1b[3;17Hz\x1b[3;18H"),
+        ("\u{1f600}", "\x1b[3;18H\u{1f600}\x1b[3;20H"),
+    ] {
+        assert!(
+            goes_out(30, &before, echoed.as_bytes(), typed.as_bytes()).await,
+            "{typed:?}: {echoed:?}"
+        );
+        // A prefix of what was sent, as far as the echo got.
+        let longer = format!("{typed} and more");
+        assert!(goes_out(30, &before, echoed.as_bytes(), longer.as_bytes()).await);
+        before.extend_from_slice(echoed.as_bytes());
+    }
+}
+
+/// PowerShell's line editor on an empty line, as measured.
+#[tokio::test(start_paused = true)]
+async fn a_completion_is_sent_on_over_the_first_echo_powershell_writes() {
+    let start = b"\x1b[1t\x1b[6n\x1b[c\x1b[?1004h\x1b[?9001h\x1b[1;1H> ";
+    let echoed = b"\x1b[?25l\x1b[1;3H\x1b[93mg\x1b[39;49m\x1b[0m\x1b[1;4H\x1b[?25h";
+    assert!(goes_out(30, start, echoed, b"g").await);
+    // With text on the line it draws the line again from its start: a jump
+    // back, as the console host built into Windows made too.
+    let typed = [&start[..], echoed].concat();
+    let redrawn = b"\x1b[?25l\x1b[1;3H\x1b[93mgi\x1b[39;49m\x1b[0m\x1b[1;5H\x1b[?25h";
+    assert!(!goes_out(30, &typed, redrawn, b"i").await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_completion_is_refused_when_the_prompt_moved_on() {
+    // The line holds `>g`, and the cursor is at row 2, column 3.
+    let before = [CMD_START, b"\x1b[2;2Hg\x1b[2;3H"].concat();
+    for (what, gap) in [
+        ("another row", "\x1b[3;3Hit\x1b[3;5H"),
+        ("another row, no text", "\x1b[5;1H"),
+        ("a jump back", "\x1b[2;2Hit\x1b[2;4H"),
+        ("a jump back after the echo", "\x1b[2;3Hit\x1b[2;2H"),
+        ("columns the echo did not cover", "\x1b[2;3Hit\x1b[2;9H"),
+        ("columns short of the echo", "\x1b[2;3Hit\x1b[2;4H"),
+        ("a position with no text", "\x1b[2;9H"),
+        ("the home position", "\x1b[H"),
+        ("an erase", "\x1b[2;3H\x1b[K"),
+        ("a cleared screen", "\x1b[2J"),
+        ("a newline", "it\r\n"),
+        ("a carriage return", "it\r"),
+        ("a second prompt", "\x1b[2;3Hit\r\n>"),
+        ("a prompt drawn elsewhere", "\x1b[3;1H>\x1b[3;2H"),
+        ("a scroll", "\x1b[S"),
+        ("another form of position", "\x1b[2;3f"),
+        ("text that was not sent", "\x1b[2;3Hxy\x1b[2;5H"),
+    ] {
+        assert!(
+            !goes_out(30, &before, gap.as_bytes(), b"it").await,
+            "{what}"
+        );
+    }
+    // Nothing was sent to this pane: only a position it already has passes.
+    assert!(goes_out(30, &before, b"\x1b[?25l\x1b[2;3H\x1b[?25h", b"").await);
+    assert!(!goes_out(30, &before, b"\x1b[2;4H", b"").await);
+}
+
+/// Measured at 20 columns, the host writes a carriage return where the echo
+/// ends on the last column.
+#[tokio::test(start_paused = true)]
+async fn a_completion_is_refused_over_a_wrap_written_with_a_carriage_return() {
+    let before = [CMD_START, b"\x1b[2;2Habcdefghijklmnopq\x1b[2;19H"].concat();
+    assert!(!goes_out(20, &before, b"\x1b[2;19Hrs \r\x1b[3;1H", b"rs ").await);
+}
+
+/// At the bottom row a wrap scrolls the screen, as measured after ten Enters.
+#[tokio::test(start_paused = true)]
+async fn a_completion_is_refused_over_a_scroll() {
+    let mut before = CMD_START.to_vec();
+    for row in 3..=8 {
+        before.extend_from_slice(format!("\x1b[{};2H\r\n>", row - 1).as_bytes());
+    }
+    before.extend_from_slice(b"\x1b[8;2H\r\n>\x1b[8;2H\r\n>");
+    assert!(goes_out(30, &before, b"\x1b[8;2Hg\x1b[8;3H", b"g").await);
+    let typed = [before.as_slice(), b"\x1b[8;2Hg\x1b[8;3H"].concat();
+    let sent = b"abcdefghijklmnopqrstuvwxyz0123";
+    let scrolled = b"\x1b[8;3Habcdefghijklmnopqrstuvwxyz0123\x1b[8;3H";
+    assert!(!goes_out(30, &typed, scrolled, sent).await);
+}
+
+/// A report cut in two by the start of a repaint is read whole: the holder
+/// sends its end after the picture started.
+#[tokio::test(start_paused = true)]
+async fn a_report_half_read_when_a_holder_paints_is_not_lost() {
+    let manager = SessionManager::new(config());
+    let (id, events, _input, _) = asked_on(
+        &manager,
+        tauminus_domain::SessionKind::Local,
+        Box::new(Kept),
+        16,
+    );
+    let half = b"\x1b]7501;state=working:ap".to_vec();
+    send(&events, TerminalEvent::Output(half)).await;
+    send(
+        &events,
+        TerminalEvent::Repaint(Repaint::Start { fresh: true }),
+    )
+    .await;
+    send(&events, TerminalEvent::Output(b"p=codex\x07".to_vec())).await;
+    assert_eq!(waiting_changes(&manager, id), [StatusState::Working]);
+}
+
+/// What a tap found in the session's records, at each of its calls.
+#[derive(Debug, Default)]
+struct StatusTap {
+    status: Mutex<Option<Arc<PaneStatus>>>,
+    seen: Mutex<Vec<(&'static str, Vec<StatusState>)>>,
+}
+
+impl StatusTap {
+    fn take(&self, call: &'static str) {
+        let held = lock(&self.status).clone().unwrap();
+        let changes = held.records().drain();
+        let found = changes
+            .into_iter()
+            .filter_map(|change| match change {
+                StatusChange::Report { report, .. } => Some(report.state),
+                StatusChange::Gap => None,
+                StatusChange::StillWorking { .. } => Some(StatusState::Working),
+            })
+            .collect();
+        lock(&self.seen).push((call, found));
+    }
+}
+
+impl OutputTap for StatusTap {
+    fn output(&self, _: &[u8]) {
+        self.take("output");
+    }
+    fn resize(&self, _: TerminalSize) {}
+    fn reported(&self) {
+        self.take("repaint");
+    }
+    fn end(&self) {}
+}
+
+/// A tap takes a batch's status changes with the batch, so the records hold
+/// them by then; a repaint that changes them says so.
+#[tokio::test(start_paused = true)]
+async fn a_tap_finds_the_records_as_its_batch_left_them() {
+    let manager = SessionManager::new(config());
+    let (id, events, _input, _) = asked_on(
+        &manager,
+        tauminus_domain::SessionKind::Local,
+        Box::new(Kept),
+        16,
+    );
+    let tap = Arc::new(StatusTap::default());
+    *lock(&tap.status) = Some(manager.status(id).unwrap());
+    let kind = TapKind::Agent;
+    manager.set_tap(id, kind, Some(tap.clone())).unwrap();
+    let working = b"\x1b]7501;state=working:app=codex\x07".to_vec();
+    send(&events, TerminalEvent::Output(working)).await;
+    paint(
+        &events,
+        b"\x1b]7501;state=clear\x1b\\\x1b]7501;state=idle:app=codex\x1b\\",
+    )
+    .await;
+    // The same picture again changes nothing.
+    paint(
+        &events,
+        b"\x1b]7501;state=clear\x1b\\\x1b]7501;state=idle:app=codex\x1b\\",
+    )
+    .await;
+    assert_eq!(
+        *lock(&tap.seen),
+        [
+            ("output", vec![StatusState::Working]),
+            ("repaint", vec![StatusState::Idle])
+        ]
+    );
+}
+
+/// The pump only borrows the program's input to answer it: closing a session
+/// closes the queue though its stream has not ended yet.
+#[tokio::test(start_paused = true)]
+async fn closing_a_session_closes_the_programs_input() {
+    let manager = SessionManager::new(config());
+    let (id, _events, mut input, _) = asked_on(
+        &manager,
+        tauminus_domain::SessionKind::Local,
+        Box::new(CountingTerminator::default()),
+        16,
+    );
+    manager.close(id).unwrap();
+    settle().await;
+    assert_eq!(input.try_recv(), Err(TryRecvError::Disconnected));
+}
+
+/// A picture the holder broke off does not finish inside the next one.
+#[tokio::test(start_paused = true)]
+async fn a_picture_that_broke_off_is_not_part_of_the_next() {
+    let manager = SessionManager::new(config());
+    let (id, events, _input, _) = asked_on(
+        &manager,
+        tauminus_domain::SessionKind::Local,
+        Box::new(Kept),
+        16,
+    );
+    let working = b"\x1b]7501;state=working:app=codex\x07".to_vec();
+    send(&events, TerminalEvent::Output(working)).await;
+    assert_eq!(waiting_changes(&manager, id), [StatusState::Working]);
+    send(
+        &events,
+        TerminalEvent::Repaint(Repaint::Start { fresh: true }),
+    )
+    .await;
+    // A `clear` with half of its terminator, and the link breaks.
+    let cut = b"\x1b]7501;state=clear\x1b".to_vec();
+    send(&events, TerminalEvent::Repaint(Repaint::Bytes(cut))).await;
+    paint(&events, b"\\screen").await;
+    assert_eq!(waiting_changes(&manager, id), []);
+}
+
+/// Output still batched when a picture ends is what the picture already
+/// shows: it is read first, and the picture has the last word.
+#[tokio::test(start_paused = true)]
+async fn output_from_before_a_picture_does_not_come_after_it() {
+    let manager = SessionManager::new(config());
+    let (id, events, _input, _) = asked_on(
+        &manager,
+        tauminus_domain::SessionKind::Local,
+        Box::new(Kept),
+        16,
+    );
+    // All in one turn of the pump, so no timer flushes in between.
+    for event in [
+        TerminalEvent::Repaint(Repaint::Start { fresh: true }),
+        TerminalEvent::Output(b"\x1b]7501;state=working:app=codex\x07".to_vec()),
+        TerminalEvent::Repaint(Repaint::Bytes(
+            b"\x1b]7501;state=clear\x1b\\\x1b]7501;state=idle:app=codex\x1b\\".to_vec(),
+        )),
+        TerminalEvent::Repaint(Repaint::End { same: false }),
+    ] {
+        events.send(event).await.unwrap();
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(
+        waiting_changes(&manager, id),
+        [StatusState::Working, StatusState::Idle]
     );
 }

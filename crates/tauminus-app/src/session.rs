@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use tauminus_domain::agent_gate::Refusal;
+use tauminus_domain::osc_status::QUERY_ANSWER;
 use tauminus_domain::{
     FlowControl, FlowSignal, OutputBatcher, PROMPT_TAIL, SessionId, SessionMeta, TerminalSize,
     Wants, Watermarks, at_secret_prompt,
@@ -19,6 +20,7 @@ use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, broadcast, mpsc, watc
 use tokio::time::Instant;
 use tracing::{debug, warn};
 
+use crate::pane_status::PaneStatus;
 use crate::ports::{
     Foreground, InputDelivery, LaunchError, OutputSink, OutputTap, Repaint, Secret, TerminalEvent,
     TerminalInput, TerminalStream, Terminator, TransferAnswer, TransferHost,
@@ -315,6 +317,9 @@ struct SessionControl {
     tap: TapSlot,
     /// The passive observer's feed, when it owns the pane. Set at attach.
     observed: Option<Arc<crate::observer::feed::PaneFeed>>,
+    /// What the program reported with OSC 7501; the feed's, for an observed
+    /// pane.
+    status: Arc<PaneStatus>,
     /// Bytes of output the session has shown.
     received: AtomicU64,
     /// The last of it: the prompt a password fill looks for.
@@ -413,14 +418,27 @@ impl Recent {
 
     /// Since the view accepted a completion, only display modes may
     /// change. On a peer write the source may also have echoed all or a
-    /// prefix of the suffix it already received.
-    fn still_completing(&self, received: u64, seen: u64, mut echo: &[u8]) -> bool {
+    /// prefix of the suffix it already received. The console host shipped on
+    /// Windows writes such an echo between cursor positions (#1181), so a
+    /// position passes where the echo so far leaves the cursor, and nowhere
+    /// else: not another row but by wrapping, not after a scroll.
+    fn still_completing(
+        &self,
+        received: u64,
+        seen: u64,
+        mut echo: &[u8],
+        size: TerminalSize,
+    ) -> bool {
         let gap = received.saturating_sub(seen);
         if gap > self.buf.len() as u64 {
             return false;
         }
-        let bytes = self.last(usize::try_from(gap).unwrap_or(self.buf.len()));
-        let mut rest = bytes.as_slice();
+        let gap = usize::try_from(gap).unwrap_or(self.buf.len());
+        let kept = self.last(self.buf.len());
+        let (before, bytes) = kept.split_at(kept.len() - gap);
+        // Followed only when a position is there to check.
+        let mut cursor = bytes.contains(&b'H').then(|| EchoCursor::at(before, size));
+        let mut rest = bytes;
         while let Some((&byte, next)) = rest.split_first() {
             if let Some(csi) = rest.strip_prefix(b"\x1b[") {
                 let Some(end) = csi.iter().position(|b| (0x40..=0x7e).contains(b)) else {
@@ -432,11 +450,16 @@ impl Recent {
                         .iter()
                         .all(|b| b.is_ascii_digit() || matches!(b, b';' | b':'));
                 let mode = matches!(command[0], b'h' | b'l') && matches!(params, b"?25" | b"?2004");
-                if !appearance && !mode {
+                let position = command[0] == b'H'
+                    && cursor.as_ref().is_some_and(|cursor| cursor.is_at(params));
+                if !appearance && !mode && !position {
                     return false;
                 }
                 rest = &command[1..];
             } else if !byte.is_ascii_control() && echo.first() == Some(&byte) {
+                if cursor.as_mut().is_some_and(|cursor| !cursor.echoed(byte)) {
+                    return false;
+                }
                 echo = &echo[1..];
                 rest = next;
             } else {
@@ -458,6 +481,62 @@ impl Recent {
             out.extend_from_slice(&newer[skip - older.len()..]);
         }
         out
+    }
+}
+
+/// Where the cursor was when the view asked, as the output kept before then
+/// leaves it, and where the echo takes it from there.
+struct EchoCursor {
+    terminal: avt::Terminal,
+    cols: usize,
+    /// The start of a character whose other bytes have not come.
+    part: Vec<u8>,
+}
+
+impl EchoCursor {
+    /// O(`before`), at most [`RECENT_OUTPUT`].
+    fn at(before: &[u8], size: TerminalSize) -> Self {
+        let (cols, rows) = (usize::from(size.cols()), usize::from(size.rows()));
+        #[expect(clippy::expect_used, reason = "a `TerminalSize` is never empty")]
+        let mut terminal = avt::Terminal::new(cols, rows).expect("a size with cells");
+        terminal.feed(String::from_utf8_lossy(before).as_ref());
+        Self {
+            terminal,
+            cols,
+            part: Vec::new(),
+        }
+    }
+
+    /// Takes one byte of the echo. False when its character scrolled the
+    /// screen: the cursor went back and no row down.
+    fn echoed(&mut self, byte: u8) -> bool {
+        self.part.push(byte);
+        let Ok(text) = std::str::from_utf8(&self.part) else {
+            return true;
+        };
+        let before = self.terminal.cursor();
+        self.terminal.feed(text);
+        self.part.clear();
+        let after = self.terminal.cursor();
+        after.row > before.row || after.col >= before.col
+    }
+
+    /// Whether the parameters of a `CSI H` name the cursor.
+    fn is_at(&self, params: &[u8]) -> bool {
+        let mut numbers = params.split(|&byte| byte == b';').map(|number| {
+            let number = std::str::from_utf8(number).ok()?;
+            if number.is_empty() {
+                Some(1)
+            } else {
+                number.parse::<usize>().ok().map(|n| n.max(1))
+            }
+        });
+        let row = numbers.next().flatten();
+        let col = numbers.next().unwrap_or(Some(1));
+        let cursor = self.terminal.cursor();
+        numbers.next().is_none()
+            && row == Some(cursor.row + 1)
+            && col == Some(cursor.col.min(self.cols - 1) + 1)
     }
 }
 
@@ -694,7 +773,7 @@ impl SessionManager {
         if let Some(sink) = sink.as_ref().filter(|_| terminator.outlives()) {
             sink.send_answered();
         }
-        let agent = meta.agent;
+        let (agent, queries) = (meta.agent, query_input(&meta, terminator.as_ref(), &input));
         let feed = self.observer.get().cloned();
         // Claimed before the pump starts, so the feed hears the first byte,
         // and before the handle reaches the view.
@@ -702,6 +781,7 @@ impl SessionManager {
             .as_ref()
             .and_then(|feed| feed.attach(id, &meta, terminator.probe_root()));
         let control = Arc::new(SessionControl {
+            status: status_of(observed.as_deref()),
             observed,
             screen: Mutex::new(screen::ScreenHistory::new(slot.size)),
             desktop: Mutex::new(DesktopControl {
@@ -746,6 +826,7 @@ impl SessionManager {
         }
 
         let mut pump = Pump {
+            queries,
             view_requests,
             id,
             meta,
@@ -1045,13 +1126,15 @@ impl SessionManager {
         let mut outputs = Vec::with_capacity(panes.len());
         for (id, seen) in panes {
             let entry = sessions.get(&id).ok_or(Refusal::Retargeted)?;
+            // Before the ring's lock, which the pump takes first.
+            let size = lock(&entry.control.screen).size();
             let recent = lock(&entry.control.recent);
             if recent.transferring {
                 return Err(Refusal::Transferring);
             }
             let received = entry.control.received.load(Ordering::Relaxed);
             let echo = if id == target { &[][..] } else { source_echo };
-            if seen.is_some_and(|seen| !recent.still_completing(received, seen, echo)) {
+            if seen.is_some_and(|seen| !recent.still_completing(received, seen, echo, size)) {
                 return Err(Refusal::PromptMoved);
             }
             outputs.push(recent);
@@ -1247,6 +1330,14 @@ impl SessionManager {
         };
         let _ = tokio::time::timeout(RELEASE_WAIT, control.released()).await;
         Ok(())
+    }
+
+    /// The session's OSC 7501 scanner and records.
+    ///
+    /// # Errors
+    /// [`SessionError::NotFound`].
+    pub fn status(&self, id: SessionId) -> Result<Arc<PaneStatus>, SessionError> {
+        Ok(Arc::clone(&self.control(id)?.status))
     }
 
     pub fn meta(&self, id: SessionId) -> Result<SessionMeta, SessionError> {
@@ -1460,6 +1551,24 @@ fn new_id() -> SessionId {
     SessionId::new((half(0) << 64) | half(1))
 }
 
+/// The observed pane's records, which its feed fills, else records of the
+/// session's own.
+fn status_of(observed: Option<&crate::observer::feed::PaneFeed>) -> Arc<PaneStatus> {
+    observed.map_or_else(Arc::default, |feed| Arc::clone(feed.status()))
+}
+
+/// Where the status query of a session is answered: a local terminal, which
+/// says so that it reads OSC 7501. A holder answers for its own, and no other
+/// kind of terminal is answered. Weak, so it never keeps the stream open.
+fn query_input(
+    meta: &SessionMeta,
+    terminator: &dyn Terminator,
+    input: &mpsc::Sender<TerminalInput>,
+) -> Option<mpsc::WeakSender<TerminalInput>> {
+    (meta.kind == tauminus_domain::SessionKind::Local && !terminator.outlives())
+        .then(|| input.downgrade())
+}
+
 /// What to do once a session's stream ended.
 struct Close {
     registry: Arc<Mutex<HashMap<SessionId, SessionEntry>>>,
@@ -1536,6 +1645,8 @@ impl Close {
 /// Moves one session's output from the stream to the view, and into the
 /// screen model whether or not there is one.
 struct Pump {
+    /// Where the status query is answered (see [`query_input`]).
+    queries: Option<mpsc::WeakSender<TerminalInput>>,
     view_requests: mpsc::Receiver<ViewRequest>,
     id: SessionId,
     meta: SessionMeta,
@@ -1854,6 +1965,7 @@ impl Pump {
         match paint {
             Repaint::Start { fresh } => {
                 self.flush();
+                self.control.status.repaint_start();
                 // The view waits for the whole picture.
                 self.desktop_gapped = true;
                 lock(&self.control.screen).start_repaint(fresh);
@@ -1864,8 +1976,24 @@ impl Pump {
                     screen.paint_row(bytes);
                 }
             }
-            Repaint::Bytes(bytes) => lock(&self.control.screen).paint_screen(&bytes),
+            Repaint::Bytes(bytes) => {
+                let text = self.control.observed.is_none();
+                self.control.status.repaint(&bytes, text);
+                lock(&self.control.screen).paint_screen(&bytes);
+            }
             Repaint::End { same } => {
+                // Output that came before the picture is read before it
+                // takes the records' place.
+                self.flush();
+                if self.control.status.repaint_end() {
+                    if let Some(observed) = &self.control.observed {
+                        observed.reported();
+                    }
+                    let taps = lock(&self.control.tap.0).all();
+                    for tap in taps.into_iter().flatten() {
+                        tap.reported();
+                    }
+                }
                 self.drop_gone_view();
                 let watched = self.view.is_some();
                 let snapshot = lock(&self.control.screen).end_repaint(same, watched);
@@ -1965,12 +2093,26 @@ impl Pump {
     /// screen model and the keeping of commands' output. O(1) under the
     /// lock; the taps run outside it.
     fn tap(&self, batch: &[u8]) {
+        // The records first: the screen model takes a batch's status changes
+        // with the batch.
+        let asked = match &self.control.observed {
+            Some(observed) => observed.output(batch),
+            None => self.control.status.output(batch),
+        };
         let taps = lock(&self.control.tap.0).all();
         for tap in taps.into_iter().flatten() {
             tap.output(batch);
         }
-        if let Some(observed) = &self.control.observed {
-            observed.output(batch);
+        if asked {
+            self.answer_query();
+        }
+    }
+
+    /// One answer for a batch that asked, never waiting: a program that
+    /// does not read its input loses it.
+    fn answer_query(&self) {
+        if let Some(input) = self.queries.as_ref().and_then(mpsc::WeakSender::upgrade) {
+            let _ = input.try_send(TerminalInput::Data(QUERY_ANSWER.to_vec()));
         }
     }
 

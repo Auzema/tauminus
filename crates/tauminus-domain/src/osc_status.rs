@@ -23,16 +23,27 @@
 //! terminator without buffering it. The carried state is one mode and at most
 //! [`MAX_OSC_PAYLOAD`] bytes.
 //!
+//! A holder of a terminal writes its records as the same sequences
+//! ([`StatusRecords::encode`]), and whoever reads its picture of the session
+//! takes them over ([`StatusRecords::replace`]).
+//!
+//! A terminal that reads reports says so: it answers the query
+//! `OSC 7501 ; ? ST` with [`QUERY_ANSWER`]. [`StatusRecords`] keeps what one
+//! pane's program reported, its root record and its children, and gives the
+//! changes of what they show in order.
+//!
 //! OSC 7501 follows the Program Status Protocol, revision 0.4: a report is
 //! `OSC 7501 ; key=value : key=value ... ST`. [`parse_osc`] keeps only what
 //! the status machine and Explain status use: the state, the kind of
 //! `blocked`, `app` and `id`. The free text in `title` and `msg` is checked
 //! and discarded, except the display text of a blocked, named root record for the input list.
 
+use std::fmt::Write as _;
+
 use data_encoding::{BASE64, BASE64_NOPAD};
 use memchr::{memchr, memchr2};
 
-use crate::agent_status::{Evidence, InputKind, Stamp};
+use crate::agent_status::{Evidence, HostTime, InputKind, Stamp};
 
 /// Longest OSC payload read, in bytes. OSC 7501 revision 0.4 bounds the whole
 /// sequence at 4096 bytes. With the 2-byte `ESC ]` and the 2-byte `ESC \`
@@ -51,6 +62,18 @@ const MAX_APP: usize = 32;
 /// Longest `msg` and `title`, encoded and decoded, in bytes.
 const MAX_MSG: (usize, usize) = (2732, 2048);
 const MAX_TITLE: (usize, usize) = (256, 192);
+
+/// What a terminal that reads OSC 7501 answers to the query. One constant:
+/// nothing from the program goes into it.
+pub const QUERY_ANSWER: &[u8] =
+    b"\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\";
+
+/// The most children of one pane that wait for the user at once; a further
+/// one is not counted.
+pub const MAX_WAITING: usize = 16;
+
+/// The most changes that wait to be read, per pane.
+pub const MAX_CHANGES: usize = 8;
 
 const BEL: u8 = 0x07;
 const ESC: u8 = 0x1b;
@@ -92,6 +115,383 @@ pub struct StatusReport {
     pub id: Option<String>,
 }
 
+/// One change of what a pane's [`StatusRecords`] show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StatusChange {
+    /// The state shown from `at` on, as a report of the root record. Its
+    /// `app` is the records' program.
+    Report { report: StatusReport, at: HostTime },
+    /// Changes before the next one were dropped.
+    Gap,
+    /// The program said `working` while the records showed it already.
+    StillWorking { at: HostTime },
+}
+
+/// A root record's state and the question it asks.
+type Root = (StatusState, Option<AgentQuestion>);
+
+/// A child that waits, with the number of its last report.
+#[derive(Debug, Clone)]
+struct Child {
+    id: String,
+    kind: Option<InputKind>,
+    number: u64,
+}
+
+/// When it last reported says nothing of which child it is.
+impl PartialEq for Child {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && self.kind == other.kind
+    }
+}
+
+/// The OSC 7501 records of one pane: the root record and at most
+/// [`MAX_WAITING`] waiting children of one program (`app`).
+///
+/// A `working` said again is no change either; it is given once, as
+/// [`StatusChange::StillWorking`], when no change waits, since it answers a
+/// question a hook may still hold (#1181).
+///
+/// A child counts only while it is `blocked`, and then it shows over the
+/// root's state; when the last one leaves, the root's own state shows again,
+/// a `done` or `error` already given as plain `idle`, so it is not a second
+/// result. A root `clear` also drops the children. The same root state, kind
+/// and question again is no change.
+///
+/// At most [`MAX_CHANGES`] changes wait for [`Self::drain`]. When more come,
+/// the first eight in order stay, because they say how the burst began, such
+/// as the `working` that starts a turn or the prompt that asked first. Of the
+/// rest only the latest is kept, so the reader ends at what the records show,
+/// and the drain marks the loss between them with [`StatusChange::Gap`].
+#[derive(Debug, Default, Clone)]
+pub struct StatusRecords {
+    app: Option<String>,
+    /// The program known to run in the pane: another's reports are dropped.
+    expected: Option<String>,
+    root: Option<Root>,
+    /// The root's `done` or `error` was already given.
+    ended: bool,
+    /// Waiting children in the order they started to wait.
+    waiting: Vec<Child>,
+    /// Reports taken, which numbers them. It outlives a reset.
+    taken: u64,
+    /// The number of the root's last report.
+    root_number: u64,
+    /// The state of the last change.
+    shown: Option<StatusState>,
+    /// When the last change was made.
+    last_at: Option<HostTime>,
+    /// When `working` was last said again, with no change waiting.
+    again: Option<HostTime>,
+    /// A report was taken at some time.
+    seen: bool,
+    changes: Vec<(StatusReport, HostTime, u64)>,
+    /// The latest change past [`MAX_CHANGES`].
+    latest: Option<(StatusReport, HostTime, u64)>,
+}
+
+impl StatusRecords {
+    /// The program the records are of.
+    pub fn app(&self) -> Option<&str> {
+        self.app.as_deref()
+    }
+
+    /// The state the records show: a waiting child's `blocked`, else the
+    /// root's state; `None` with no record.
+    pub fn effective(&self) -> Option<StatusState> {
+        match self.waiting.first() {
+            Some(child) => Some(StatusState::Blocked(child.kind)),
+            None => self.root.as_ref().map(|&(state, _)| state),
+        }
+    }
+
+    /// Takes one report. Returns whether a change now waits that did not
+    /// before. A report that names no program counts only as a `clear`.
+    /// O([`MAX_WAITING`]).
+    pub fn apply(&mut self, report: StatusReport, at: HostTime) -> bool {
+        let StatusReport {
+            state,
+            question,
+            app,
+            id,
+        } = report;
+        let blocked = matches!(state, StatusState::Blocked(_));
+        match app {
+            Some(app) => {
+                if self.expected.as_ref().is_some_and(|known| *known != app) {
+                    return false;
+                }
+                if self.app.as_ref() != Some(&app) {
+                    if state == StatusState::Clear || (id.is_some() && !blocked) {
+                        return false;
+                    }
+                    self.forget();
+                    self.app = Some(app);
+                }
+            }
+            None if state == StatusState::Clear => {}
+            None => return false,
+        }
+        self.seen = true;
+        self.taken += 1;
+        if let Some(id) = id {
+            let had = !self.waiting.is_empty();
+            let place = self.waiting.iter().position(|one| one.id == id);
+            let number = self.taken;
+            match (state, place) {
+                (StatusState::Blocked(kind), Some(place)) => {
+                    let child = &mut self.waiting[place];
+                    (child.kind, child.number) = (kind, number);
+                }
+                (StatusState::Blocked(kind), None) if self.waiting.len() < MAX_WAITING => {
+                    self.waiting.push(Child { id, kind, number });
+                }
+                (_, Some(place)) => {
+                    self.waiting.remove(place);
+                }
+                (_, None) => {}
+            }
+            return match self.waiting.first() {
+                Some(child) => {
+                    let state = StatusState::Blocked(child.kind);
+                    self.shown != Some(state) && self.change(state, None, at)
+                }
+                None if had => self.show_root(at),
+                None => false,
+            };
+        }
+        if state == StatusState::Clear {
+            self.root = None;
+            self.ended = false;
+            self.waiting.clear();
+            return self.change(state, None, at);
+        }
+        let root = Some((state, question));
+        self.root_number = self.taken;
+        if self.root == root {
+            if state == StatusState::Working && self.waiting.is_empty() && self.changes.is_empty() {
+                self.again = Some(at);
+            }
+            return false;
+        }
+        self.root = root;
+        self.ended = false;
+        self.waiting.is_empty() && self.show_root(at)
+    }
+
+    fn show_root(&mut self, at: HostTime) -> bool {
+        let Some((state, question)) = self.root.clone() else {
+            return self.change(StatusState::Clear, None, at);
+        };
+        if matches!(state, StatusState::Done | StatusState::Error)
+            && std::mem::replace(&mut self.ended, true)
+        {
+            return self.change(StatusState::Idle, None, at);
+        }
+        self.change(state, question, at)
+    }
+
+    fn change(
+        &mut self,
+        state: StatusState,
+        question: Option<AgentQuestion>,
+        at: HostTime,
+    ) -> bool {
+        self.shown = Some(state);
+        self.last_at = Some(at);
+        self.again = None;
+        let report = StatusReport {
+            state,
+            question,
+            app: self.app.clone(),
+            id: None,
+        };
+        let last = self.latest.as_ref().or_else(|| self.changes.last());
+        // Only a `clear` of no record can repeat the change that waits.
+        if last.is_some_and(|(last, ..)| *last == report) {
+            return false;
+        }
+        if self.changes.len() < MAX_CHANGES {
+            self.changes.push((report, at, self.taken));
+        } else {
+            self.latest = Some((report, at, self.taken));
+        }
+        true
+    }
+
+    /// The changes that wait, oldest first.
+    pub fn drain(&mut self) -> Vec<StatusChange> {
+        let report = |(report, at, _)| StatusChange::Report { report, at };
+        let mut out: Vec<_> = self.changes.drain(..).map(report).collect();
+        if let Some(latest) = self.latest.take() {
+            out.extend([StatusChange::Gap, report(latest)]);
+        }
+        if let Some(at) = self.again.take() {
+            out.push(StatusChange::StillWorking { at });
+        }
+        out
+    }
+
+    /// What shows now: the state, and the question of a root that shows.
+    fn view(&self) -> (Option<StatusState>, Option<AgentQuestion>) {
+        let question = self
+            .root
+            .as_ref()
+            .filter(|_| self.waiting.is_empty())
+            .and_then(|(_, question)| question.clone());
+        (self.effective(), question)
+    }
+
+    /// Replaces the records with those a holder painted. One change waits
+    /// when what shows differs, so a `clear` that came meanwhile stays, and a
+    /// `done` or `error` already given is not given again. Returns whether a
+    /// change now waits that did not before.
+    pub fn replace(&mut self, painted: Self, at: HostTime) -> bool {
+        if let (Some(known), Some(app)) = (&self.expected, &painted.app)
+            && known != app
+        {
+            return false;
+        }
+        let before = self.view();
+        self.ended = self.ended && self.root == painted.root;
+        self.seen |= painted.seen;
+        if painted.app.is_some() {
+            self.app = painted.app;
+        }
+        // What a picture shows is as of now.
+        self.taken += 1;
+        self.root_number = self.taken;
+        self.root = painted.root;
+        self.waiting = painted.waiting;
+        for child in &mut self.waiting {
+            child.number = self.taken;
+        }
+        if self.view() == before {
+            return false;
+        }
+        self.show(at)
+    }
+
+    /// A change to what the records show now.
+    fn show(&mut self, at: HostTime) -> bool {
+        match self.waiting.first() {
+            Some(child) => self.change(StatusState::Blocked(child.kind), None, at),
+            None => self.show_root(at),
+        }
+    }
+
+    /// The number of the last report taken. Never goes back.
+    pub const fn mark(&self) -> u64 {
+        self.taken
+    }
+
+    /// Drops what came with the reports up to `mark`: a read that found
+    /// nothing in front was issued after them, so their program is gone.
+    /// What came later stays, and waits again if the run that ended had it.
+    /// The program is expected no more. O([`MAX_WAITING`] + [`MAX_CHANGES`]).
+    pub fn forget_until(&mut self, mark: u64) {
+        if self.root_number <= mark {
+            self.root = None;
+            self.ended = false;
+        }
+        self.waiting.retain(|child| child.number > mark);
+        if self.root.is_none() && self.waiting.is_empty() {
+            return self.reset();
+        }
+        self.expected = None;
+        self.changes.retain(|&(.., number)| number > mark);
+        self.latest = self.latest.take().filter(|&(.., number)| number > mark);
+        if self.changes.is_empty()
+            && self.latest.is_none()
+            && let Some(at) = self.last_at
+        {
+            (self.shown, self.ended) = (None, false);
+            self.show(at);
+        }
+    }
+
+    /// The records as OSC 7501 text that [`OscScanner`] reads back: a root
+    /// `clear`, which tells the reader to take these in place of its own, then
+    /// the waiting children in order and the root. Empty while no report ever
+    /// came. At most [`MAX_WAITING`] and two sequences.
+    pub fn encode(&self) -> String {
+        if !self.seen {
+            return String::new();
+        }
+        let mut out = String::from("\x1b]7501;state=clear\x1b\\");
+        let Some(app) = &self.app else {
+            return out;
+        };
+        for Child { id, kind, .. } in &self.waiting {
+            let state = state_pairs(StatusState::Blocked(*kind));
+            let _ = write!(out, "\x1b]7501;{state}:app={app}:id={id}\x1b\\");
+        }
+        if let Some((state, question)) = &self.root {
+            let _ = write!(out, "\x1b]7501;{}:app={app}", state_pairs(*state));
+            if let Some(question) = question {
+                question_pairs(&mut out, question);
+            }
+            out.push_str("\x1b\\");
+        }
+        out
+    }
+
+    /// The program the pane is known to run: records of another one go, and
+    /// its later reports are dropped. Changes that wait stay.
+    pub fn expect(&mut self, app: &str) {
+        if self.app.as_deref() != Some(app) {
+            self.forget();
+            self.app = Some(app.to_owned());
+        }
+        self.expected = Some(app.to_owned());
+    }
+
+    fn forget(&mut self) {
+        self.root = None;
+        self.ended = false;
+        self.waiting.clear();
+        self.shown = None;
+        self.again = None;
+    }
+
+    /// The reports go: the records, the changes that wait and the program.
+    pub fn reset(&mut self) {
+        *self = Self {
+            taken: self.taken,
+            ..Self::default()
+        };
+    }
+}
+
+/// `state=` and, when blocked, `kind=`.
+fn state_pairs(state: StatusState) -> &'static str {
+    match state {
+        StatusState::Idle => "state=idle",
+        StatusState::Working => "state=working",
+        StatusState::Blocked(None) => "state=blocked",
+        StatusState::Blocked(Some(InputKind::Permission)) => "state=blocked:kind=permission",
+        StatusState::Blocked(Some(InputKind::Question)) => "state=blocked:kind=question",
+        StatusState::Blocked(Some(InputKind::SignIn)) => "state=blocked:kind=auth",
+        StatusState::Done => "state=done",
+        StatusState::Error => "state=error",
+        StatusState::Clear => "state=clear",
+    }
+}
+
+/// `msg=` and the answer keys, in base64 without padding, so the sequence is
+/// no longer than the one they were read from.
+fn question_pairs(out: &mut String, question: &AgentQuestion) {
+    let _ = write!(
+        out,
+        ":msg={}",
+        BASE64_NOPAD.encode(question.text.as_bytes())
+    );
+    for (index, (key, label)) in question.keys.iter().enumerate() {
+        out.push_str(if index == 0 { ":tauminuskeys=" } else { "," });
+        let _ = write!(out, "{key}.{}", BASE64_NOPAD.encode(label.as_bytes()));
+    }
+}
+
 /// Which notification sequence an agent wrote.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Notifier {
@@ -104,6 +504,8 @@ pub enum Notifier {
 /// What the scanner found in the output.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum OscSignal {
+    /// `OSC 7501 ; ?`: the program asks whether the terminal reads reports.
+    StatusQuery,
     Status(StatusReport),
     /// A desktop notification. Its text is not kept.
     Notification(Notifier),
@@ -126,7 +528,7 @@ impl OscSignal {
             Self::Status(report) if report.id.is_none() => {
                 Some(Evidence::Osc7501(stamp, report.state))
             }
-            Self::Status(_) => None,
+            Self::Status(_) | Self::StatusQuery => None,
             Self::Notification(_) | Self::Bell => Some(Evidence::Weak(stamp)),
         }
     }
@@ -298,8 +700,8 @@ fn bell(out: &mut Vec<(usize, OscSignal)>, first: usize, end: usize) {
 }
 
 /// Parses one OSC payload: the bytes between `ESC ]` and the terminator.
-/// Returns `None` for any OSC that is not a well-formed OSC 7501 report, an
-/// OSC 9 notification or an OSC 777 `notify`. The command number must match
+/// Returns `None` for any OSC that is not the OSC 7501 query, a well-formed
+/// OSC 7501 report, an OSC 9 notification or an OSC 777 `notify`. The command number must match
 /// exactly (`7501`, `9`, `777`). O(n) in the payload.
 pub fn parse_osc(payload: &[u8]) -> Option<OscSignal> {
     if payload.len() > MAX_OSC_PAYLOAD {
@@ -308,6 +710,7 @@ pub fn parse_osc(payload: &[u8]) -> Option<OscSignal> {
     let split = memchr(b';', payload)?;
     let (code, rest) = (&payload[..split], &payload[split + 1..]);
     match code {
+        b"7501" if rest == b"?" => Some(OscSignal::StatusQuery),
         b"7501" => parse_status(rest).map(OscSignal::Status),
         b"9" if !is_conemu(rest) => Some(OscSignal::Notification(Notifier::Osc9)),
         b"777" if rest.split(|&byte| byte == b';').next() == Some(b"notify") => {
@@ -420,9 +823,6 @@ fn parse_status(rest: &[u8]) -> Option<StatusReport> {
 /// Optional Tauminus extension: up to nine distinct, explicitly supplied ASCII
 /// hotkeys paired with base64 display labels. A malformed list offers no keys.
 fn answer_keys(value: &[u8]) -> Option<Vec<(char, String)>> {
-    static FORMAT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"\p{Cf}").expect("Unicode format character category")
-    });
     let mut keys = Vec::new();
     for choice in value.split(|&b| b == b',') {
         let [key, b'.', label @ ..] = choice else {
@@ -433,12 +833,42 @@ fn answer_keys(value: &[u8]) -> Option<Vec<(char, String)>> {
             return None;
         }
         let label = decode_text(label, MAX_TITLE)?;
-        if label.trim().is_empty() || FORMAT.is_match(&label) {
+        if label.trim().is_empty() || label.chars().any(is_format) {
             return None;
         }
         keys.push((key, label));
     }
     Some(keys)
+}
+
+/// Unicode's format characters (general category `Cf`), which can hide or
+/// reorder a label. Spelled out so that the holder, which reads reports, does
+/// not link a regex engine for them.
+const fn is_format(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{ad}'
+            | '\u{600}'..='\u{605}'
+            | '\u{61c}'
+            | '\u{6dd}'
+            | '\u{70f}'
+            | '\u{890}'..='\u{891}'
+            | '\u{8e2}'
+            | '\u{180e}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206f}'
+            | '\u{feff}'
+            | '\u{fff9}'..='\u{fffb}'
+            | '\u{110bd}'
+            | '\u{110cd}'
+            | '\u{13430}'..='\u{1343f}'
+            | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0001}'
+            | '\u{e0020}'..='\u{e007f}'
+    )
 }
 
 fn input_kind(value: &[u8]) -> Option<InputKind> {

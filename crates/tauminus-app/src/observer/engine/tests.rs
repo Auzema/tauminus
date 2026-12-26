@@ -2059,3 +2059,116 @@ fn badged_panes_are_rechecked_in_one_batch() {
     assert_ne!(late(1), Vec::<u64>::new());
     assert_eq!(late(1), late(2));
 }
+
+/// The pane's records, and a CLI's report as the feed puts it there and the
+/// driver takes the notice.
+struct Reports(Arc<PaneStatus>);
+
+impl Reports {
+    fn keep(sim: &mut Sim, session: u64) -> Self {
+        let status = Arc::new(PaneStatus::default());
+        sim.tracker.keep(sid(session), status.clone());
+        Self(status)
+    }
+
+    fn blocked(&self, sim: &mut Sim, session: u64) {
+        self.0.report(tauminus_domain::osc_status::StatusReport {
+            state: tauminus_domain::osc_status::StatusState::Blocked(None),
+            question: None,
+            app: Some("codex".into()),
+            id: None,
+        });
+        for change in sim.tracker.reported(sid(session), sim.now) {
+            let tracker = &mut sim.tracker;
+            sim.hub
+                .batch(|batch| tracker.apply_report(batch, sid(session), change));
+        }
+    }
+}
+
+/// What is in front, changed by the test as time goes.
+fn front() -> (std::rc::Rc<std::cell::RefCell<ForegroundRead>>, World) {
+    let front = std::rc::Rc::new(std::cell::RefCell::new(ForegroundRead::NoForeground));
+    let read = std::rc::Rc::clone(&front);
+    (front, Box::new(move |_, _| read.borrow().clone()))
+}
+
+fn activity(sim: &Sim) -> Option<Activity> {
+    let rows = sim.hub.snapshot().rows;
+    rows.first().map(|row| row.status.activity)
+}
+
+#[test]
+fn an_idle_read_sampled_before_a_new_cli_keeps_its_report() {
+    let (front, world) = front();
+    let mut sim = Sim::new(world);
+    sim.delay = Box::new(|_| 500);
+    *front.borrow_mut() = agent("codex", CODEX);
+    sim.attach(local(1), true);
+    let reports = Reports::keep(&mut sim, 1);
+    sim.run(3000);
+    assert_eq!(activity(&sim), Some(Activity::Unknown));
+    // The check read of an Enter samples the shell, and is still out when the
+    // next CLI asks.
+    *front.borrow_mut() = ForegroundRead::NoForeground;
+    sim.evidence(1, Evidence::Submit);
+    sim.run(3200);
+    *front.borrow_mut() = agent("codex", CODEX + 1);
+    reports.blocked(&mut sim, 1);
+    sim.run(9000);
+    assert_eq!(activity(&sim), Some(Activity::NeedsInput));
+}
+
+#[test]
+fn an_idle_read_after_another_program_keeps_a_later_report() {
+    let (front, world) = front();
+    let mut sim = Sim::new(world);
+    sim.delay = Box::new(|_| 500);
+    *front.borrow_mut() = ForegroundRead::OtherProcess;
+    sim.attach(local(1), false);
+    let reports = Reports::keep(&mut sim, 1);
+    sim.run(700);
+    *front.borrow_mut() = ForegroundRead::NoForeground;
+    sim.run(1400);
+    *front.borrow_mut() = agent("codex", CODEX);
+    reports.blocked(&mut sim, 1);
+    sim.run(9000);
+    assert_eq!(activity(&sim), Some(Activity::NeedsInput));
+}
+
+/// A report a command printed, with no process found for it, is not the state
+/// of a CLI started later.
+#[test]
+fn a_report_with_nothing_in_front_is_not_a_later_clis() {
+    let (front, world) = front();
+    let mut sim = Sim::new(world);
+    sim.attach(local(1), false);
+    let reports = Reports::keep(&mut sim, 1);
+    sim.run(3000);
+    reports.blocked(&mut sim, 1);
+    sim.run(9000);
+    *front.borrow_mut() = agent("codex", CODEX);
+    sim.evidence(1, Evidence::Submit);
+    sim.evidence(1, Evidence::ModeEdge { fresh: true });
+    sim.run(15_000);
+    assert_eq!(activity(&sim), Some(Activity::Unknown));
+}
+
+/// A CLI that is slow to show as itself still gets the report that opened its
+/// window, however late a read confirms it.
+#[test]
+fn a_cli_confirmed_late_still_gets_its_report() {
+    let (front, world) = front();
+    let mut sim = Sim::new(world);
+    sim.attach(local(1), false);
+    let reports = Reports::keep(&mut sim, 1);
+    sim.run(3000);
+    *front.borrow_mut() = ForegroundRead::OtherProcess;
+    reports.blocked(&mut sim, 1);
+    sim.run(20_000);
+    assert_eq!(activity(&sim), None);
+    *front.borrow_mut() = agent("codex", CODEX);
+    sim.evidence(1, Evidence::Submit);
+    sim.run(30_000);
+    assert_eq!(activity(&sim), Some(Activity::NeedsInput));
+}

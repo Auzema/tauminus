@@ -92,6 +92,20 @@
 //! line of an unbracketed paste a program reads rather than the shell. More
 //! lines than `feed::MAX_SUBMITS` in one write count as that many.
 //!
+//! # Status reports
+//!
+//! The pane's OSC 7501 records live with its session ([`PaneStatus`]). A
+//! change in them for a pane with no bound run opens a window, as a mode
+//! edge does, and the changes wait there. A record that names the product a
+//! read found in front counts as interactive evidence for it, so a CLI that
+//! asks before it turns any mode on, such as at a trust question, is found.
+//! Binding applies the waiting changes in the same batch, and no report ever
+//! makes a row without a confirmed process. The reports go when the prompt
+//! returns (the feed), the process exits, another product replaces it or a
+//! new generation starts. A read that finds nothing in front drops the ones
+//! that came before it was issued, and only those: their program is gone,
+//! and what came since is the next one's.
+//!
 //! # Generations and failures
 //!
 //! Each read carries the generation it was issued under. A read, an exit or
@@ -107,10 +121,14 @@
 //! [`ForegroundProbe::read`]: crate::ports::ForegroundProbe::read
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use tauminus_domain::SessionId;
+use tauminus_domain::agent_status::Stamp;
+use tauminus_domain::osc_status::StatusChange;
 
 use super::{Batch, Rebound, Rejected, RunStatus};
+use crate::pane_status::PaneStatus;
 use crate::ports::{
     Candidate, CliId, ExitWatchError, ForegroundRead, ProbeRoot, ProcessIdentity, RunGeneration,
 };
@@ -187,6 +205,8 @@ pub struct Probe {
     ticket: u64,
     /// When the read was issued: the time passed to [`RunTracker::due`].
     issued: u64,
+    /// The number of the pane's last status report then.
+    reports: u64,
 }
 
 /// What the caller does about exit waits after a call.
@@ -207,6 +227,8 @@ pub enum Action {
 #[derive(Debug)]
 struct Pane {
     root: ProbeRoot,
+    /// The session's OSC 7501 records.
+    status: Option<Arc<PaneStatus>>,
     generation: RunGeneration,
     /// The product recognized in front with no interactive evidence: the
     /// pane shows its badge, not a run, until a read finds it gone or its
@@ -279,6 +301,7 @@ impl Pane {
     const fn new(root: ProbeRoot, generation: RunGeneration) -> Self {
         Self {
             root,
+            status: None,
             generation,
             badge: None,
             due: Vec::new(),
@@ -302,6 +325,26 @@ impl Pane {
             edges: None,
             dropped: false,
         }
+    }
+
+    /// Whether the records name `cli` and show a state.
+    fn reported(&self, cli: &CliId) -> bool {
+        self.status.as_ref().is_some_and(|status| {
+            let records = status.records();
+            records.app() == Some(cli.as_str()) && records.effective().is_some()
+        })
+    }
+
+    fn forget_reports(&self) {
+        if let Some(status) = &self.status {
+            status.records().reset();
+        }
+    }
+
+    fn shows_reports(&self) -> bool {
+        self.status
+            .as_ref()
+            .is_some_and(|status| status.records().effective().is_some())
     }
 
     /// Asks for a read at `time`. One due within [`COALESCE_MS`] of it
@@ -487,6 +530,10 @@ impl Pane {
                 self.at((edge + MODE_EDGE_MS).max(now));
             }
         }
+        // What the next program reported while the read was out waits for it.
+        if self.window.is_none() && self.shows_reports() {
+            self.open(now);
+        }
     }
 
     /// A new generation: everything looked for under the old one goes.
@@ -563,6 +610,8 @@ impl Pane {
 pub struct RunTracker {
     panes: HashMap<SessionId, Pane>,
     last_ticket: u64,
+    /// The last status report's number.
+    reports: u64,
 }
 
 impl RunTracker {
@@ -573,6 +622,82 @@ impl RunTracker {
     /// The attach path claimed `session` for the observer at `generation`.
     pub fn track(&mut self, session: SessionId, root: ProbeRoot, generation: RunGeneration) {
         self.panes.insert(session, Pane::new(root, generation));
+    }
+
+    /// The records of the session of a tracked pane.
+    pub fn keep(&mut self, session: SessionId, status: Arc<PaneStatus>) {
+        if let Some(pane) = self.panes.get_mut(&session) {
+            pane.status = Some(status);
+        }
+    }
+
+    /// The pane's records have a change. For a bound run, the changes to
+    /// [`apply_report`](Self::apply_report), one batch each. Otherwise they
+    /// stay in the records, and a window opens at `now` to find the run.
+    pub fn reported(&mut self, session: SessionId, now: u64) -> Vec<StatusChange> {
+        let Some(pane) = self.panes.get_mut(&session) else {
+            return Vec::new();
+        };
+        let Some(status) = pane.status.clone() else {
+            return Vec::new();
+        };
+        if pane.bound.is_some() {
+            return status.records().drain();
+        }
+        let shows = status.records().effective().is_some();
+        if shows && !pane.dropped {
+            pane.open(now);
+        }
+        Vec::new()
+    }
+
+    /// Applies one change of the pane's records to its bound run. A report
+    /// of another product is refused and changes nothing.
+    pub fn apply_report(
+        &mut self,
+        batch: &mut Batch<'_>,
+        session: SessionId,
+        change: StatusChange,
+    ) {
+        let Some(pane) = self.panes.get(&session) else {
+            return;
+        };
+        let Some((process, _)) = pane.bound else {
+            return;
+        };
+        let generation = pane.generation;
+        let _ = match change {
+            StatusChange::Report { report, at } => {
+                self.reports += 1;
+                let stamp = Stamp {
+                    seq: self.reports,
+                    at,
+                };
+                batch
+                    .status_report(session, generation, process, &report, stamp)
+                    .map(|_| ())
+            }
+            StatusChange::Gap => batch.status_gap(session, generation, process),
+            // An observed run has no hook whose question it would answer.
+            StatusChange::StillWorking { .. } => Ok(()),
+        };
+    }
+
+    /// Applies what waits in the records of a pane with a bound run: what
+    /// was queued at this moment, so output never holds a bind or an exit.
+    fn apply_kept(&mut self, batch: &mut Batch<'_>, session: SessionId) {
+        let Some(status) = self
+            .panes
+            .get(&session)
+            .filter(|pane| pane.bound.is_some())
+            .and_then(|pane| pane.status.clone())
+        else {
+            return;
+        };
+        let changes = status.records().drain();
+        for change in changes {
+            self.apply_report(batch, session, change);
+        }
     }
 
     /// The attach path rebound `from` to `to` with [`Batch::rebind`], which
@@ -618,6 +743,7 @@ impl RunTracker {
         };
         match batch.advance(session, pane.generation) {
             Ok(next) => {
+                pane.forget_reports();
                 pane.advance(next);
                 vec![Action::DropWatch { session }]
             }
@@ -804,6 +930,10 @@ impl RunTracker {
                     generation: pane.generation,
                     ticket: self.last_ticket,
                     issued: now,
+                    reports: pane
+                        .status
+                        .as_ref()
+                        .map_or(0, |status| status.records().mark()),
                 },
             );
         }
@@ -830,6 +960,9 @@ impl RunTracker {
         let mut actions = Vec::new();
         match read {
             ForegroundRead::NoForeground => {
+                if let Some(status) = &pane.status {
+                    status.records().forget_until(probe.reports);
+                }
                 pane.failures = 0;
                 pane.pending = None;
                 if pane.badge.take().is_some()
@@ -945,6 +1078,7 @@ impl RunTracker {
             let (window, restart) = (pane.window, pane.restart);
             let due = std::mem::take(&mut pane.due);
             let next = batch.advance(session, pane.generation)?;
+            pane.forget_reports();
             pane.advance(next);
             (pane.window, pane.restart, pane.due) = (window, restart, due);
             pane.interactive = window.and_then(|w| pane.last_edge.filter(|&edge| edge >= w.opened));
@@ -956,7 +1090,8 @@ impl RunTracker {
             .pending
             .as_ref()
             .is_some_and(|(first, at)| *first == candidate && issued >= *at + MIN_APART_MS);
-        if confirmed && pane.interactive.is_some() {
+        let interactive = pane.interactive.is_some() || pane.reported(&candidate.cli);
+        if confirmed && interactive {
             let status = RunStatus::found(candidate.cli.clone());
             batch.report(session, pane.generation, candidate.process, status)?;
             // The run replaces the badge in the hub.
@@ -971,6 +1106,12 @@ impl RunTracker {
                 generation: pane.generation,
                 process: candidate.process,
             });
+            // Bind first, then what the CLI reported meanwhile: the row
+            // starts at it.
+            if let Some(status) = &pane.status {
+                status.records().expect(candidate.cli.as_str());
+            }
+            self.apply_kept(batch, session);
             return Ok(actions);
         }
         if confirmed && pane.badge.as_ref() != Some(&candidate.cli) {
@@ -1007,7 +1148,7 @@ impl RunTracker {
             .due
             .iter()
             .any(|&t| t >= first + MIN_APART_MS && t <= confirm);
-        if !confirmed && !soon && pane.interactive.is_some() {
+        if !confirmed && !soon && interactive {
             let allowed = match &mut pane.window {
                 Some(window) if window.done => !std::mem::replace(&mut window.late_confirm, true),
                 Some(_) => true,
@@ -1056,6 +1197,7 @@ impl RunTracker {
         }
         match batch.exited(session, generation, process) {
             Ok(next) => {
+                pane.forget_reports();
                 pane.advance(next);
                 vec![Action::DropWatch { session }]
             }

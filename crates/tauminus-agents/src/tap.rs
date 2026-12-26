@@ -12,13 +12,21 @@
 //! when nothing more comes, from a wake-up once it has read the queue. It
 //! then sends [`PaneSignal::Gap`] and starts a blank screen. Memory per
 //! pane: the queue, plus one [`PaneScreen`].
+//!
+//! OSC 7501 is read by the session's scanner, which keeps the reports in its
+//! [`PaneStatus`] before the tap hears the batch. The tap drains the ordered
+//! changes there and queues them with the batch, so the worker takes both in
+//! the stream's order. Those of output it drops wait in the tap for the next
+//! message, or for the queue to empty.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use tauminus_app::pane_status::PaneStatus;
 use tauminus_app::ports::{OutputTap, PaneSignal, ScreenModel};
 use tauminus_domain::agent_status::HostTime;
+use tauminus_domain::osc_status::{MAX_CHANGES, StatusChange};
 use tauminus_domain::{HostRef, TerminalSize};
 use tokio::runtime::Handle;
 use tokio::sync::{Notify, mpsc, watch};
@@ -111,8 +119,9 @@ impl ScreenModel for AgentScreens {
         agent: &str,
         size: TerminalSize,
         signals: mpsc::Sender<PaneSignal>,
+        status: Arc<PaneStatus>,
     ) -> Arc<dyn OutputTap> {
-        self.open(host, agent, size, signals)
+        self.open(host, agent, size, signals, status)
     }
 }
 
@@ -123,6 +132,7 @@ impl AgentScreens {
         agent: &str,
         size: TerminalSize,
         signals: mpsc::Sender<PaneSignal>,
+        status: Arc<PaneStatus>,
     ) -> Arc<PaneTap> {
         let (queue, messages) = mpsc::channel(QUEUE_MESSAGES);
         let shared = Arc::new(Shared {
@@ -131,9 +141,12 @@ impl AgentScreens {
                 queue: Some(queue),
                 lost: false,
                 size,
+                owed: Vec::new(),
             }),
             wake: Notify::new(),
         });
+        // Another program's reports in this pane are not the agent's.
+        status.records().expect(agent);
         let worker = Worker {
             pane: PaneScreen::new(size, agent, Arc::clone(&self.sequence)),
             host: host.clone(),
@@ -145,7 +158,7 @@ impl AgentScreens {
             signals,
         };
         self.runtime.spawn(worker.run());
-        Arc::new(PaneTap { shared })
+        Arc::new(PaneTap { shared, status })
     }
 }
 
@@ -161,6 +174,8 @@ struct Queued {
     /// Output was dropped just before this message: the pane starts over
     /// blank at this size first.
     gap: Option<TerminalSize>,
+    /// The status changes up to the end of this message.
+    changes: Vec<StatusChange>,
     message: Message,
 }
 
@@ -186,6 +201,20 @@ struct Inlet {
     lost: bool,
     /// The latest size, for the gap.
     size: TerminalSize,
+    /// Status changes no queued message carries yet.
+    owed: Vec<StatusChange>,
+}
+
+/// Keeps `changes` for later. As the records, `owed` holds the first eight and
+/// the latest, with a gap between them.
+fn owe(owed: &mut Vec<StatusChange>, changes: Vec<StatusChange>) {
+    owed.extend(changes);
+    if owed.len() > MAX_CHANGES + 2
+        && let Some(latest) = owed.pop()
+    {
+        owed.truncate(MAX_CHANGES);
+        owed.extend([StatusChange::Gap, latest]);
+    }
 }
 
 /// The tap on one agent pane's session. The worker shares [`Shared`] and
@@ -194,6 +223,8 @@ struct Inlet {
 #[derive(Debug)]
 struct PaneTap {
     shared: Arc<Shared>,
+    /// The session's records, drained on its pump.
+    status: Arc<PaneStatus>,
 }
 
 impl Drop for PaneTap {
@@ -226,14 +257,24 @@ impl PaneTap {
         };
         let Some(slot) = slot else {
             inlet.lost = true;
+            owe(&mut inlet.owed, self.status.records().drain());
             shared.wake.notify_one();
             return;
         };
         shared.queued.fetch_add(bytes, Ordering::Relaxed);
         let gap = std::mem::take(&mut inlet.lost).then_some(inlet.size);
+        let message = make();
+        // A resize comes between batches, and carries none.
+        let changes = if matches!(message, Message::Output(_)) {
+            owe(&mut inlet.owed, self.status.records().drain());
+            std::mem::take(&mut inlet.owed)
+        } else {
+            Vec::new()
+        };
         slot.send(Queued {
             gap,
-            message: make(),
+            changes,
+            message,
         });
     }
 }
@@ -249,6 +290,16 @@ impl OutputTap for PaneTap {
     fn resize(&self, size: TerminalSize) {
         lock(&self.shared.inlet).size = size;
         self.offer(0, || Message::Resize(size));
+    }
+
+    /// The changes wait for the queue to empty, behind what was printed
+    /// before them.
+    fn reported(&self) {
+        owe(
+            &mut lock(&self.shared.inlet).owed,
+            self.status.records().drain(),
+        );
+        self.shared.wake.notify_one();
     }
 
     /// Closes the queue: the worker reads what is in it, sends a gap still
@@ -331,19 +382,30 @@ impl Worker {
         true
     }
 
-    /// Takes a loss no queued message carries, once every message queued
-    /// before it has been read. The queue is checked under the tap's lock,
-    /// so no message can be queued between the check and the claim.
+    /// Takes a loss and status changes no queued message carries, once every
+    /// message queued before them has been read. The queue is checked under
+    /// the tap's lock, so no message can be queued between the check and the
+    /// claim.
     fn claim_loss(&mut self, out: &mut Vec<PaneSignal>) {
-        let size = {
+        let (gap, changes) = {
             let mut inlet = lock(&self.shared.inlet);
-            if !inlet.lost || !self.messages.is_empty() {
+            if (!inlet.lost && inlet.owed.is_empty()) || !self.messages.is_empty() {
                 return;
             }
-            inlet.lost = false;
-            inlet.size
+            let gap = std::mem::take(&mut inlet.lost).then_some(inlet.size);
+            (gap, std::mem::take(&mut inlet.owed))
         };
-        self.gap(size, out);
+        if let Some(size) = gap {
+            self.gap(size, out);
+        }
+        self.take(&[], changes, out);
+    }
+
+    /// A batch and its status changes, with the rules of this moment.
+    fn take(&mut self, bytes: &[u8], changes: Vec<StatusChange>, out: &mut Vec<PaneSignal>) {
+        let rules = read(&self.book).rules_for(&self.host, &self.agent);
+        let times = (Instant::now(), now());
+        self.pane.take(bytes, changes, times, rules.as_ref(), out);
     }
 
     fn gap(&mut self, size: TerminalSize, out: &mut Vec<PaneSignal>) {
@@ -351,14 +413,14 @@ impl Worker {
         out.push(PaneSignal::Gap);
     }
 
-    fn apply(&mut self, Queued { gap, message }: Queued, out: &mut Vec<PaneSignal>) {
-        if let Some(size) = gap {
+    fn apply(&mut self, queued: Queued, out: &mut Vec<PaneSignal>) {
+        if let Some(size) = queued.gap {
             self.gap(size, out);
         }
-        match message {
+        match queued.message {
             Message::Output(bytes) => {
                 self.shared.queued.fetch_sub(bytes.len(), Ordering::Relaxed);
-                self.pane.feed(&bytes, now(), out);
+                self.take(&bytes, queued.changes, out);
             }
             Message::Resize(size) => self.pane.resize(size),
         }

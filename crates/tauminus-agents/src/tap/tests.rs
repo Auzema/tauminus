@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use tauminus_app::pane_status::PaneStatus;
 use tauminus_domain::HostId;
 use tauminus_domain::agent_status::Evidence;
 
@@ -12,6 +14,14 @@ const SET: &str = r#"
 format = 1
 agent = "demo"
 version = 1
+
+[[rule]]
+name = "ask"
+region = "rows"
+pattern = '^Allow\?$'
+priority = 30
+activity = "needs-input"
+kind = "permission"
 
 [[rule]]
 name = "busy"
@@ -56,7 +66,7 @@ async fn assert_resized_worktree_refusal(stream: &[u8], version: &str) {
     let screens = AgentScreens::new(RuleBook::built_in(), Handle::current());
     let (signals, mut receiver) = mpsc::channel(64);
     let mut size = TerminalSize::new(100, 36).unwrap();
-    let tap = screens.watch(&HostRef::Local, "claude-code", size, signals);
+    let tap = session(&screens, &HostRef::Local, "claude-code", size, signals);
     let mut state = AgentState::launched(HostTime(0));
     let mut from = 0;
     for (cols, rows, to, kind) in [
@@ -79,7 +89,10 @@ async fn assert_resized_worktree_refusal(stream: &[u8], version: &str) {
                 PaneSignal::Evidence { evidence, .. } | PaneSignal::Question { evidence, .. } => {
                     state = state.apply(evidence);
                 }
-                PaneSignal::Gap => panic!("lost the recorded redraw at {cols} x {rows}"),
+                PaneSignal::StillWorking(evidence) => state = state.apply(evidence),
+                PaneSignal::Gap | PaneSignal::ReportsLost => {
+                    panic!("lost the recorded redraw at {cols} x {rows}")
+                }
             }
         }
         let activity = if kind.is_some() {
@@ -90,6 +103,47 @@ async fn assert_resized_worktree_refusal(stream: &[u8], version: &str) {
         assert_eq!(state.activity(), activity, "byte {to} at {cols} x {rows}");
         assert_eq!(state.input_kind(), kind);
     }
+}
+
+/// A pane's tap behind its session's scanner, as the pump drives them.
+struct Session {
+    status: Arc<PaneStatus>,
+    tap: Arc<dyn OutputTap>,
+    ended: AtomicBool,
+}
+
+impl OutputTap for Session {
+    fn output(&self, bytes: &[u8]) {
+        if !self.ended.load(Ordering::Relaxed) {
+            self.status.output(bytes);
+            self.tap.output(bytes);
+        }
+    }
+
+    fn resize(&self, size: TerminalSize) {
+        self.tap.resize(size);
+    }
+
+    fn end(&self) {
+        self.ended.store(true, Ordering::Relaxed);
+        self.tap.end();
+    }
+}
+
+fn session(
+    screens: &AgentScreens,
+    host: &HostRef,
+    agent: &str,
+    size: TerminalSize,
+    signals: mpsc::Sender<PaneSignal>,
+) -> Arc<dyn OutputTap> {
+    let status = Arc::<PaneStatus>::default();
+    let tap = screens.watch(host, agent, size, signals, Arc::clone(&status));
+    Arc::new(Session {
+        status,
+        tap,
+        ended: AtomicBool::new(false),
+    })
 }
 
 /// No signal arrived.
@@ -115,7 +169,7 @@ fn watch(
     agent: &str,
 ) -> (Arc<dyn OutputTap>, mpsc::Receiver<PaneSignal>) {
     let (signals, receiver) = mpsc::channel(64);
-    (screens.watch(host, agent, size(), signals), receiver)
+    (session(screens, host, agent, size(), signals), receiver)
 }
 
 /// Lets the worker run to idle, timers included.
@@ -131,6 +185,8 @@ fn drain(receiver: &mut mpsc::Receiver<PaneSignal>) -> Vec<String> {
     while let Ok(signal) = receiver.try_recv() {
         seen.push(match signal {
             PaneSignal::Gap => "gap".to_owned(),
+            PaneSignal::ReportsLost => "lost".to_owned(),
+            PaneSignal::StillWorking(_) => "still working".to_owned(),
             PaneSignal::Evidence {
                 evidence: Evidence::Screen(_, report),
                 rule: Some(rule),
@@ -375,7 +431,7 @@ async fn a_loss_at_the_end_of_a_pane_still_sends_its_gap() {
 async fn output_the_tap_drops_is_never_copied() {
     let screens = screens();
     let (signals, _receiver) = mpsc::channel(64);
-    let tap = screens.open(&HostRef::Local, "demo", size(), signals);
+    let tap = screens.open(&HostRef::Local, "demo", size(), signals, Arc::default());
     // Past the bytes.
     let chunk = vec![b'x'; 64 * 1024];
     for _ in 0..4 {
@@ -390,7 +446,7 @@ async fn output_the_tap_drops_is_never_copied() {
     // Past the slots, with no loss owed.
     let screens = self::screens();
     let (signals, _receiver) = mpsc::channel(64);
-    let tap = screens.open(&HostRef::Local, "demo", size(), signals);
+    let tap = screens.open(&HostRef::Local, "demo", size(), signals, Arc::default());
     for _ in 0..QUEUE_MESSAGES {
         tap.offer(1, || Message::Output(vec![b'x']));
     }
@@ -403,7 +459,7 @@ async fn the_tap_never_waits_on_a_stalled_consumer() {
     let screens = screens();
     // Nobody reads the signals; one fits.
     let (signals, _receiver) = mpsc::channel(1);
-    let tap = screens.watch(&HostRef::Local, "demo", size(), signals);
+    let tap = session(&screens, &HostRef::Local, "demo", size(), signals);
     let started = std::time::Instant::now();
     for n in 0..10_000 {
         tap.output(format!("\x1b]7501;app=demo:state=working\x07line {n}\r\n").as_bytes());
@@ -454,7 +510,7 @@ async fn a_tap_still_held_keeps_the_worker() {
 async fn a_pane_closed_mid_evaluation_stops_the_worker() {
     let screens = screens();
     let (signals, receiver) = mpsc::channel(64);
-    let tap = screens.open(&HostRef::Local, "demo", size(), signals);
+    let tap = screens.open(&HostRef::Local, "demo", size(), signals, Arc::default());
     tap.output(b"> esc to interrupt");
     // The receiver goes before the evaluation runs.
     drop(receiver);
@@ -599,4 +655,95 @@ fn report_numbers_start_above_the_wall_clock() {
     let first = screens.sequence.next();
     assert!(first <= micros && first > micros - 60_000_000);
     assert_eq!(screens.sequence.next(), first + 1);
+}
+
+/// The pane's records are its agent's: another program's report neither
+/// shows nor makes the agent's next report look new.
+#[tokio::test(start_paused = true)]
+async fn another_programs_report_leaves_the_agents_records_alone() {
+    let screens = screens();
+    let (tap, mut receiver) = watch(&screens, &HostRef::Local, "demo");
+    tap.output(b"\x1b]7501;app=demo:state=working\x07");
+    settle().await;
+    assert_eq!(drain(&mut receiver), ["osc:Working"]);
+    tap.output(b"\x1b]7501;app=other:state=idle\x07\x1b]7501;app=demo:state=working\x07");
+    settle().await;
+    assert_eq!(drain(&mut receiver), ["still working"]);
+}
+
+/// The report printed after a prompt reaches the consumer after the prompt
+/// was seen, whether they came in two batches or in one.
+#[tokio::test(start_paused = true)]
+async fn a_report_does_not_pass_the_prompt_printed_before_it() {
+    let ask: &[u8] = b"\x1b[2J\x1b[HAllow?";
+    let working: &[u8] = b"\x1b]7501;app=demo:state=working\x07";
+    for batches in [
+        vec![ask.to_vec(), working.to_vec()],
+        vec![[ask, working].concat()],
+    ] {
+        let screens = screens();
+        let (tap, mut receiver) = watch(&screens, &HostRef::Local, "demo");
+        tap.output(b"> ");
+        settle().await;
+        assert_eq!(drain(&mut receiver), ["ready:Idle"]);
+        for batch in &batches {
+            tap.output(batch);
+        }
+        settle().await;
+        assert_eq!(
+            drain(&mut receiver),
+            ["ask:NeedsInput(Some(Permission))", "osc:Working"],
+            "{} batches",
+            batches.len()
+        );
+    }
+}
+
+/// A bell counts before or after a report of the same batch, as printed.
+#[tokio::test(start_paused = true)]
+async fn a_bell_keeps_its_place_among_the_reports() {
+    let screens = screens();
+    let (tap, mut receiver) = watch(&screens, &HostRef::Local, "unknown-agent");
+    tap.output(b"\x1b]7501;app=unknown-agent:state=working\x07");
+    settle().await;
+    assert_eq!(drain(&mut receiver), ["osc:Working"]);
+    tap.output(b"\x07\x1b]7501;state=clear\x1b\\");
+    settle().await;
+    assert_eq!(drain(&mut receiver), ["weak", "osc:Clear"]);
+    tap.output(b"\x1b]7501;app=unknown-agent:state=working\x07");
+    settle().await;
+    assert_eq!(drain(&mut receiver), ["osc:Working"]);
+    tap.output(b"\x1b]7501;state=clear\x1b\\\x07");
+    settle().await;
+    assert_eq!(drain(&mut receiver), ["osc:Clear", "weak"]);
+}
+
+/// Reports whose output was dropped come after the loss, and no flood holds
+/// them back.
+#[tokio::test(start_paused = true)]
+async fn reports_of_dropped_output_still_come() {
+    let screens = screens();
+    let (tap, mut receiver) = watch(&screens, &HostRef::Local, "demo");
+    let flood = [
+        &b"\x1b]7501;app=demo:state=working\x07"[..],
+        &vec![b'x'; QUEUE_BYTES],
+    ]
+    .concat();
+    tap.output(&flood);
+    settle().await;
+    assert_eq!(drain(&mut receiver), ["gap", "osc:Working"]);
+}
+
+/// The same `working` again reaches the consumer as said again, not as a
+/// change.
+#[tokio::test(start_paused = true)]
+async fn a_repeated_working_is_passed_on_as_still_working() {
+    let screens = screens();
+    let (tap, mut receiver) = watch(&screens, &HostRef::Local, "demo");
+    tap.output(b"\x1b]7501;app=demo:state=working\x07");
+    settle().await;
+    assert_eq!(drain(&mut receiver), ["osc:Working"]);
+    tap.output(b"\x1b]7501;app=demo:state=working\x07");
+    settle().await;
+    assert_eq!(drain(&mut receiver), ["still working"]);
 }

@@ -556,6 +556,20 @@ The agent's text-only screen uses the desktop terminal's xterm Unicode 11 cell w
 
 </details>
 
+### Shipped binaries
+
+The Windows installers carry two prebuilt, signed files that no lockfile lists.
+They come from the NuGet package `Microsoft.Windows.Console.ConPTY`, x64, file
+version 1.25.2609.30003, and are kept with their licence under
+`apps/desktop/src-tauri/console-host/`. `SHA256SUMS` there pins the version
+folder, the names and the hashes for the build, the app, the tests and the
+release check (#1181). The last activity date is the release of the pinned
+package on nuget.org.
+
+| Package and resolved version | Purpose | Declared SPDX licence | Maintenance | Last activity | Bytes |
+| --- | --- | --- | --- | --- | ---: |
+| `Microsoft.Windows.Console.ConPTY@1.25.260930003` | `conpty.dll` and `OpenConsole.exe`, the console host of local terminals on Windows | MIT | Listed | 2026-10-02 | 1,208,984 |
+
 ## IPC and generated bindings
 
 The webview reaches the backend only through `apps/desktop/src/ipc`. The

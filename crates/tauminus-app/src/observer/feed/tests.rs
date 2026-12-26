@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use tauminus_domain::osc_status::{StatusChange, StatusState};
 use tauminus_domain::{HostRef, SessionId, SessionKind, SessionMeta};
 
 use super::{Feed, FeedQueues, Lifecycle, MAX_SUBMITS, Observed, PaneFeed, Paste};
@@ -388,41 +389,40 @@ fn recorded_clis_show_fresh_mode_edges() {
     }
 }
 
+/// The reports go into the session's records, without their text, and one
+/// notice says that a change waits. A query is told to the session, and it,
+/// a bell and a notification are no report.
 #[test]
-fn only_root_status_reports_go_on_and_without_their_text() {
-    use tauminus_domain::osc_status::StatusState;
-
-    let (_hub, feed, mut queues) = passive(64);
-    let pane = pane(&feed, &mut queues, 1);
+fn reports_wait_in_the_records_without_their_text_and_a_query_is_told() {
     let bytes: &[u8] = b"\x1b]7501;?\x07\
         \x1b]7501;state=working:app=codex:id=worker.1\x1b\\\
         \x1b]9;Approve?\x07\x07\
         \x1b]7501;state=blocked:kind=question:app=codex:title=SGk=:msg=Q2FuIEkgcnVuIGxzPw\x1b\\";
     // Whole and a byte at a time.
     for chunk in [bytes.len(), 1] {
-        for part in bytes.chunks(chunk) {
-            pane.output(part);
-        }
-        let mut reports = Vec::new();
+        let (_hub, feed, mut queues) = passive(64);
+        let pane = pane(&feed, &mut queues, 1);
+        let asked = bytes.chunks(chunk).filter(|part| pane.output(part)).count();
+        assert_eq!(asked, 1, "{chunk}-byte chunks");
+        let mut notices = 0;
         while let Ok(item) = queues.evidence.try_recv() {
-            if let Observed::Status { report, .. } = item {
-                reports.push(report);
-            }
+            notices += usize::from(matches!(item, Observed::Status { .. }));
         }
-        assert_eq!(reports.len(), 1, "{chunk}-byte chunks");
+        assert_eq!(notices, 1, "{chunk}-byte chunks");
+        let changes = pane.status().records().drain();
+        let [StatusChange::Report { report, .. }] = changes.as_slice() else {
+            panic!("{changes:?}");
+        };
         assert_eq!(
-            reports[0].state,
+            report.state,
             StatusState::Blocked(Some(tauminus_domain::agent_status::InputKind::Question))
         );
-        assert_eq!(reports[0].app.as_deref(), Some("codex"));
-        assert_eq!(reports[0].id, None);
-        assert_eq!(reports[0].question, None, "no text is kept");
+        assert_eq!(report.app.as_deref(), Some("codex"));
+        assert_eq!(report.question, None, "no text is kept");
     }
 }
-
-/// A report with no room is held, the newest replacing older ones, and
-/// sent at the next output with room. It owes no resync: the tracker does
-/// not count it.
+/// A notice with no room is held and sent at the next output with room.
+/// The records keep the changes, so it owes no resync.
 #[test]
 fn a_report_with_no_room_waits_without_a_resync() {
     let (_hub, feed, mut queues) = passive(1);
@@ -439,24 +439,44 @@ fn a_report_with_no_room_waits_without_a_resync() {
         })
     ));
     assert!(queues.evidence.try_recv().is_err());
-    // Room again: the newest report goes with the next output, alone.
+    // Room again: the notice goes with the next output, alone.
     pane.output(b"text");
-    let Ok(Observed::Status { report, .. }) = queues.evidence.try_recv() else {
-        panic!("the held report");
-    };
-    assert_eq!(
-        report.state,
-        tauminus_domain::osc_status::StatusState::Blocked(None)
-    );
+    assert!(matches!(
+        queues.evidence.try_recv(),
+        Ok(Observed::Status { .. })
+    ));
     assert!(queues.evidence.try_recv().is_err(), "no resync");
+    assert_eq!(pane.status().records().drain().len(), 2);
 }
 
+/// A return to the prompt ends the reports of the command that ran, in
+/// output order: one after it stays.
+#[test]
+fn a_return_to_the_prompt_ends_the_reports_before_it() {
+    let (_hub, feed, mut queues) = passive(64);
+    for (mark, submitted) in [("D;0", true), ("A", true), ("D;0", false)] {
+        let pane = pane(&feed, &mut queues, 1);
+        if submitted {
+            pane.submitted_lines(1);
+        }
+        pane.output(b"\x1b]7501;state=blocked:app=codex\x07");
+        pane.output(format!("\x1b]133;{mark}\x07").as_bytes());
+        assert_eq!(pane.status().records().effective(), None, "{mark}");
+        assert!(pane.status().records().drain().is_empty(), "{mark}");
+        let after = format!("\x1b]133;{mark}\x07\x1b]7501;state=working:app=codex\x07");
+        pane.output(after.as_bytes());
+        assert_eq!(
+            pane.status().records().effective(),
+            Some(StatusState::Working)
+        );
+    }
+}
 /// Marks, switches and reports in one chunk come out in the same order
 /// however the chunk is split.
 #[test]
 fn one_chunk_of_every_kind_reads_the_same_split_anywhere() {
-    let bytes: &[u8] = b"\x1b]133;C\x1b\\\x1b[?1049h\x1b]7501;state=working:app=codex\x07\
-        \x1b]133;D;0\x07\x1b]133;A\x07";
+    let bytes: &[u8] = b"\x1b]133;C\x1b\\\x1b[?1049h\x1b]133;D;0\x07\x1b]133;A\x07\
+        \x1b]7501;state=working:app=codex\x07";
     let read = |cuts: &[usize]| {
         let (_hub, feed, mut queues) = passive(64);
         let pane = pane(&feed, &mut queues, 1);
@@ -471,7 +491,7 @@ fn one_chunk_of_every_kind_reads_the_same_split_anywhere() {
             out.push(match item {
                 Observed::Evidence { evidence, .. } => format!("{evidence:?}"),
                 Observed::Resync { interactive, .. } => format!("resync {interactive}"),
-                Observed::Status { report, .. } => format!("{:?}", report.state),
+                Observed::Status { .. } => "status".to_owned(),
             });
         }
         out
@@ -500,4 +520,21 @@ fn a_write_of_several_lines_submits_each_up_to_the_cap() {
     );
     pane.submitted_lines(1000);
     assert_eq!(drain(&mut queues).len(), MAX_SUBMITS);
+}
+
+/// What a holder painted may be all a pane ever says: its notice goes when
+/// the queue has room, with no more output.
+#[tokio::test]
+async fn a_repaint_notice_with_no_room_goes_when_there_is_room() {
+    let (_hub, feed, mut queues) = passive(1);
+    let pane = pane(&feed, &mut queues, 1);
+    pane.submitted_lines(1);
+    // Full with the submit.
+    pane.reported();
+    assert!(matches!(
+        queues.evidence.recv().await,
+        Some(Observed::Evidence { .. })
+    ));
+    let next = tokio::time::timeout(std::time::Duration::from_secs(5), queues.evidence.recv());
+    assert!(matches!(next.await, Ok(Some(Observed::Status { .. }))));
 }

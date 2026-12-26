@@ -25,11 +25,12 @@ use tauminus_app::ports::{
 };
 use tauminus_app::{FIRST_VIEW, LocalShells, ScreenSnapshot, SessionConfig, SessionManager};
 use tauminus_domain::agent_launch::{AgentCli, LaunchToken};
-use tauminus_domain::agent_status::HostTime;
+use tauminus_domain::agent_status::{Activity, HostTime, InputKind};
 use tauminus_domain::hold::{
     Attached, Decoder, Details, Frame, Greeting, HeldId, Hello, Info, Launch, MAX_CHUNK, Nonce,
     RING, Resume, Role, Secret, SessionState, Side, VERSIONS,
 };
+use tauminus_domain::osc_status::{StatusChange, StatusState};
 use tauminus_domain::{HostRef, LocalShell, SessionId, TerminalSize};
 use tauminus_pty::held::HeldPtyLauncher;
 use tauminus_pty::{IntegratedPtyLauncher, ShellIntegration};
@@ -1904,4 +1905,165 @@ fn an_app_takes_only_as_much_as_a_holder_can_keep() {
             );
         }
     });
+}
+
+/// A kept agent's status is there for the next app, after the output that
+/// said it is gone, and the query is answered once, by the holder (#1181).
+#[test]
+fn a_kept_agents_status_comes_back_with_its_screen() {
+    let home = Home::new();
+    let first = App::start(&home);
+    let agent = SessionId::new(78);
+    let [typed, flood, flooded, clear] =
+        ["typed", "flood", "flooded", "clear"].map(|name| home.0.join(name));
+    let script = sh(&format!(
+        "stty raw -echo; exec 3<&0; cat <&3 > {typed} & \
+         printf '\\033]7501;?\\033\\\\'; \
+         printf '\\033]7501;state=blocked:app=codex:kind=permission\\033\\\\'; \
+         printf '\\033]7501;state=blocked:app=codex:kind=question:id=w\\033\\\\'; \
+         while [ ! -e {flood} ]; do sleep 0.02; done; \
+         head -c 3000000 /dev/zero | tr '\\0' x; echo > {flooded}; \
+         while [ ! -e {clear} ]; do sleep 0.02; done; \
+         printf '\\033]7501;state=clear\\033\\\\'; echo > {flooded}.cleared; sleep 600",
+        typed = typed.display(),
+        flood = flood.display(),
+        flooded = flooded.display(),
+        clear = clear.display(),
+    ));
+    let launcher = Arc::clone(&first.launcher);
+    let note = agent_note();
+    let size = TerminalSize::default();
+    let mut stream = first
+        .blocking(move || launcher.launch_kept(agent, &script, size, &note))
+        .unwrap();
+    let answer = tauminus_domain::osc_status::QUERY_ANSWER;
+    let answered = || std::fs::read(&typed).is_ok_and(|read| read == answer);
+    // The first app drains what comes, as a pane would.
+    first
+        .runtime
+        .spawn(async move { while stream.events.recv().await.is_some() {} });
+    eventually("the holder's answer", || answered().then_some(()));
+    drop(first);
+    std::fs::write(&flood, "").unwrap();
+    eventually("more output than the ring holds", || {
+        flooded.exists().then_some(())
+    });
+
+    let shown = |app: &App| {
+        let agents = Arc::new(AgentSessions::new(Arc::clone(&app.sessions), || {
+            HostTime(7)
+        }));
+        let screens = tauminus_agents::AgentScreens::new(
+            tauminus_agents::RuleBook::built_in(),
+            app.runtime.handle().clone(),
+        );
+        let (shells, launcher) = (app.shells.clone(), Arc::clone(&app.launcher));
+        let list = Arc::clone(&agents);
+        app.blocking(move || shells.restore(&*launcher, Some((&list, &screens))));
+        agents
+    };
+    let activity = |agents: &AgentSessions| {
+        agents
+            .rows()
+            .first()
+            .map(|row| (row.state.activity(), row.state.input_kind()))
+    };
+    let waiting = Some((Activity::NeedsInput, Some(InputKind::Question)));
+    let second = App::start(&home);
+    let agents = shown(&second);
+    eventually("the waiting child", || {
+        (activity(&agents) == waiting).then_some(())
+    });
+    assert_eq!(agents.rows()[0].state.result(), None);
+    drop((agents, second));
+
+    // Cleared with nobody there: the next app does not bring it back.
+    std::fs::write(&clear, "").unwrap();
+    let cleared = home.0.join("flooded.cleared");
+    eventually("the clear", || cleared.exists().then_some(()));
+    let third = App::start(&home);
+    let agents = shown(&third);
+    let view = third.show(agent);
+    view.wait("xxx");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_ne!(
+        activity(&agents).map(|one| one.0),
+        Some(Activity::NeedsInput)
+    );
+    assert!(answered(), "no second answer");
+}
+
+/// A link that breaks for longer than the holder keeps output: the picture it
+/// comes back with gives no status twice, and a `clear` sent meanwhile is
+/// not undone (#1181).
+#[test]
+fn a_reconnect_gives_no_status_twice_and_undoes_no_clear() {
+    let home = Home::new();
+    let app = App::start(&home);
+    let [first, clear] = ["first", "clear"].map(|name| home.0.join(name));
+    // Each flood is more than the holder keeps of the raw output.
+    let (id, view) = app.open(&format!(
+        "printf '\\033]7501;state=done:app=codex\\033\\\\'; \
+         printf '\\033]7501;state=blocked:app=codex:id=w\\033\\\\'; echo ready; \
+         while [ ! -e {first} ]; do echo tick; sleep 0.05; done; \
+         head -c 3000000 /dev/zero | tr '\\0' x; echo > {first}.done; \
+         while [ ! -e {clear} ]; do echo tick; sleep 0.05; done; \
+         printf '\\033]7501;state=clear\\033\\\\'; \
+         head -c 3000000 /dev/zero | tr '\\0' x; echo > {clear}.done; \
+         while :; do echo tick; sleep 0.05; done",
+        first = first.display(),
+        clear = clear.display(),
+    ));
+    view.wait("ready");
+    drop(app);
+
+    let next = App::start(&home);
+    let dial = Breaking::new(&home, id, usize::MAX);
+    let held = next
+        .runtime
+        .block_on(attach(dial.clone(), session_of(id)))
+        .unwrap();
+    let _in_runtime = next.runtime.enter();
+    let slot = next.sessions.reserve().unwrap();
+    let meta = tauminus_domain::SessionMeta::local();
+    let shown = next.sessions.attach_kept(slot, held.stream, meta, None);
+    let status = next.sessions.status(shown).unwrap();
+    let changes = || -> Vec<StatusState> {
+        let changes = status.records().drain().into_iter();
+        changes
+            .map(|change| match change {
+                StatusChange::Report { report, .. } => report.state,
+                StatusChange::Gap => panic!("gap"),
+                StatusChange::StillWorking { .. } => StatusState::Working,
+            })
+            .collect()
+    };
+    let effective = || status.records().effective();
+    let waiting = Some(StatusState::Blocked(None));
+    eventually("the picture", || (effective() == waiting).then_some(()));
+    assert_eq!(changes(), [StatusState::Blocked(None)]);
+
+    // The program goes on while the link is down.
+    let away = |go: &Path| {
+        let tries = dial.dials.load(Ordering::Relaxed);
+        dial.cut.store(true, Ordering::Relaxed);
+        eventually("the break", || {
+            (dial.dials.load(Ordering::Relaxed) > tries).then_some(())
+        });
+        std::fs::write(go, "").unwrap();
+        let done = go.with_extension("done");
+        eventually("the flood", || done.exists().then_some(()));
+        let had = next.sessions.received(shown).unwrap();
+        dial.cut.store(false, Ordering::Relaxed);
+        // Live output follows the picture.
+        eventually("the way back", || {
+            (next.sessions.received(shown).unwrap() > had).then_some(())
+        });
+    };
+    away(&first);
+    assert_eq!(changes(), [], "the same picture");
+    assert_eq!(effective(), waiting);
+    away(&clear);
+    assert_eq!(changes(), [StatusState::Clear]);
+    assert_eq!(effective(), None);
 }
