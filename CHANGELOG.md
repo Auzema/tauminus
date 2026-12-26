@@ -15,8 +15,8 @@ and this project adheres to
   The terminal now answers the OSC 7501 status query Claude Code asks when it
   starts. A report is applied over a hook's, a question before any work (a
   folder trust prompt) leaves no result, and **Send text** stays refused while
-  a hook says the agent waits. A terminal that goes on without the app keeps
-  its status
+  a hook says the agent waits, until a later hook report or a later OSC 7501
+  `working`. A terminal that goes on without the app keeps its status
   ([#1181](https://github.com/KKloudTarus/tauminus/issues/1181)).
 - Terminals and agents go on when Tauminus quits, crashes or updates, on macOS
   and Linux ([ADR 0053](docs/adr/0053-session-holders.md)). They come back in
