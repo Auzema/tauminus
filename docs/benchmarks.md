@@ -40,8 +40,8 @@ harness setup and timing windows below.
   range from 5 to 25 s after completion. Follow the sampler windows in
   `bench_summary.py` before rounding. Compare the absolute post-round change.
   Keep the 30 s process tree RSS from `ci/idle.sh` on Linux and macOS and
-  mapped window latency on Linux. Retain all existing checks, including Linux
-  session load and any tracked misses. In mixed load use the timed flood
+  mapped window latency on Linux. Retain all existing checks and tracked
+  misses. In mixed load use the timed flood
   interval for parsed PTY and downloaded bytes per second, rendered FPS,
   maximum frame gap, idle and peak WebView RSS, input p50/p95/p99/max and
   each drop percentage (per-gap, missing, empty and stalled). Record their

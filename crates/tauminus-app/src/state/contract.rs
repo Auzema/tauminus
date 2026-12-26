@@ -239,6 +239,19 @@ fn select(project: &str, tab: &str) -> ProjectSelectionRecord {
     }
 }
 
+fn rows(
+    workspace: WorkspaceRecord,
+    tabs: Vec<TabRecord>,
+    pane_trees: Vec<(String, String)>,
+) -> WorkspaceSet {
+    WorkspaceSet {
+        workspace,
+        tabs,
+        pane_trees,
+        selections: vec![],
+    }
+}
+
 fn set(
     workspace_id: &str,
     tabs: Vec<TabRecord>,
@@ -271,11 +284,20 @@ fn session(id: &str) -> SessionRecord {
 /// When the store breaks the contract.
 pub async fn workspaces_round_trip(store: Arc<dyn StateStore>) {
     assert!(store.workspaces().await.unwrap().is_empty());
-    store.put_workspace(workspace("b", 1)).await.unwrap();
-    store.put_workspace(workspace("a", 2)).await.unwrap();
+    store
+        .save_workspace(rows(workspace("b", 1), vec![], vec![]))
+        .await
+        .unwrap();
+    store
+        .save_workspace(rows(workspace("a", 2), vec![], vec![]))
+        .await
+        .unwrap();
     let mut with_active = workspace("c", 0);
     with_active.active_tab = Some("t1".into());
-    store.put_workspace(with_active.clone()).await.unwrap();
+    store
+        .save_workspace(rows(with_active.clone(), vec![], vec![]))
+        .await
+        .unwrap();
     let ids: Vec<String> = store
         .workspaces()
         .await
@@ -288,7 +310,10 @@ pub async fn workspaces_round_trip(store: Arc<dyn StateStore>) {
 
     let mut renamed = workspace("b", 1);
     renamed.name = "Renamed".into();
-    store.put_workspace(renamed.clone()).await.unwrap();
+    store
+        .save_workspace(rows(renamed.clone(), vec![], vec![]))
+        .await
+        .unwrap();
     assert_eq!(store.workspaces().await.unwrap()[1], renamed);
     assert_eq!(store.workspaces().await.unwrap().len(), 3);
 
@@ -300,20 +325,23 @@ pub async fn workspaces_round_trip(store: Arc<dyn StateStore>) {
 /// # Panics
 /// When the store breaks the contract.
 pub async fn tabs_round_trip(store: Arc<dyn StateStore>) {
-    assert_eq!(
-        store.put_tab(tab("t1", "nope", 0)).await,
-        Err(StateError::Missing("workspace"))
-    );
-    store.put_workspace(workspace("w1", 0)).await.unwrap();
-    store.put_workspace(workspace("w2", 1)).await.unwrap();
-    store.put_tab(tab("t2", "w1", 1)).await.unwrap();
-    store.put_tab(tab("t1", "w1", 0)).await.unwrap();
+    store
+        .save_workspace(set(
+            "w1",
+            vec![tab("t2", "w1", 1), tab("t1", "w1", 0)],
+            vec![],
+        ))
+        .await
+        .unwrap();
     let mut bare = tab("t3", "w2", 0);
     bare.host_id = None;
     bare.project_id = None;
     bare.folder = None;
     bare.session_id = Some("s1".into());
-    store.put_tab(bare.clone()).await.unwrap();
+    store
+        .save_workspace(set("w2", vec![bare.clone()], vec![]))
+        .await
+        .unwrap();
 
     let first: Vec<String> = store
         .tabs("w1".into())
@@ -335,15 +363,18 @@ pub async fn tabs_round_trip(store: Arc<dyn StateStore>) {
 
     let mut moved = tab("t1", "w1", 5);
     moved.title = "Moved".into();
-    store.put_tab(moved.clone()).await.unwrap();
+    store
+        .save_workspace(set("w1", vec![moved.clone(), tab("t2", "w1", 1)], vec![]))
+        .await
+        .unwrap();
     assert_eq!(store.tabs("w1".into()).await.unwrap()[1], moved);
 
-    store.put_pane_tree("t1".into(), "{}".into()).await.unwrap();
-    assert!(store.delete_tab("t1".into()).await.unwrap());
-    assert!(!store.delete_tab("t1".into()).await.unwrap());
+    store
+        .save_workspace(set("w1", vec![tab("t2", "w1", 1)], vec![]))
+        .await
+        .unwrap();
     assert_eq!(store.pane_tree("t1".into()).await.unwrap(), None);
 
-    store.put_pane_tree("t2".into(), "{}".into()).await.unwrap();
     assert!(store.delete_workspace("w1".into()).await.unwrap());
     assert!(store.tabs("w1".into()).await.unwrap().is_empty());
     assert_eq!(store.pane_tree("t2".into()).await.unwrap(), None);
@@ -356,7 +387,7 @@ pub async fn replace_workspace_is_one_all_or_nothing_step(store: Arc<dyn StateSt
     let tabs = vec![tab("t1", "w1", 0), tab("t2", "w1", 1)];
     let trees = vec![("t2".to_string(), "{\"a\":1}".to_string())];
     store
-        .replace_workspace(workspace("w1", 3), tabs.clone(), trees)
+        .save_workspace(rows(workspace("w1", 3), tabs.clone(), trees))
         .await
         .unwrap();
     assert_eq!(store.workspaces().await.unwrap(), [workspace("w1", 3)]);
@@ -367,10 +398,12 @@ pub async fn replace_workspace_is_one_all_or_nothing_step(store: Arc<dyn StateSt
     );
 
     // A second replacement drops the old tabs and their trees.
-    store.put_workspace(workspace("w2", 0)).await.unwrap();
-    store.put_tab(tab("other", "w2", 0)).await.unwrap();
     store
-        .replace_workspace(workspace("w1", 4), vec![tab("t3", "w1", 0)], vec![])
+        .save_workspace(set("w2", vec![tab("other", "w2", 0)], vec![]))
+        .await
+        .unwrap();
+    store
+        .save_workspace(rows(workspace("w1", 4), vec![tab("t3", "w1", 0)], vec![]))
         .await
         .unwrap();
     let ids: Vec<String> = store
@@ -395,34 +428,38 @@ pub async fn replace_workspace_is_one_all_or_nothing_step(store: Arc<dyn StateSt
     );
     let refused = [
         store
-            .replace_workspace(workspace("w1", 9), vec![tab("x", "w2", 0)], vec![])
+            .save_workspace(rows(workspace("w1", 9), vec![tab("x", "w2", 0)], vec![]))
             .await,
         store
-            .replace_workspace(workspace("w1", 9), vec![tab("other", "w1", 0)], vec![])
+            .save_workspace(rows(
+                workspace("w1", 9),
+                vec![tab("other", "w1", 0)],
+                vec![],
+            ))
             .await,
         store
-            .replace_workspace(
+            .save_workspace(rows(
                 workspace("w1", 9),
                 vec![tab("d", "w1", 0), tab("d", "w1", 1)],
                 vec![],
-            )
+            ))
             .await,
         store
-            .replace_workspace(
+            .save_workspace(rows(
                 workspace("w1", 9),
                 vec![tab("d", "w1", 0)],
                 vec![("nope".into(), "{}".into())],
-            )
+            ))
             .await,
         store
-            .replace_workspace(
+            .save_workspace(rows(
                 workspace("w1", 9),
                 vec![tab("d", "w1", 0)],
                 vec![("d".into(), "x".repeat(MAX_PANE_TREE_BYTES + 1))],
-            )
+            ))
             .await,
         store
-            .replace_workspace(workspace(" ", 9), vec![], vec![])
+            .save_workspace(rows(workspace(" ", 9), vec![], vec![]))
             .await,
     ];
     for result in refused {
@@ -433,7 +470,7 @@ pub async fn replace_workspace_is_one_all_or_nothing_step(store: Arc<dyn StateSt
         .collect();
     assert!(matches!(
         store
-            .replace_workspace(workspace("w1", 9), too_many, vec![])
+            .save_workspace(rows(workspace("w1", 9), too_many, vec![]))
             .await,
         Err(StateError::Limit { max: MAX_TABS, .. })
     ));
@@ -449,18 +486,23 @@ pub async fn replace_workspace_is_one_all_or_nothing_step(store: Arc<dyn StateSt
 /// # Panics
 /// When the store breaks the contract.
 pub async fn replace_workspace_respects_the_workspace_bound(store: Arc<dyn StateStore>) {
-    store.put_workspace(workspace("w1", 0)).await.unwrap();
+    store
+        .save_workspace(rows(workspace("w1", 0), vec![], vec![]))
+        .await
+        .unwrap();
     for i in 0..MAX_WORKSPACES {
-        let _ = store.put_workspace(workspace(&format!("f{i:02}"), 0)).await;
+        let _ = store
+            .save_workspace(rows(workspace(&format!("f{i:02}"), 0), vec![], vec![]))
+            .await;
     }
     assert!(matches!(
         store
-            .replace_workspace(workspace("brand-new", 0), vec![], vec![])
+            .save_workspace(rows(workspace("brand-new", 0), vec![], vec![]))
             .await,
         Err(StateError::Limit { .. })
     ));
     store
-        .replace_workspace(workspace("w1", 1), vec![tab("t", "w1", 0)], vec![])
+        .save_workspace(rows(workspace("w1", 1), vec![tab("t", "w1", 0)], vec![]))
         .await
         .unwrap();
     assert_eq!(store.tabs("w1".into()).await.unwrap().len(), 1);
@@ -501,9 +543,9 @@ pub async fn project_selections_round_trip(store: Arc<dyn StateStore>) {
         store.project_selections("w1".into()).await.unwrap(),
         [select("alpha", "a1")]
     );
-    // replace_workspace keeps no selection.
+    // Saving without selections clears the previous selection.
     store
-        .replace_workspace(workspace("w1", 0), tabs.clone(), vec![])
+        .save_workspace(rows(workspace("w1", 0), tabs.clone(), vec![]))
         .await
         .unwrap();
     assert!(
@@ -570,18 +612,14 @@ pub async fn a_selection_follows_its_tab(store: Arc<dyn StateStore>) {
         .save_workspace(set("w1", tabs.clone(), all))
         .await
         .unwrap();
-    // A tab that keeps its project stays selected.
     store
-        .put_tab(in_project("a1", "w1", "alpha"))
+        .save_workspace(set(
+            "w1",
+            vec![tabs[0].clone(), in_project("b1", "w1", "alpha")],
+            vec![select("alpha", "a1")],
+        ))
         .await
         .unwrap();
-    // A tab that moves to another project is no longer selected in its old one.
-    store
-        .put_tab(in_project("b1", "w1", "alpha"))
-        .await
-        .unwrap();
-    // A tab that goes takes its selection along.
-    assert!(store.delete_tab("c1".into()).await.unwrap());
     assert_eq!(
         store.project_selections("w1".into()).await.unwrap(),
         [select("alpha", "a1")]
@@ -589,11 +627,11 @@ pub async fn a_selection_follows_its_tab(store: Arc<dyn StateStore>) {
     // A tab that moves to another workspace, in the same project, is no
     // longer selected in the one it left.
     store
-        .save_workspace(set("w2", vec![], vec![]))
+        .save_workspace(set("w1", vec![], vec![]))
         .await
         .unwrap();
     store
-        .put_tab(in_project("a1", "w2", "alpha"))
+        .save_workspace(set("w2", vec![in_project("a1", "w2", "alpha")], vec![]))
         .await
         .unwrap();
     assert_eq!(
@@ -725,23 +763,16 @@ pub async fn import_workspaces_is_one_all_or_nothing_step(store: Arc<dyn StateSt
 /// # Panics
 /// When the store breaks the contract.
 pub async fn pane_trees_round_trip(store: Arc<dyn StateStore>) {
-    assert_eq!(
-        store.put_pane_tree("t1".into(), "{}".into()).await,
-        Err(StateError::Missing("tab"))
-    );
-    store.put_workspace(workspace("w1", 0)).await.unwrap();
-    store.put_tab(tab("t1", "w1", 0)).await.unwrap();
+    let mut data = set("w1", vec![tab("t1", "w1", 0)], vec![]);
+    data.pane_trees.clear();
+    store.save_workspace(data.clone()).await.unwrap();
     assert_eq!(store.pane_tree("t1".into()).await.unwrap(), None);
     let tree = r#"{"split":"row","children":["ä","đ"]}"#.to_string();
-    store
-        .put_pane_tree("t1".into(), tree.clone())
-        .await
-        .unwrap();
+    data.pane_trees.push(("t1".into(), tree.clone()));
+    store.save_workspace(data.clone()).await.unwrap();
     assert_eq!(store.pane_tree("t1".into()).await.unwrap(), Some(tree));
-    store
-        .put_pane_tree("t1".into(), "{\"v\":2}".into())
-        .await
-        .unwrap();
+    data.pane_trees[0].1 = r#"{"v":2}"#.into();
+    store.save_workspace(data).await.unwrap();
     assert_eq!(
         store.pane_tree("t1".into()).await.unwrap().as_deref(),
         Some("{\"v\":2}")
@@ -913,9 +944,6 @@ pub async fn inventory_round_trip(store: Arc<dyn StateStore>) {
         .await
         .unwrap();
     assert_eq!(store.inventory("h1".into()).await.unwrap(), Some(second));
-    assert!(store.delete_inventory("h1".into()).await.unwrap());
-    assert!(!store.delete_inventory("h1".into()).await.unwrap());
-    assert_eq!(store.inventory("h1".into()).await.unwrap(), None);
 }
 
 fn recent(kind: &str, item: &str, used_ms: i64) -> RecentRecord {
@@ -971,38 +999,43 @@ pub async fn a_fresh_store_has_no_notice(store: Arc<dyn StateStore>) {
 pub async fn writes_over_a_bound_are_refused(store: Arc<dyn StateStore>) {
     for i in 0..MAX_WORKSPACES {
         store
-            .put_workspace(workspace(&format!("w{i:02}"), 0))
+            .save_workspace(rows(workspace(&format!("w{i:02}"), 0), vec![], vec![]))
             .await
             .unwrap();
     }
     assert!(matches!(
-        store.put_workspace(workspace("extra", 0)).await,
+        store
+            .save_workspace(rows(workspace("extra", 0), vec![], vec![]))
+            .await,
         Err(StateError::Limit {
             max: MAX_WORKSPACES,
             ..
         })
     ));
-    store.put_workspace(workspace("w00", 7)).await.unwrap();
+    store
+        .save_workspace(rows(workspace("w00", 7), vec![], vec![]))
+        .await
+        .unwrap();
     assert_eq!(store.workspaces().await.unwrap().len(), MAX_WORKSPACES);
 
-    for i in 0..MAX_TABS {
-        let ws = format!("w{:02}", i % MAX_WORKSPACES);
-        store.put_tab(tab(&format!("t{i}"), &ws, 0)).await.unwrap();
-    }
+    let tabs = (0..MAX_TABS)
+        .map(|i| tab(&format!("t{i}"), "w00", 0))
+        .collect();
+    let mut data = set("w00", tabs, vec![]);
+    store.save_workspace(data.clone()).await.unwrap();
     assert!(matches!(
-        store.put_tab(tab("extra", "w00", 0)).await,
+        store
+            .save_workspace(set("w01", vec![tab("extra", "w01", 0)], vec![]))
+            .await,
         Err(StateError::Limit { max: MAX_TABS, .. })
     ));
-    let mut replaced = tab("t0", "w00", 0);
-    replaced.title = "still allowed".into();
-    store.put_tab(replaced).await.unwrap();
+    data.tabs[0].title = "still allowed".into();
+    data.pane_trees[0].1 = "x".repeat(MAX_PANE_TREE_BYTES);
+    store.save_workspace(data.clone()).await.unwrap();
     assert_eq!(store.all_tabs().await.unwrap().len(), MAX_TABS);
-
-    let fits = "x".repeat(MAX_PANE_TREE_BYTES);
-    store.put_pane_tree("t0".into(), fits).await.unwrap();
-    let over = "x".repeat(MAX_PANE_TREE_BYTES + 1);
+    data.pane_trees[0].1.push('x');
     assert!(matches!(
-        store.put_pane_tree("t0".into(), over).await,
+        store.save_workspace(data).await,
         Err(StateError::Limit {
             max: MAX_PANE_TREE_BYTES,
             ..
@@ -1091,13 +1124,17 @@ pub async fn the_other_tables_refuse_rows_over_their_bounds(store: Arc<dyn State
 /// When the store breaks the contract.
 pub async fn empty_keys_are_refused(store: Arc<dyn StateStore>) {
     assert!(matches!(
-        store.put_workspace(workspace("", 0)).await,
+        store
+            .save_workspace(rows(workspace("", 0), vec![], vec![]))
+            .await,
         Err(StateError::Invalid { .. })
     ));
     for blank in [" ", "\t\n", "a\0b"] {
         assert!(
             matches!(
-                store.put_workspace(workspace(blank, 0)).await,
+                store
+                    .save_workspace(rows(workspace(blank, 0), vec![], vec![]))
+                    .await,
                 Err(StateError::Invalid { .. })
             ),
             "{blank:?}"
@@ -1130,7 +1167,6 @@ pub async fn oversized_lookup_keys_are_refused(store: Arc<dyn StateStore>) {
         |r: Result<(), StateError>| assert!(matches!(r, Err(StateError::Limit { .. })), "{r:?}");
     limit(store.tabs(long()).await.map(drop));
     limit(store.delete_workspace(long()).await.map(drop));
-    limit(store.delete_tab(long()).await.map(drop));
     limit(store.pane_tree(long()).await.map(drop));
     limit(store.setting(long()).await.map(drop));
     limit(store.delete_setting(long()).await.map(drop));
@@ -1139,7 +1175,6 @@ pub async fn oversized_lookup_keys_are_refused(store: Arc<dyn StateStore>) {
     limit(store.seen(long()).await.map(drop));
     limit(store.forget_seen(long()).await.map(drop));
     limit(store.inventory(long()).await.map(drop));
-    limit(store.delete_inventory(long()).await.map(drop));
     limit(store.delete_install_runs(long()).await.map(drop));
     limit(store.recents(long()).await.map(drop));
     limit(store.list_diff_notes(long()).await.map(drop));
@@ -1195,12 +1230,15 @@ pub async fn writes_apply_in_the_order_they_were_made(store: Arc<dyn StateStore>
 /// # Panics
 /// When the store breaks the contract.
 pub async fn concurrent_tasks_lose_no_update(store: Arc<dyn StateStore>) {
-    store.put_workspace(workspace("w1", 0)).await.unwrap();
     let mut tasks = Vec::new();
     for i in 0..32_u64 {
         let store = Arc::clone(&store);
         tasks.push(tokio::spawn(async move {
-            store.put_tab(tab(&format!("t{i}"), "w1", 0)).await.unwrap();
+            let ws = format!("w{i}");
+            store
+                .save_workspace(set(&ws, vec![tab(&format!("t{i}"), &ws, 0)], vec![]))
+                .await
+                .unwrap();
             store.note_seen("s".into(), i * 3 % 32).await.unwrap();
             store
                 .push_recent(recent("host", &format!("h{i}"), i64::try_from(i).unwrap()))
@@ -1215,7 +1253,7 @@ pub async fn concurrent_tasks_lose_no_update(store: Arc<dyn StateStore>) {
     for task in tasks {
         task.await.unwrap();
     }
-    assert_eq!(store.tabs("w1".into()).await.unwrap().len(), 32);
+    assert_eq!(store.all_tabs().await.unwrap().len(), 32);
     assert_eq!(store.seen("s".into()).await.unwrap(), Some(31));
     assert_eq!(store.recents("host".into()).await.unwrap().len(), 32);
     let settings = store.settings().await.unwrap();

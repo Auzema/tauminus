@@ -898,21 +898,6 @@ export function fakeProjects(options: FakeProjectsOptions = {}): FakeProjects {
       persist();
       return list();
     },
-    move: async (id, position) => {
-      const project = find(id);
-      const same = orderOf(project.host);
-      if (!Number.isInteger(position) || position < 0 || position >= same.length) {
-        fail(
-          "invalid_argument",
-          `position ${position} is past the ${same.length} projects on the host`,
-        );
-      }
-      const others = same.filter((p) => p !== project);
-      others.splice(position, 0, project);
-      stored = [...stored.filter((p) => p.host !== project.host), ...others];
-      persist();
-      return list();
-    },
     moveRelative: async (id, target: ProjectMoveTarget) => {
       const project = find(id);
       const same = orderOf(project.host);

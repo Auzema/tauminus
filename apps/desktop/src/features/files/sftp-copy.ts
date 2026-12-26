@@ -22,12 +22,6 @@ function handle(loc: Location): number {
   if (loc.session === undefined) throw new Error("Connect to browse this host.");
   return loc.session;
 }
-function copyFile(client: FilesClient, source: Location, dest: Location, replace: boolean) {
-  if (!source.host && !dest.host) return client.localCopy(source.path, dest.path);
-  if (!source.host) return client.upload(handle(dest), source.path, dest.path, replace);
-  if (!dest.host) return client.download(handle(source), source.path, dest.path, replace);
-  return client.copy(handle(source), source.path, handle(dest), dest.path, replace);
-}
 function canonical(path: string) {
   const normalized = (/^[a-z]:|^\\\\/i.test(path) ? path.replaceAll("\\", "/") : path).replace(
     /\/+$/,
@@ -165,39 +159,6 @@ async function planCopy(
     }
   }
   return plan;
-}
-
-export function copySelection(
-  client: FilesClient,
-  source: Location,
-  dest: Location,
-  entries: readonly Picked[],
-  replace: boolean,
-  ids: number[],
-  onDirectory?: () => void,
-): Promise<void> {
-  return copyRoots(
-    client,
-    entries.map((entry) => ({ source, entry })),
-    dest,
-    replace,
-    ids,
-    onDirectory,
-  );
-}
-
-async function copyRoots(
-  client: FilesClient,
-  roots: readonly CopySource[],
-  dest: Location,
-  replace: boolean,
-  ids: number[],
-  onDirectory?: () => void,
-) {
-  return withSelection(client, roots, dest, async (selected) => {
-    const plan = await planCopy(selected, roots, dest);
-    await queuePlan(selected, plan, dest, replace, ids, onDirectory);
-  });
 }
 
 export async function copyWithConflicts(
@@ -363,18 +324,17 @@ async function copyApproved(
     }
   }
   recordRoots([...queuedRoots.values()]);
-  await queuePlan(client, plan, dest, false, ids, onDirectory, copies, queuedRoots);
+  await queuePlan(client, plan, dest, ids, onDirectory, copies, queuedRoots);
 }
 
 async function queuePlan(
   client: FilesClient,
   plan: readonly PlannedEntry[],
   dest: Location,
-  replace: boolean,
   ids: number[],
-  onDirectory?: () => void,
-  choices?: ReadonlyMap<number, CopyDecision | null>,
-  roots?: ReadonlyMap<number, CopyRoot>,
+  onDirectory: () => void,
+  choices: ReadonlyMap<number, CopyDecision | null>,
+  roots: ReadonlyMap<number, CopyRoot>,
   wrapper?: number,
 ) {
   const directories: { id: number; start: number; depth: number }[] =
@@ -401,28 +361,26 @@ async function queuePlan(
       skippedDepth = Number.POSITIVE_INFINITY;
       // oxlint-disable-next-line no-await-in-loop -- close completed subtrees in postorder.
       await seal(depth);
-      const choice = choices?.get(index);
+      const choice = choices.get(index);
       if (choice === null) {
         skippedDepth = depth;
         continue;
       }
-      const root = roots?.get(index);
+      const root = roots.get(index);
       const name = choice?.name ?? root?.targetName ?? entry.name;
       const path = joinPath(source.path, entry.name);
       const into = parents[depth]!;
       const target = joinPath(into, name);
       if (entry.kind === "file") {
         // oxlint-disable-next-line no-await-in-loop -- queue each file in selection order.
-        const id = await (choices
-          ? client.copyFile({
-              from: source.host ? handle(source) : null,
-              path,
-              to: dest.host ? handle(dest) : null,
-              into,
-              name,
-              replace: choice?.replace ?? null,
-            })
-          : copyFile(client, { ...source, path }, { ...dest, path: into }, replace));
+        const id = await client.copyFile({
+          from: source.host ? handle(source) : null,
+          path,
+          to: dest.host ? handle(dest) : null,
+          into,
+          name,
+          replace: choice?.replace ?? null,
+        });
         ids.push(id);
         if (root) root.transfer = id;
         continue;
@@ -448,7 +406,7 @@ async function queuePlan(
         if (root) root.transfer = id;
         directories.push({ id, start: ids.length, depth });
       }
-      onDirectory?.();
+      onDirectory();
       parents[depth + 1] = workPath;
     }
     await seal(-1);
@@ -701,7 +659,6 @@ export async function restartGroup(
       selected,
       plan,
       { ...destination, path: work },
-      false,
       ids,
       created,
       new Map(),

@@ -137,3 +137,7 @@ hold: a host tagged `prod` is a visual cue only, and agents on
 every saved host run supervised (ADR 0038 amendment). The parts of
 "Order" still to come are tracked by the issues listed in
 [plan/epic.md](../plan/epic.md#release-v010-scope).
+
+Clarification (2026-12-26, #1038). The supervised default above no longer
+applies. Interactive starts on saved hosts use the CLI's approval settings.
+Full access remains local to This computer.

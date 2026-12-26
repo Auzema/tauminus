@@ -324,29 +324,6 @@ export class ProjectsStore {
   }
 
   /**
-   * Moves stored project `id` to 0-based `position` among its host's stored
-   * projects, serialized so rapid drags/keys stay ordered and supersede any
-   * older in-flight `load()`.
-   */
-  move(id: string, position: number): Promise<MoveOutcome | undefined> {
-    return this.#enqueueMove(async () => {
-      if (!this.#client) return undefined;
-      const before = this.#snapshot.projects.find((p) => p.id === id);
-      if (!before || before.home) return undefined;
-      const siblings = this.#storedOnHost(before.host);
-      const from = siblings.findIndex((p) => p.id === id);
-      if (from < 0 || from === position) return undefined;
-      const projects = await this.#client.move(id, position);
-      // Invalidate any older load that started before this move committed.
-      this.#loads += 1;
-      this.#set({ status: "ready", projects });
-      const updated = this.#storedOnHost(before.host);
-      const index = updated.findIndex((p) => p.id === id);
-      return index < 0 || index === from ? undefined : { index, total: updated.length };
-    });
-  }
-
-  /**
    * Moves stored project `id` before/after `targetId` (or after Home when
    * `targetId === null`), sending the anchor through IPC so the backend
    * resolves it under the same lock that commits sync updates.

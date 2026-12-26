@@ -757,11 +757,6 @@ impl Files {
         (self.inner.epoch << OWNER_ID_BITS) | (id & ((1 << OWNER_ID_BITS) - 1))
     }
 
-    /// What the queue reads from the settings now.
-    pub fn limits(&self) -> TransferLimits {
-        self.inner.lock().limits
-    }
-
     /// Applies the settings the queue reads (`files.concurrent` and
     /// `files.historyKeep`). A raised concurrency starts queued items at
     /// once; a lowered one stops nothing and holds the next item back until
@@ -780,6 +775,7 @@ impl Files {
     }
 
     /// Opens SFTP to `login`'s host, on its shared connection.
+    #[cfg(any(test, feature = "testing"))]
     pub async fn open(
         &self,
         login: &Login,
@@ -852,18 +848,8 @@ impl Files {
         self.inner.lock().sessions.remove(&id);
     }
 
-    /// Queue an editor download using its anchored project reader for local and SFTP files.
-    pub fn download_project(
-        &self,
-        files: Arc<crate::ProjectFiles>,
-        scope: crate::ProjectScope,
-        path: &str,
-        into: &Path,
-    ) -> Result<u64, FilesError> {
-        self.download_project_as(files, scope, path, into, None)
-    }
-
     /// Queue a local file under a chosen name, with interactive conflict handling.
+    #[cfg(any(test, feature = "testing"))]
     pub fn download_project_as(
         &self,
         files: Arc<crate::ProjectFiles>,
@@ -933,27 +919,6 @@ impl Files {
             format!("directory/{session}/{path}"),
             QueuedTarget::Directory(Some(handle)),
         )
-    }
-
-    /// Stages a directory and queues its publication on the original destination.
-    pub async fn stage_remote_directory(
-        &self,
-        session: u64,
-        source_sessions: &[u64],
-        name: &str,
-        path: &str,
-        mode: u32,
-        modified: Option<u64>,
-    ) -> Result<(u64, String), FilesError> {
-        self.stage_remote_directory_for_copy(
-            session,
-            source_sessions,
-            name,
-            path,
-            (mode, modified),
-            false,
-        )
-        .await
     }
 
     /// Stages a directory using the publication rule of the originating file copy.
@@ -1036,6 +1001,7 @@ impl Files {
     }
 
     /// Releases a directory whose dependency list was composed by a native caller.
+    #[cfg(any(test, feature = "testing"))]
     pub fn seal_directory(&self, id: u64, children: Vec<u64>) -> Result<(), FilesError> {
         self.seal(id, Some(children))
     }
@@ -1094,12 +1060,6 @@ impl Files {
     /// Whether the planner can still enqueue children under this queue row.
     pub fn unsealed_directory(&self, row: u64) -> bool {
         matches!(self.inner.lock().directories.get(&row), Some(None))
-    }
-
-    /// Abandon a retired planner's unsealed directories and their unfinished
-    /// work. Accepted seals retain their descendants even if their reply was lost.
-    pub fn cancel_unsealed_directories(&self, candidates: &[u64]) {
-        self.cancel_many(&self.retire_directory_admissions(candidates));
     }
 
     /// Close admission under the seal lock before scheduling asynchronous cleanup.
@@ -1186,6 +1146,7 @@ impl Files {
     /// Queues `remote` to be copied into the local folder `into`, under its
     /// own name once that is checked: a name the server chose never leaves
     /// the folder or hides what it is.
+    #[cfg(any(test, feature = "testing"))]
     pub fn download(
         &self,
         id: u64,
@@ -1193,19 +1154,7 @@ impl Files {
         into: &Path,
         overwrite: bool,
     ) -> Result<u64, FilesError> {
-        self.download_as(id, remote, into, overwrite, None)
-    }
-
-    /// Queue a download under a checked destination component.
-    pub fn download_as(
-        &self,
-        id: u64,
-        remote: &str,
-        into: &Path,
-        overwrite: bool,
-        name: Option<(&str, Option<FileVersion>)>,
-    ) -> Result<u64, FilesError> {
-        self.download_selected(id, remote, &into.into(), overwrite, name)
+        self.download_selected(id, remote, &into.into(), overwrite, None)
     }
 
     /// Queue a server file into the held native destination folder.
@@ -1269,6 +1218,7 @@ impl Files {
 
     /// Queues the local file `local` to be copied into the remote folder
     /// `into`, under its name. `state` keeps what a resume needs.
+    #[cfg(any(test, feature = "testing"))]
     pub fn upload(
         &self,
         id: u64,
@@ -1277,20 +1227,7 @@ impl Files {
         overwrite: bool,
         state: PathBuf,
     ) -> Result<u64, FilesError> {
-        self.upload_as(id, local, into, overwrite, state, None)
-    }
-
-    /// Queue an upload under a checked destination component.
-    pub fn upload_as(
-        &self,
-        id: u64,
-        local: &Path,
-        into: &str,
-        overwrite: bool,
-        state: PathBuf,
-        name: Option<(&str, Option<FileVersion>)>,
-    ) -> Result<u64, FilesError> {
-        self.upload_selected(id, &local.into(), into, overwrite, state, name)
+        self.upload_selected(id, &local.into(), into, overwrite, state, None)
     }
 
     /// An upload keeps its selected native parent and regular file across retries.
@@ -1364,6 +1301,7 @@ impl Files {
     /// # Errors
     /// [`FilesError::NoSession`], [`FilesError::Name`], [`FilesError::Busy`]
     /// or [`FilesError::TooManyTransfers`].
+    #[cfg(any(test, feature = "testing"))]
     pub fn copy(
         &self,
         source: u64,
@@ -1468,6 +1406,7 @@ impl Files {
     /// # Errors
     /// [`FilesError::NoTransfer`], [`FilesError::Transition`] or
     /// [`FilesError::Busy`] when another transfer took its target.
+    #[cfg(any(test, feature = "testing"))]
     pub fn resume(&self, transfer: u64) -> Result<(), FilesError> {
         self.requeue(transfer, TransferMachine::resume, None)
     }
@@ -1475,7 +1414,7 @@ impl Files {
     /// Resumes with authentication dialogs owned by the current view.
     ///
     /// # Errors
-    /// As [`Files::resume`].
+    /// A missing transfer, invalid transition or busy target.
     pub fn resume_with_prompter(
         &self,
         transfer: u64,
@@ -1488,7 +1427,8 @@ impl Files {
     /// transfers again, as the resume rules decide when it starts.
     ///
     /// # Errors
-    /// As [`Files::resume`].
+    /// A missing transfer, invalid transition or busy target.
+    #[cfg(any(test, feature = "testing"))]
     pub fn retry(&self, transfer: u64) -> Result<(), FilesError> {
         self.requeue(transfer, TransferMachine::retry, None)
     }
@@ -1496,7 +1436,7 @@ impl Files {
     /// Queues a failed transfer with authentication dialogs owned by the current view.
     ///
     /// # Errors
-    /// As [`Files::resume`].
+    /// A missing transfer, invalid transition or busy target.
     pub fn retry_with_prompter(
         &self,
         transfer: u64,

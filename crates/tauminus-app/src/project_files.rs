@@ -193,7 +193,7 @@ pub struct RangeOutcome {
     pub eof: bool,
 }
 
-/// Options for [`ProjectFiles::write`].
+/// Options for [`ProjectFiles::save`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WriteOptions {
     pub encoding: FileEncoding,
@@ -215,7 +215,7 @@ impl Default for WriteOptions {
     }
 }
 
-/// Result of [`ProjectFiles::write`].
+/// Result of [`ProjectFiles::save`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WriteOutcome {
     pub entry: FsEntry,
@@ -248,7 +248,7 @@ impl Baseline {
 /// What a save expects to find at its path.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Expected {
-    /// No check: the file tree's writes and `fs_write`.
+    /// No check for Save as, which never replaces a file.
     #[default]
     Anything,
     /// A file whose contents still match the baseline. A missing file is
@@ -959,6 +959,7 @@ impl ProjectFiles {
 
     /// Writes text to a file inside the project root via a staged file beside
     /// the target and atomic rename-over (ADR 0041).
+    #[cfg(any(test, feature = "testing"))]
     pub async fn write(
         &self,
         scope: &ProjectScope,
@@ -970,7 +971,7 @@ impl ProjectFiles {
             .await
     }
 
-    /// [`Self::write`] with the editor's checks (ADR 0041, the save table).
+    /// Writes text with the editor's checks (ADR 0041, the save table).
     /// `gate`, for an automatic save, runs before any I/O on the host and
     /// again once the staged file is complete. `expected` is compared with
     /// the file before staging and again just before the rename, each time

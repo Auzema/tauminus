@@ -286,7 +286,6 @@ it("opens the configured local folder and requires confirmation before queuing a
   expect(upload).not.toHaveBeenCalled();
   await confirm.getByRole("button", { name: "Cancel" }).click();
   expect(upload).not.toHaveBeenCalled();
-  settings.take(await prefs.set("files.confirmDuplicate", false));
   const existing = client.existingEntries.bind(client);
   const limited = vi.spyOn(client, "existingEntries").mockImplementation(async (...args) => {
     const entries = await existing(...args);

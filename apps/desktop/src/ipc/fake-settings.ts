@@ -264,15 +264,6 @@ export const BUILTIN_DEFINITIONS: readonly FakeDefinition[] = [
     device: false,
   },
   {
-    id: "files.confirmDuplicate",
-    group: "files",
-    kind: { type: "bool" },
-    default: true,
-    apply: "now",
-    host: false,
-    device: false,
-  },
-  {
     id: "files.destination",
     group: "files",
     kind: { type: "text", max: 4096 },

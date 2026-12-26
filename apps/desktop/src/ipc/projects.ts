@@ -135,8 +135,6 @@ export interface ProjectsClient {
   setPath(id: string, path: string): Promise<ProjectView[]>;
   /** Takes the project out of the list; nothing is deleted on the host. */
   remove(id: string): Promise<ProjectView[]>;
-  /** To `position` among the projects of its own host. */
-  move(id: string, position: number): Promise<ProjectView[]>;
   /** Relative to a sibling anchor or direction on its own host, resolved under the backend lock. */
   moveRelative(id: string, target: ProjectMoveTarget): Promise<ProjectMoveResult>;
   /** Whether the folder works now (or why not), and its Git root and branch. */
@@ -240,7 +238,6 @@ export const tauriProjects: ProjectsClient = {
   rename: (id, name) => unwrap(commands.projectRename(id, name)),
   setPath: (id, path) => unwrap(commands.projectSetPath(id, path)),
   remove: (id) => unwrap(commands.projectRemove(id)),
-  move: (id, position) => unwrap(commands.projectMove(id, position)),
   moveRelative: (id, target) => unwrap(commands.projectMoveRelative(id, target)),
   check: (id) => unwrap(commands.projectCheck(id)),
   forge: (id) => unwrap(commands.projectForge(id)),

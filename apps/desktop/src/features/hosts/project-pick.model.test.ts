@@ -28,7 +28,6 @@
 
 import { describe, expect, it } from "vitest";
 
-import { LISTING_KINDS, panelOf } from "./project-browser.ts";
 import {
   type Answer,
   type Effect,
@@ -626,19 +625,13 @@ function difference(node: Node): string | undefined {
   // I10: the browser's flags and the field's verdict do not contradict each
   // other when no check is scheduled or in flight.
   const contradiction = contradicts(node.state);
-  // The browser: a host known to be disconnected gives Reconnect in every
-  // listing state, never one whose only action is Try again.
-  const trapped = LISTING_KINDS.filter(
-    (kind) => node.state.dropped && panelOf(kind, true) !== "reconnect",
-  );
   if (
     model.text === actual.text &&
     model.shown === actual.shown &&
     model.add === actual.add &&
     wrongRows.length === 0 &&
     !enabledWhileOut &&
-    contradiction === undefined &&
-    trapped.length === 0
+    contradiction === undefined
   ) {
     return undefined;
   }
@@ -648,7 +641,6 @@ function difference(node: Node): string | undefined {
     `  shown           model ${model.shown} (${TEXT[model.shown]})   reducer ${actual.shown} (${TEXT[actual.shown]})`,
     `  Add enabled     model ${model.add}   reducer ${actual.add}${enabledWhileOut ? "   (a check for this edit is scheduled or in flight)" : ""}`,
     ...(contradiction ? [`  I10             ${contradiction}`] : []),
-    ...trapped.map((kind) => `  browser         listing state ${kind} does not offer Reconnect`),
     ...wrongRows.map(
       (row) =>
         `  row ${row.path}   model refused ${standing(m, same(row.path))}   rendered disabled ${row.disabled} reason ${JSON.stringify(row.reason)}`,

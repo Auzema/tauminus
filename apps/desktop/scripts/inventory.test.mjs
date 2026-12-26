@@ -184,3 +184,35 @@ void test("guide checks detect moved files and references in the wrong column", 
     /Missing test/,
   );
 });
+
+void test("rebuild dependency tables match the lockfiles", () => {
+  const root = path.dirname(docs);
+  const read = (file) => readFileSync(path.join(root, file), "utf8");
+  const architecture = read("docs/architecture.md");
+  const cargo = new Set();
+  for (const block of read("Cargo.lock").split("[[package]]").slice(1)) {
+    const name = /^name = "(.+)"$/mu.exec(block)?.[1];
+    const version = /^version = "(.+)"$/mu.exec(block)?.[1];
+    if (/^source = /mu.test(block)) cargo.add(`${name}@${version}`);
+  }
+
+  const pnpm = new Set();
+  for (const [, packages] of read("pnpm-lock.yaml").matchAll(/^packages:(.*?)^snapshots:/gmsu)) {
+    for (const [, pair] of packages.matchAll(/^  '?([^'\s]+@[^'\s]+)'?:/gmu)) pnpm.add(pair);
+  }
+
+  for (const [language, locked] of Object.entries({ Rust: cargo, JavaScript: pnpm })) {
+    const section = architecture
+      .split(`<summary>${language} packages (`)[1]
+      ?.split("</details>")[0];
+    assert.ok(section, `Missing ${language} inventory`);
+    const rows = Array.from(section.matchAll(/^\| `([^`]+)` \|/gmu), (match) => match[1]);
+    assert.equal(rows.length, Number(section.split(")")[0]), `${language} package count`);
+    assert.equal(new Set(rows).size, rows.length, `Duplicate ${language} row`);
+    assert.deepEqual(
+      rows.filter((pair) => !locked.has(pair)),
+      [],
+      `Unlocked ${language} packages`,
+    );
+  }
+});

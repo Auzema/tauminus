@@ -63,15 +63,6 @@ export interface FilesClient {
   /** Seal using the children already recorded by the native queue. */
   sealDirectory?(id: number): Promise<void>;
   pick(folder: boolean): Promise<string[]>;
-  localCopy(path: string, into: string): Promise<number>;
-  download(id: number, remote: string, into: string, overwrite: boolean): Promise<number>;
-  upload(id: number, local: string, into: string, overwrite: boolean): Promise<number>;
-  /**
-   * Queues a copy of `path` on the host of session `from` into `into` on
-   * the host of session `to`. The bytes stream through this machine and
-   * touch no file on it.
-   */
-  copy(from: number, path: string, to: number, into: string, overwrite: boolean): Promise<number>;
   copyFile(spec: SftpCopySpec): Promise<number>;
   resolve(
     transfer: number,
@@ -401,28 +392,6 @@ function filesClient(plan?: number): FilesClient {
       change.kind === "sealDirectory" ? sealDirectory(change.id) : localChange(change),
     sealDirectory,
     pick: (folder) => unwrap(commands.transferPick(folder)),
-    localCopy: (path, into) =>
-      selected(transferLocations(null, path, null, into), (p) =>
-        enqueue(p, (operation) => commands.transferLocal(path, into, p, operation)),
-      ),
-    download: (id, remote, into, overwrite) =>
-      selected(transferLocations(id, remote, null, into), (p) =>
-        enqueue(p, (operation) =>
-          commands.transferDownload(id, remote, into, overwrite, p, operation),
-        ),
-      ),
-    upload: (id, local, into, overwrite) =>
-      selected(transferLocations(null, local, id, into), (p) =>
-        enqueue(p, (operation) =>
-          commands.transferUpload(id, local, into, overwrite, p, operation),
-        ),
-      ),
-    copy: (from, path, to, into, overwrite) =>
-      selected(transferLocations(from, path, to, into), (p) =>
-        enqueue(p, (operation) =>
-          commands.transferCopy(from, path, to, into, overwrite, p, operation),
-        ),
-      ),
     copyFile: (spec) =>
       selected(transferLocations(spec.from, spec.path, spec.to, spec.into), (p) =>
         enqueue(p, (operation) => commands.transferSftpFile(spec, p, operation)),

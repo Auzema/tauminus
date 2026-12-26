@@ -6,7 +6,7 @@ import { tauriFiles, withFileAccess, type FilesClient } from "./files.ts";
 import { fakeFiles } from "./fake-files.ts";
 import { commands, type ChangeSpec } from "./bindings.ts";
 
-import { copySelection } from "../features/files/sftp-copy.ts";
+import { copyWithConflicts } from "../features/files/sftp-copy.ts";
 import { SessionCommandError } from "./sessions.ts";
 
 const requests = [{ session: null, paths: ["/notes"], access: "read" as const }];
@@ -234,7 +234,7 @@ it("retires a plan and reports an unconfirmed transfer when its receipt stays un
     const authorize = vi
       .spyOn(commands, "transferAuthorize")
       .mockResolvedValue({ status: "ok", data: 17 });
-    const queued = vi.spyOn(commands, "transferLocal").mockResolvedValue({
+    const queued = vi.spyOn(commands, "transferSftpFile").mockResolvedValue({
       status: "error",
       error: { code: "unconfirmed", message: "Lost native response" },
     });
@@ -242,7 +242,16 @@ it("retires a plan and reports an unconfirmed transfer when its receipt stays un
       .spyOn(commands, "transferReceipt")
       .mockResolvedValueOnce({ status: "ok", data: null })
       .mockResolvedValue({ status: "error", error: { code: "unavailable", message: "offline" } });
-    const outcome = tauriFiles.localCopy("/notes", "/dest").catch((cause: unknown) => cause);
+    const outcome = tauriFiles
+      .copyFile({
+        from: null,
+        path: "/notes",
+        to: null,
+        into: "/dest",
+        name: "notes",
+        replace: null,
+      })
+      .catch((cause: unknown) => cause);
     await vi.advanceTimersByTimeAsync(1500);
     expect(await outcome).toMatchObject({
       code: "unconfirmed",
@@ -284,24 +293,27 @@ describe("transfer operation receipts", () => {
           parent: "/src/folder",
           entries: [{ name: "notes", kind: "file", size: 1, modified: null, mode: null }],
         },
-      });
+      })
+      .mockResolvedValue({ status: "ok", data: { path: "/dst", parent: null, entries: [] } });
     const change = vi
       .spyOn(commands, "localChange")
       .mockResolvedValueOnce({ status: "ok", data: { id: 41, workPath: "/dst/.outer" } })
       .mockResolvedValueOnce({ status: "ok", data: { id: 42, workPath: "/dst/.inner" } })
       .mockResolvedValue({ status: "ok", data: null });
-    vi.spyOn(commands, "transferLocal").mockResolvedValue({ status: "ok", data: 43 });
+    vi.spyOn(commands, "transferSftpFile").mockResolvedValue({ status: "ok", data: 43 });
     vi.spyOn(commands, "transferReceipt").mockResolvedValue({ status: "ok", data: null });
     const ids: number[] = [];
     const slice = vi.spyOn(ids, "slice");
 
-    await copySelection(
+    await copyWithConflicts(
       tauriFiles,
-      { host: "", path: "/src" },
+      [{ source: { host: "", path: "/src" }, entry: { kind: "dir", name: "folder" } }],
       { host: "", path: "/dst" },
-      [{ kind: "dir", name: "folder" }],
-      false,
+      async () => undefined,
       ids,
+      () => {},
+      () => true,
+      () => {},
     );
 
     expect([...ids]).toEqual([41, 42, 43]);
@@ -316,7 +328,7 @@ describe("transfer operation receipts", () => {
     "retries a busy lookup and recovers the recorded %s outcome",
     async (kind) => {
       const client = tauriFiles.forPlan!(17);
-      const mutation = vi.spyOn(commands, "transferLocal").mockResolvedValue({
+      const mutation = vi.spyOn(commands, "transferSftpFile").mockResolvedValue({
         status: "error",
         error: { code: "unconfirmed", message: "lost reply" },
       });
@@ -331,7 +343,16 @@ describe("transfer operation receipts", () => {
               : { kind, error: { code: "busy", message: "transfer queue was full" } },
         })
         .mockResolvedValue({ status: "ok", data: null });
-      const result = client.localCopy("/notes", "/dest").catch((error: unknown) => error);
+      const result = client
+        .copyFile({
+          from: null,
+          path: "/notes",
+          to: null,
+          into: "/dest",
+          name: "notes",
+          replace: null,
+        })
+        .catch((error: unknown) => error);
       await vi.advanceTimersByTimeAsync(1500);
       const recordedError = expect.objectContaining({
         code: "busy",
@@ -451,15 +472,17 @@ it.each([
           }
           return { status: "ok", data: 17 };
         });
-      vi.spyOn(commands, "localList").mockResolvedValue({
-        status: "ok",
-        data: {
-          path: "/src/folder",
-          parent: "/src",
-          entries: [{ name: "child", kind: "file", size: 1, modified: null, mode: null }],
-        },
-      });
-      const enqueue = vi.spyOn(commands, "transferLocal").mockImplementation(async () => {
+      vi.spyOn(commands, "localList")
+        .mockResolvedValueOnce({
+          status: "ok",
+          data: {
+            path: "/src/folder",
+            parent: "/src",
+            entries: [{ name: "child", kind: "file", size: 1, modified: null, mode: null }],
+          },
+        })
+        .mockResolvedValue({ status: "ok", data: { path: "/dst", parent: null, entries: [] } });
+      const enqueue = vi.spyOn(commands, "transferSftpFile").mockImplementation(async () => {
         child = "running";
         return { status: "ok", data: 43 };
       });
@@ -489,13 +512,15 @@ it.each([
         .spyOn(commands, "transferCancelGroup")
         .mockRejectedValue(new Error("Cleanup unavailable"));
       const ids: number[] = [];
-      const outcome = copySelection(
+      const outcome = copyWithConflicts(
         tauriFiles,
-        { host: "", path: "/src" },
+        [{ source: { host: "", path: "/src" }, entry: { kind: "dir", name: "folder" } }],
         { host: "", path: "/dst" },
-        [{ kind: "dir", name: "folder" }],
-        false,
+        async () => undefined,
         ids,
+        () => {},
+        () => true,
+        () => {},
       ).then(
         () => "confirmed",
         (error: unknown) => (error instanceof SessionCommandError ? error.message : String(error)),

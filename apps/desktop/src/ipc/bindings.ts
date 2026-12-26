@@ -232,8 +232,6 @@ export const commands = {
 	 *  deleted there.
 	 */
 	projectRemove: (id: string) => typedError<ProjectView[], CommandError>(__TAURI_INVOKE("project_remove", { id })),
-	/**  Moves a project to `position` among the projects of its own host. */
-	projectMove: (id: string, position: number) => typedError<ProjectView[], CommandError>(__TAURI_INVOKE("project_move", { id, position })),
 	/**
 	 *  Moves a project relative to a sibling anchor or direction on its own host,
 	 *  resolved under the same project lock as sync saves so a concurrent sync
@@ -796,8 +794,6 @@ export const commands = {
 	transferAuthorize: (id: number | null, paths: string[], access: TransferAccess, plan: number | null) => typedError<number, CommandError>(__TAURI_INVOKE("transfer_authorize", { id, paths, access, plan })),
 	/**  Reads or acknowledges an existing enqueue receipt; this command never starts work. */
 	transferReceipt: (plan: number, operation: number, acknowledge: boolean) => typedError<{ kind: "file"; id: number } | { kind: "directory"; work: DirectoryWork } | { kind: "sealed" } | { kind: "failed"; error: CommandError } | null, CommandError>(__TAURI_INVOKE("transfer_receipt", { plan, operation, acknowledge })),
-	/**  Queues a local file through the same anchored reader used for project downloads. */
-	transferLocal: (path: string, into: string, plan: number, operation: number | null) => typedError<number, CommandError>(__TAURI_INVOKE("transfer_local", { path, into, plan, operation })),
 	/**  A folder on this machine. Links are listed as links, not followed. */
 	localList: (path: string) => typedError<Listing_Serialize, CommandError>(__TAURI_INVOKE("local_list", { path })),
 	/**  Checks candidate basenames using the destination's own lookup rules. */
@@ -806,15 +802,6 @@ export const commands = {
 	localEntry: (path: string) => typedError<EntryView_Serialize, CommandError>(__TAURI_INVOKE("local_entry", { path })),
 	/**  The user's home folder, where the local side starts. */
 	localHome: () => typedError<string, CommandError>(__TAURI_INVOKE("local_home")),
-	/**  Copies a remote file into a local folder under its checked name. */
-	transferDownload: (id: number, remote: string, into: string, overwrite: boolean, plan: number, operation: number | null) => typedError<number, CommandError>(__TAURI_INVOKE("transfer_download", { id, remote, into, overwrite, plan, operation })),
-	/**  Copies a local file into a remote folder under its name. */
-	transferUpload: (id: number, local: string, into: string, overwrite: boolean, plan: number, operation: number | null) => typedError<number, CommandError>(__TAURI_INVOKE("transfer_upload", { id, local, into, overwrite, plan, operation })),
-	/**
-	 *  Copies a file of one host into a folder of another (or the same) host.
-	 *  The bytes stream through this machine and touch no file on it.
-	 */
-	transferCopy: (from: number, path: string, to: number, into: string, overwrite: boolean, plan: number, operation: number | null) => typedError<number, CommandError>(__TAURI_INVOKE("transfer_copy", { from, path, to, into, overwrite, plan, operation })),
 	transferSftpFile: (spec: SftpCopySpec, plan: number, operation: number | null) => typedError<number, CommandError>(__TAURI_INVOKE("transfer_sftp_file", { spec, plan, operation })),
 	transferResolve: (id: number, revision: number, choice: ConflictChoiceSpec, prompts: Channel<PromptRequest>) => typedError<null, CommandError>(__TAURI_INVOKE("transfer_resolve", { id, revision, choice, prompts })),
 	transfersStatus: () => __TAURI_INVOKE<TransferView[]>("transfers_status"),
@@ -1037,9 +1024,9 @@ export const commands = {
 	inspectorMutate: (projectId: string, scope: InspectorReadScope, action: InspectorAction) => typedError<number, CommandError>(__TAURI_INVOKE("inspector_mutate", { projectId, scope, action })),
 	/**
 	 *  Saves editor text over the connection and root the file was read from,
-	 *  with the staged replace of `fs_write`. A scope that changed since the read
+	 *  using staged replacement. A scope that changed since the read
 	 *  is refused before any I/O, as for a read or a mutation. The text and its
-	 *  metadata arrive as `fs_write`'s do: a raw body and the
+	 *  metadata arrive as a raw body and the
 	 *  `x-tauminus-fs-write` header.
 	 * 
 	 *  With `expected`, the file is compared with it before staging and again
@@ -1098,30 +1085,6 @@ export const commands = {
 	inspectorLinkTarget: (projectId: string, path: string) => typedError<LinkTargetView, CommandError>(__TAURI_INVOKE("inspector_link_target", { projectId, path })),
 	/**  Lists one directory inside a project root, sorted folders-first. */
 	fsList: (projectId: string, path: string, liveOnly: boolean | null) => typedError<FsListingView, CommandError>(__TAURI_INVOKE("fs_list", { projectId, path, liveOnly })),
-	/**  Stats one path inside a project root. */
-	fsStat: (projectId: string, path: string, liveOnly: boolean | null) => typedError<FsEntryView, CommandError>(__TAURI_INVOKE("fs_stat", { projectId, path, liveOnly })),
-	/**
-	 *  Reads a file inside a project root. Editable text bytes stream over
-	 *  `on_data` as raw `ArrayBuffer` chunks, never as JSON.
-	 */
-	fsRead: (projectId: string, path: string, encoding: string | null, onData: Channel<ArrayBuffer>, liveOnly: boolean | null) => typedError<FsReadView, CommandError>(__TAURI_INVOKE("fs_read", { projectId, path, encoding, onData, liveOnly })),
-	/**
-	 *  Reads a bounded byte range of a read-only file up to 100 MiB and streams
-	 *  the raw bytes over `on_data` (`ArrayBuffer`).
-	 */
-	fsReadRange: (projectId: string, path: string, offset: number | null, length: number | null, onData: Channel<ArrayBuffer>, liveOnly: boolean | null) => typedError<FsRangeView, CommandError>(__TAURI_INVOKE("fs_read_range", { projectId, path, offset, length, onData, liveOnly })),
-	/**
-	 *  Writes UTF-8 LF text bytes received as a raw binary IPC request body
-	 *  (`ArrayBuffer` / `Uint8Array`, metadata in `x-tauminus-fs-write` header)
-	 *  via staged atomic replace.
-	 */
-	fsWrite: (request: TAURI_REQUEST) => typedError<FsWriteView, CommandError>(__TAURI_INVOKE("fs_write", { request })),
-	/**  Creates a new empty file or directory inside a project root. */
-	fsCreate: (projectId: string, path: string, kind: CreateKindSpec) => typedError<FsEntryView, CommandError>(__TAURI_INVOKE("fs_create", { projectId, path, kind })),
-	/**  Renames or moves an entry inside a project root. */
-	fsRename: (projectId: string, from: string, to: string, replace: boolean) => typedError<FsEntryView, CommandError>(__TAURI_INVOKE("fs_rename", { projectId, from, to, replace })),
-	/**  Copies a regular file inside a project root via staged atomic rename. */
-	fsCopy: (projectId: string, from: string, to: string, replace: boolean) => typedError<FsEntryView, CommandError>(__TAURI_INVOKE("fs_copy", { projectId, from, to, replace })),
 	gitStatus: (projectId: string, trigger: GitRefreshTriggerSpec, withCounts: boolean | null) => typedError<GitStatusView_Serialize, CommandError>(__TAURI_INVOKE("git_status", { projectId, trigger, withCounts })),
 	gitDiff: (projectId: string, path: string, scope: "head" | "tabHead" | "staged" | "unstaged" | null) => typedError<GitDiffView_Serialize, CommandError>(__TAURI_INVOKE("git_diff", { projectId, path, scope })),
 	gitDiffNotesList: (projectId: string) => typedError<DiffNoteView[], CommandError>(__TAURI_INVOKE("git_diff_notes_list", { projectId })),
@@ -2355,16 +2318,10 @@ export type FsReadView = { kind: "image"; entry: FsEntryView; mime: string; byte
  *  frontend can wait for all chunks without truncation.
  */
 byteLength: number | null } | 
-/**  Over 10 MiB and up to 100 MiB: fetch ranges via `fs_read_range`. */
+/**  Over 10 MiB and up to 100 MiB: fetch ranges via `inspector_read_range`. */
 { kind: "readOnlyRange"; entry: FsEntryView; rangeSize: number | null; encoding: string; encodingProvisional: boolean; bom: RangeBom } | 
 /**  Over 100 MiB, binary, private key, or non-regular file: metadata only. */
 { kind: "metadataOnly"; entry: FsEntryView; reason: MetadataReasonSpec } | { kind: "pdf"; entry: FsEntryView; byteLength: number | null };
-
-export type FsWriteView = {
-	entry: FsEntryView,
-	sha256: string,
-	bytesWritten: number | null,
-};
 
 /**  A command's kept output, as a history entry names it. */
 export type FullOutputSpec = {

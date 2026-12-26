@@ -1410,7 +1410,11 @@ mod tests {
             "existing".into(),
             csv::hosts("Name,Host\ndb,kept.example\nneighbor,two.example\n"),
         );
-        book_in(&dir).await.import(&other).await.unwrap();
+        book_in(&dir)
+            .await
+            .import_by(&other, Instant::now() + IMPORT_LIMIT)
+            .await
+            .unwrap();
         let done = apply(&import, &book, next.token, vec![1, 2]).await.unwrap();
         assert_eq!(done.result.added, 1);
         assert_eq!(done.result.skipped_count, 4);
@@ -1780,7 +1784,9 @@ mod tests {
             "other inventory".into(),
             csv::hosts("Name,Host\ndb,saved.example\nother,web.example\n"),
         );
-        book.import(&external).await.unwrap();
+        book.import_by(&external, Instant::now() + IMPORT_LIMIT)
+            .await
+            .unwrap();
         let done = apply(&import, &book, preview.token, vec![0, 2])
             .await
             .unwrap();

@@ -34,7 +34,7 @@ describe("the e2e projects.json stand-in", () => {
     const b = (await first.add({ host: null, path: "/work/b", name: "B" })).added;
     const deleted = (await first.add({ host: null, path: "/work/c", name: "Delete me" })).added;
     await first.rename(a.id, "Renamed");
-    await first.move(a.id, 1);
+    await first.moveRelative(a.id, { kind: "stepDown" });
     await first.remove(deleted.id);
     const expected = await first.list();
     const reopened = fakeProjects({ storage, folders });

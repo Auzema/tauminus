@@ -126,7 +126,7 @@ fn reads_a_command_and_its_modes_in_output_order() {
     // The shell's line editor turns bracketed paste on before any command.
     pane.output(b"\x1b]133;A\x07$ \x1b[?2004h");
     assert_eq!(drain(&mut queues), [Ok(INHERITED)]);
-    pane.submitted();
+    pane.submitted_lines(1);
     // The line editor lets go, the command starts and its program turns
     // its modes on; one chunk, in order, each kind once.
     pane.output(b"\x1b[?2004l\r\n\x1b]133;C\x07\x1b[?1049h\x1b[?2004h\x1b[>1u");
@@ -145,7 +145,7 @@ fn reads_a_command_and_its_modes_in_output_order() {
         [Ok(Evidence::PromptReturn), Ok(INHERITED)]
     );
     // A continuation prompt is no return.
-    pane.submitted();
+    pane.submitted_lines(1);
     pane.output(b"\x1b]133;A;k=s\x07> ");
     assert_eq!(drain(&mut queues), [Ok(Evidence::Submit)]);
 }
@@ -161,8 +161,8 @@ fn a_return_is_one_event_and_without_c_a_typed_ahead_return_is_not_sent() {
     let without_c = pane(&feed, &mut queues, 1);
     without_c.output(b"\x1b]133;A\x07$ ");
     // A second line typed ahead while the first runs.
-    without_c.submitted();
-    without_c.submitted();
+    without_c.submitted_lines(1);
+    without_c.submitted_lines(1);
     without_c.output(b"\x1b]133;D;0\x07");
     without_c.output(b"\x1b]133;A\x07$ ");
     assert_eq!(
@@ -179,8 +179,8 @@ fn a_return_is_one_event_and_without_c_a_typed_ahead_return_is_not_sent() {
 
     let with_c = pane(&feed, &mut queues, 2);
     with_c.output(b"\x1b]133;A\x07$ ");
-    with_c.submitted();
-    with_c.submitted();
+    with_c.submitted_lines(1);
+    with_c.submitted_lines(1);
     for _ in 0..2 {
         with_c.output(b"\x1b]133;C\x07");
         with_c.output(b"\x1b]133;D;0\x07\x1b]133;A\x07$ ");
@@ -202,7 +202,7 @@ fn a_return_is_one_event_and_without_c_a_typed_ahead_return_is_not_sent() {
 fn a_mark_split_across_chunks_is_read_once() {
     let (_hub, feed, mut queues) = passive(64);
     let pane = pane(&feed, &mut queues, 1);
-    pane.submitted();
+    pane.submitted_lines(1);
     for chunk in [&b"\x1b]13"[..], b"3;C\x07\x1b[?10", b"49h"] {
         pane.output(chunk);
     }
@@ -217,7 +217,7 @@ fn a_shell_without_marks_makes_every_switch_after_a_submit_fresh() {
     let (_hub, feed, mut queues) = passive(64);
     let pane = pane(&feed, &mut queues, 1);
     pane.output(b"PS> \x1b[?2004h");
-    pane.submitted();
+    pane.submitted_lines(1);
     pane.output(b"\x1b[?2004l\x1b[?2004h");
     assert_eq!(
         drain(&mut queues),
@@ -229,7 +229,7 @@ fn a_shell_without_marks_makes_every_switch_after_a_submit_fresh() {
 fn a_full_queue_drops_the_evidence_and_resyncs() {
     let (_hub, feed, mut queues) = passive(2);
     let pane = pane(&feed, &mut queues, 1);
-    pane.submitted();
+    pane.submitted_lines(1);
     pane.output(b"\x1b]133;C\x07\x1b[?1049h");
     // The edge did not fit; nor does anything after it.
     pane.output(b"\x1b]133;D\x07");
@@ -239,7 +239,7 @@ fn a_full_queue_drops_the_evidence_and_resyncs() {
     );
     // With room again, a resync goes first. The command it lost the edge
     // of has ended, so nothing interactive runs.
-    pane.submitted();
+    pane.submitted_lines(1);
     assert_eq!(drain(&mut queues), [Err(false), Ok(Evidence::Submit)]);
 
     // A resync stands for a mode edge that was waiting for room.
@@ -255,7 +255,7 @@ fn a_gone_observer_costs_the_session_nothing() {
     let (_hub, feed, mut queues) = passive(1);
     let pane = pane(&feed, &mut queues, 1);
     drop(queues);
-    pane.submitted();
+    pane.submitted_lines(1);
     pane.output(b"\x1b]133;C\x07\x1b[?1049h");
     feed.ended(session(1), SessionKind::Local);
 }
@@ -311,12 +311,12 @@ fn a_resync_never_counts_the_shells_own_modes() {
     let (_hub, feed, mut queues) = passive(2);
     let pane = pane(&feed, &mut queues, 1);
     pane.output(b"\x1b]133;A\x07$ \x1b[?2004h");
-    pane.submitted();
+    pane.submitted_lines(1);
     // Full: a command runs and the prompt comes back, all lost.
     pane.output(b"\x1b[?2004l\r\n\x1b]133;C\x07hi\r\n\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b[?2004h");
     assert_eq!(drain(&mut queues), [Ok(INHERITED), Ok(Evidence::Submit)]);
     // Only the line editor's bracketed paste is on: not interactive.
-    pane.submitted();
+    pane.submitted_lines(1);
     assert_eq!(drain(&mut queues), [Err(false), Ok(Evidence::Submit)]);
 }
 
@@ -324,7 +324,7 @@ fn a_resync_never_counts_the_shells_own_modes() {
 fn a_mode_one_command_left_on_is_fresh_for_the_next() {
     let (_hub, feed, mut queues) = passive(64);
     let pane = pane(&feed, &mut queues, 1);
-    pane.submitted();
+    pane.submitted_lines(1);
     pane.output(b"\x1b]133;C\x07\x1b[?2004h");
     // Killed hard: bracketed paste stays on through the prompt.
     pane.output(b"\x1b]133;D;137\x07\x1b]133;A\x07$ ");
@@ -337,7 +337,7 @@ fn a_mode_one_command_left_on_is_fresh_for_the_next() {
             Ok(Evidence::PromptReturn)
         ]
     );
-    pane.submitted();
+    pane.submitted_lines(1);
     pane.output(b"\x1b]133;C\x07\x1b[?2004h");
     // A TUI that switches it on again as it redraws gives no more.
     pane.output(b"\x1b[?2004h\x1b[?2004h");
@@ -376,7 +376,7 @@ fn recorded_clis_show_fresh_mode_edges() {
             + 2;
         pane.output(&bytes[..line]);
         assert_eq!(drain(&mut queues), [], "{name}: the prompt");
-        pane.submitted();
+        pane.submitted_lines(1);
         for chunk in bytes[line..].chunks(4096) {
             pane.output(chunk);
         }
@@ -427,7 +427,7 @@ fn only_root_status_reports_go_on_and_without_their_text() {
 fn a_report_with_no_room_waits_without_a_resync() {
     let (_hub, feed, mut queues) = passive(1);
     let pane = pane(&feed, &mut queues, 1);
-    pane.submitted();
+    pane.submitted_lines(1);
     // Full with the submit.
     pane.output(b"\x1b]7501;state=working:app=codex\x1b\\");
     pane.output(b"\x1b]7501;state=blocked:app=codex\x1b\\");
@@ -460,7 +460,7 @@ fn one_chunk_of_every_kind_reads_the_same_split_anywhere() {
     let read = |cuts: &[usize]| {
         let (_hub, feed, mut queues) = passive(64);
         let pane = pane(&feed, &mut queues, 1);
-        pane.submitted();
+        pane.submitted_lines(1);
         let mut from = 0;
         for &cut in cuts.iter().chain([bytes.len()].iter()) {
             pane.output(&bytes[from..cut]);

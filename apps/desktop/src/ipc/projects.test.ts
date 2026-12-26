@@ -28,7 +28,7 @@ vi.mock("./bindings.ts", () => {
       projectRename: record("projectRename"),
       projectSetPath: record("projectSetPath"),
       projectRemove: record("projectRemove"),
-      projectMove: record("projectMove"),
+      projectMoveRelative: record("projectMoveRelative"),
       projectOpenFolder: record("projectOpenFolder"),
       projectCheck: record("projectCheck"),
       projectBrowse: record("projectBrowse"),
@@ -64,7 +64,7 @@ describe("tauriProjects", () => {
     await tauriProjects.rename("p1", "api");
     await tauriProjects.setPath("p1", "/srv/web");
     await tauriProjects.remove("p1");
-    await tauriProjects.move("p1", 2);
+    await tauriProjects.moveRelative("p1", { kind: "stepUp" });
     await tauriProjects.openFolder("p1");
     await tauriProjects.check("p1");
     await tauriProjects.browse("web", null);
@@ -77,7 +77,7 @@ describe("tauriProjects", () => {
       ["projectRename", ["p1", "api"]],
       ["projectSetPath", ["p1", "/srv/web"]],
       ["projectRemove", ["p1"]],
-      ["projectMove", ["p1", 2]],
+      ["projectMoveRelative", ["p1", { kind: "stepUp" }]],
       ["projectOpenFolder", ["p1"]],
       ["projectCheck", ["p1"]],
       ["projectBrowse", ["web", null]],
@@ -292,16 +292,20 @@ describe("fakeProjects", () => {
     const { client } = rig();
     const a = await client.add({ host: "web", path: "/srv/api", name: "a" });
     const b = await client.add({ host: "web", path: "/srv/web", name: "b" });
-    await client.add({ host: "web", path: "/srv/docs", name: "c" });
+    const c = await client.add({ host: "web", path: "/srv/docs", name: "c" });
     await client.add({ host: "db", path: "/srv/api", name: "x" });
     await client.add({ path: "/srv/api", name: "local" });
-    const moved = await client.move(a.added.id, 2);
+    const { projects: moved } = await client.moveRelative(a.added.id, {
+      kind: "after",
+      id: c.added.id,
+    });
     expect(names(moved)).toEqual(["Home", "local", "x", "b", "c", "a"]);
     expect(moved.filter((p) => p.host === "web").map((p) => p.order)).toEqual([0, 1, 2]);
-    const first = await client.move(b.added.id, 0);
+    const { projects: first } = await client.moveRelative(b.added.id, { kind: "stepUp" });
     expect(names(first)).toEqual(["Home", "local", "x", "b", "c", "a"]);
-    expect((await failure(client.move(b.added.id, 3))).code).toBe("invalid_argument");
-    expect((await failure(client.move("home", 0))).code).toBe("not_allowed");
+    expect((await failure(client.moveRelative("home", { kind: "stepUp" }))).code).toBe(
+      "not_allowed",
+    );
     expect((await failure(client.remove("home"))).code).toBe("not_allowed");
     expect((await failure(client.rename("home", "x"))).code).toBe("not_allowed");
     expect((await failure(client.setPath("home", "/tmp"))).code).toBe("not_allowed");

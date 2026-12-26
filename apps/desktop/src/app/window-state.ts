@@ -96,8 +96,6 @@ export interface WindowState {
     | undefined;
   /** The saved host whose delete question is open (spec 4.1-R6). */
   deletingHost?: string | undefined;
-  /** The guard helper dialog, on this saved host: Install helper or Update helper. */
-  guardHelper?: string | undefined;
   workspaceAction?: WorkspaceAction | undefined;
   restorePath?: { project: ProjectView; pane: PaneId } | undefined;
   needsInputOpen: boolean;

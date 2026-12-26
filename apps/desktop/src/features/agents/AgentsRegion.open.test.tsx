@@ -879,7 +879,7 @@ describe("opening a plain agent's row", () => {
     await expectName("Review parser");
   });
 
-  it("distinguishes plain agents with the same title and keeps their names when tabs merge", async () => {
+  it("distinguishes plain agents with the same title and keeps their names across focus changes", async () => {
     const { app } = await setup({ agents: fakeAgents });
     expect(app.tabs.openPlainAgent(startRequest, "claude", "This computer").ok).toBe(true);
     const firstTab = app.workspace.activeTab!.id;
@@ -911,14 +911,13 @@ describe("opening a plain agent's row", () => {
     app.workspace.renameTab(firstTab, "Release work");
     app.workspace.terminal(second)!.terminal.write("\u001b]0;Review parser\u0007");
     await expect.element(rowButton(/^Review parser\./u)).toBeVisible();
-    expect(app.workspace.mergeTab(secondTab, firstTab, "row").ok).toBe(true);
     await rowButton(/^Release work\./u).click();
     expect(app.workspace.activeTab?.focused).toBe(first);
     await rowButton(/^Review parser\./u).click();
     expect(app.workspace.activeTab?.focused).toBe(second);
   });
 
-  it("renames the moved agent when it is the only pane left in a shell tab", async () => {
+  it("renames the agent when it is the only pane left after closing a shell", async () => {
     const { app } = await setup({ agents: fakeAgents });
     const shell = app.workspace.activeTab!;
     expect(app.tabs.openPlainAgent(startRequest, "claude", "This computer").ok).toBe(true);
@@ -929,15 +928,12 @@ describe("opening a plain agent's row", () => {
     if (spec.kind !== "plain-agent" || !spec.key) throw new Error("missing plain agent key");
     fakeAgents.report(spec.key, { activity: "needsInput", inputKind: "permission" });
 
-    app.workspace.renameTab(shell.id, "Shell work");
-    await page.getByRole("tab", { name: "Shell work", exact: true }).click();
-    expect(app.workspace.mergeTab(agentTab, shell.id, "row").ok).toBe(true);
-    await expect.poll(() => app.workspace.activeTab!.id).toBe(shell.id);
-    app.workspace.focusPane(shell.focused);
+    expect(app.workspace.split("row", app.workspace.terminal(shell.focused)!.spec).ok).toBe(true);
+    app.workspace.renameTab(agentTab, "Shell work");
     expect(app.commands.run("pane.close").status).toBe("ran");
     await page.getByRole("dialog").getByRole("button", { name: "End process" }).click();
     await expect.poll(() => paneIds(app.workspace.activeTab!.root)).toEqual([pane]);
-    await expect.element(rowButton(/^claude\./u)).toBeVisible();
+    await expect.element(rowButton(/^Shell work\./u)).toBeVisible();
 
     await page.getByRole("button", { name: "More actions for Shell work" }).click();
     await page.getByRole("menuitem", { name: "Rename Tab…" }).click();
