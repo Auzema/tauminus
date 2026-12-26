@@ -595,9 +595,6 @@ export class TerminalController {
   readonly #specListeners = new Set<Listener>();
   /** Settles once this terminal's session is closed; at once when it had none. */
   closed: Promise<void> = Promise.resolve();
-  #openGate: Promise<unknown> | undefined;
-  /** The close this terminal waited for before it opened, whether it has opened or not. */
-  #heldUntil: Promise<unknown> | undefined;
   /** The open in flight, settled once it ended and, if it was stale, was closed. */
   #inflight: Promise<unknown> | undefined;
   #stopLink: (() => void) | undefined;
@@ -1716,16 +1713,6 @@ export class TerminalController {
       });
       void opening.then(finish, finish);
     });
-  }
-
-  /**
-   * Holds the first open of this terminal until `until` settles. Called
-   * right after it was made, by the pane that takes the place of one whose
-   * session must close first.
-   */
-  holdOpenUntil(until: Promise<unknown>): void {
-    this.#openGate = until.catch(() => undefined);
-    this.#heldUntil = this.#openGate;
   }
 
   /** Cancels the supervised host's current reconnect. */
@@ -4293,10 +4280,6 @@ export class TerminalController {
     if (this.#session) this.#zmodem?.dismiss(this.#session.id);
     const closing = (this.#session ?? this.#ended)?.close().catch(ignoreEndedSession);
     this.#ended = undefined;
-    // Everything this terminal still owes the session limit: the close it
-    // waited for before it opened, an open in flight that will be closed, and
-    // its own session's close. A replacement waits for all of them, so a
-    // chain of switches never reserves before the oldest permit is back.
     // A session it was made for and has yet to show ends with its tab as well.
     // One that only may still run does not: nobody was asked, and the next
     // page opens a tab for it.
@@ -4310,9 +4293,7 @@ export class TerminalController {
               ignoreEndedSession(error);
             }),
           );
-    this.closed = Promise.all([this.#heldUntil, this.#inflight, closing, ending]).then(
-      () => undefined,
-    );
+    this.closed = Promise.all([this.#inflight, closing, ending]).then(() => undefined);
     this.#session = undefined;
     this.#settleOpened?.(undefined);
     this.terminal.dispose();
@@ -4402,10 +4383,6 @@ export class TerminalController {
     this.#finalOutput = undefined;
     this.#exitAfterReplay = undefined;
     this.#awaySince = undefined;
-    // A pane that took the place of another waits for that one's session to
-    // close first, so the two never hold the session limit at once.
-    const gate = this.#openGate;
-    this.#openGate = undefined;
     const trial = this.#folderTrial;
     const checkFolder =
       trial || (this.#spec.kind === "local" && this.#spec.folder !== undefined)
@@ -4418,12 +4395,9 @@ export class TerminalController {
     /** A new session, not one that ran already. */
     let starts = adopt === undefined;
     const sessions: Pick<SessionClient, "open"> =
-      gate || checkFolder || adopt !== undefined
+      checkFolder || adopt !== undefined
         ? {
             open: async (...args) => {
-              await gate;
-              // Gone while it waited: nothing is opened, so nothing is left
-              // to close for the pane that took this one's place.
               if (!current()) throw new Error("the pane was replaced before it opened");
               if (adopt !== undefined) {
                 const running = await this.#attachTo(adopt, args[2]);

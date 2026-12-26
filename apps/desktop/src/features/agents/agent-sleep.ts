@@ -22,7 +22,7 @@ interface Seen {
  * chosen time, and resumes its conversation in the same place when its pane
  * comes on screen again. Reads the panes again on every change of the
  * layout, the window, the settings, the Agents list or an agent pane, and
- * keeps one timer for the earliest pane due. O(P) per check, P <= 64.
+ * keeps one timer for the earliest pane due. O(P) per check for P panes.
  */
 export class AgentSleep {
   readonly #app: Workbench;

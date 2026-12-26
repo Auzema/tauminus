@@ -196,7 +196,6 @@ impl OutputSink for RecordingSink {
 
 fn config() -> SessionConfig {
     SessionConfig {
-        max_sessions: 8,
         flush_bytes: 1024,
         flush_interval: Duration::from_millis(8),
         watermarks: Watermarks::default(),
@@ -1493,51 +1492,28 @@ async fn operations_on_unknown_session_return_not_found() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_sixty_fifth_session_is_refused_with_a_reason() {
-    let h = Harness::new(SessionConfig::default());
-    let remotes: Vec<_> = (0..64).map(|_| h.open_ok()).collect();
-    let refused = h.open().expect_err("the 65th open is refused");
-    assert_eq!(refused.to_string(), "cannot open more than 64 sessions");
-    drop(remotes);
+async fn opens_65_sessions_and_refuses_a_duplicate_id() {
+    let h = Harness::new(config());
+    let open: Vec<_> = (0..65).map(|_| h.open_ok()).collect();
+    assert_eq!(h.sessions.list().len(), 65);
+    let id = open[64].0;
+    assert!(matches!(h.sessions.reserve_as(id), Err(SessionError::Here(other)) if other == id));
 }
 
 #[tokio::test(start_paused = true)]
-async fn session_limit_is_enforced_until_a_session_ends() {
-    let h = Harness::new(SessionConfig {
-        max_sessions: 1,
-        ..config()
-    });
-    let (_, remote) = h.open_ok();
-    assert!(matches!(
-        h.open(),
-        Err(SessionError::LimitReached { max: 1 })
-    ));
-    assert_eq!(
-        h.launcher.launches.load(Ordering::Relaxed),
-        1,
-        "a full table must not start a process"
-    );
-
-    remote
-        .events
-        .send(TerminalEvent::Exited { code: Some(0) })
-        .await
-        .unwrap();
-    settle().await;
-    h.open_ok();
-}
-
-#[tokio::test(start_paused = true)]
-async fn failed_launch_reports_error_and_frees_the_slot() {
-    let h = Harness::new(SessionConfig {
-        max_sessions: 1,
-        ..config()
-    });
+async fn failed_launch_leaves_only_the_previous_session() {
+    let h = Harness::new(config());
+    let (id, mut remote) = h.open_ok();
     h.launcher.fail_next.store(true, Ordering::Relaxed);
     assert!(matches!(
         h.open(),
         Err(SessionError::Launch(LaunchError::Spawn { .. }))
     ));
+    assert_eq!(h.sessions.list().len(), 1);
+    h.sessions.write(id, b"ok".to_vec()).await.unwrap();
+    remote
+        .expect_inputs(&[TerminalInput::Data(b"ok".to_vec())])
+        .await;
     h.open_ok();
 }
 
@@ -1590,11 +1566,10 @@ async fn unacknowledged_output_pauses_reading_until_view_catches_up() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn closing_a_paused_session_terminates_it_and_frees_the_slot() {
+async fn closing_a_paused_session_terminates_it() {
     let h = Harness::with_launcher(
         FakeLauncher::with_event_capacity(2),
         SessionConfig {
-            max_sessions: 1,
             flush_bytes: 4,
             watermarks: Watermarks::new(8, 4).unwrap(),
             ..config()
@@ -1674,18 +1649,10 @@ async fn close_terminates_and_still_delivers_the_exit() {
 
 #[tokio::test(start_paused = true)]
 async fn closed_stream_that_never_exits_is_released_after_the_grace_period() {
-    let h = Harness::new(SessionConfig {
-        max_sessions: 1,
-        ..config()
-    });
+    let h = Harness::new(config());
     let (id, remote) = h.open_ok();
     h.sessions.close(id).unwrap();
     settle().await;
-    assert!(
-        matches!(h.open(), Err(SessionError::LimitReached { .. })),
-        "still within grace"
-    );
-
     assert_eq!(remote.kills(), 0, "kill waits for the grace period");
 
     tokio::time::sleep(Duration::from_millis(2100)).await;
@@ -3828,87 +3795,20 @@ mod live_sz {
     }
 }
 
-/// A stream whose pump ends only `delay` after it was told to stop, as a
-/// connection that takes a moment to wind down.
-fn slow_ending_stream(delay: Duration) -> (TerminalStream, mpsc::Sender<TerminalEvent>) {
-    struct Slow(Mutex<Option<mpsc::Sender<TerminalEvent>>>, Duration);
-    impl Terminator for Slow {
-        fn terminate(&self) {
-            let held = lock(&self.0).take();
-            let delay = self.1;
-            tokio::spawn(async move {
-                tokio::time::sleep(delay).await;
-                drop(held);
-            });
-        }
-    }
-    let (events_tx, events_rx) = mpsc::channel(8);
-    let (input, _input_rx) = mpsc::channel(8);
-    let keep = events_tx.clone();
-    (
-        TerminalStream {
-            input,
-            events: events_rx,
-            terminator: Box::new(Slow(Mutex::new(Some(events_tx)), delay)),
-        },
-        keep,
-    )
-}
-
-/// A manager with all 64 permits held by sessions that end 150 ms after they
-/// are closed.
-fn full_of_slow_sessions() -> (
-    SessionManager,
-    Vec<SessionId>,
-    Vec<mpsc::Sender<TerminalEvent>>,
-) {
-    let sessions = SessionManager::new(SessionConfig {
-        max_sessions: 64,
-        ..SessionConfig::default()
-    });
-    let mut keep = Vec::new();
-    let mut ids = Vec::new();
-    for _ in 0..64 {
-        let (stream, held) = slow_ending_stream(Duration::from_millis(150));
-        keep.push(held);
-        let slot = sessions.reserve().unwrap();
-        ids.push(sessions.attach(
-            slot,
-            stream,
-            RecordingSink::default(),
-            SessionMeta::of(tauminus_domain::SessionKind::Ssh),
-        ));
-    }
-    assert!(matches!(
-        sessions.reserve(),
-        Err(SessionError::LimitReached { .. })
-    ));
-    (sessions, ids, keep)
-}
-
-#[tokio::test]
-async fn a_close_that_only_signals_leaves_the_permit_held_while_the_pump_winds_down() {
-    let (sessions, ids, _keep) = full_of_slow_sessions();
-    sessions.close(ids[0]).unwrap();
-    // The replacement meets the limit: this is the race the wait removes.
-    assert!(matches!(
-        sessions.reserve(),
-        Err(SessionError::LimitReached { .. })
-    ));
-}
-
-#[tokio::test]
-async fn a_replacement_at_the_limit_reserves_once_the_close_that_waited_returns() {
-    let (sessions, ids, _keep) = full_of_slow_sessions();
-    sessions.close_and_wait(ids[0]).await.unwrap();
-    // Its permit is back by the time the close returns, with the pump delayed.
-    let held = sessions.reserve().unwrap();
-    // And only one: the others are still held.
-    assert!(matches!(
-        sessions.reserve(),
-        Err(SessionError::LimitReached { .. })
-    ));
-    drop(held);
+#[tokio::test(start_paused = true)]
+async fn close_waits_for_a_slow_pump() {
+    let h = Harness::new(config());
+    let (id, remote) = h.open_ok();
+    let sessions = Arc::clone(&h.sessions);
+    let closing = tokio::spawn(async move { sessions.close_and_wait(id).await });
+    settle().await;
+    assert_eq!(remote.terminations(), 1);
+    assert!(!closing.is_finished());
+    let _other = h.open_ok();
+    drop(remote);
+    settle().await;
+    assert!(closing.is_finished());
+    closing.await.unwrap().unwrap();
 }
 
 #[tokio::test]

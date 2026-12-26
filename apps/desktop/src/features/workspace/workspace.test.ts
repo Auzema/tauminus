@@ -1,12 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import { type LayoutNode, assertValid, layoutChoiceOf, paneIds } from "./layout.ts";
 import {
   HOME_TERMINAL,
-  MAX_PANES,
   MAX_PANES_PER_TAB,
   MAX_TAB_NAME_BYTES,
   type PaneTerminal,
@@ -37,33 +36,10 @@ class FakeTerminal implements PaneTerminal {
     this.disposed += 1;
   }
 
-  closed: Promise<void> = Promise.resolve();
-  heldUntil: Promise<unknown> | undefined;
-
-  /** Whether the terminal opened its session: after what it waited for settled. */
-  opened = true;
-
-  holdOpenUntil(until: Promise<unknown>) {
-    this.heldUntil = until;
-    this.opened = false;
-    void until.then(() => {
-      this.opened = true;
-    });
-  }
-
   exit(code: number | null) {
     this.status = { kind: "exited", code };
     for (const listener of this.#listeners) listener();
   }
-}
-
-/** A promise the test settles by hand. */
-function deferred() {
-  let resolve!: () => void;
-  const promise = new Promise<void>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
 }
 
 function setup() {
@@ -388,55 +364,19 @@ describe("Workspace panes", () => {
     expect(paneIds(workspace.activeTab!.root)).toHaveLength(MAX_PANES_PER_TAB);
   });
 
-  it("the cap stays 64 sessions: the 65th open returns a reason", () => {
-    expect(MAX_PANES).toBe(64);
+  it("opens, splits and replaces panes past 64 terminals", () => {
     const { workspace, terminals } = setup();
-    for (let i = 0; i < MAX_PANES; i += 1) {
+    for (let i = 0; i < 65; i += 1) {
       expect(workspace.newTab(HOME_TERMINAL)).toEqual({ ok: true });
     }
-    const refused = { ok: false, reason: "At most 64 terminals can be open at once" };
-    expect(workspace.newTab(HOME_TERMINAL)).toEqual(refused);
-    expect(workspace.split("row")).toEqual(refused);
-    expect(terminals.size).toBe(64);
-  });
-
-  it("replaces a pane one for one at the limit, the new one opening after the old one closed", () => {
-    const { workspace, terminals } = setup();
-    for (let i = 0; i < MAX_PANES; i += 1) workspace.newTab(HOME_TERMINAL);
+    expect(workspace.split("row")).toEqual({ ok: true });
+    expect(terminals.size).toBe(66);
     const [first] = paneIds(workspace.getSnapshot().tabs[0]!.root);
     const old = terminals.get(first!)!;
-    const closing = Promise.resolve();
-    old.closed = closing;
     const fresh = workspace.replacePane(first!, undefined);
     expect(fresh).toBeDefined();
-    expect(workspace.paneCount).toBe(MAX_PANES);
+    expect(workspace.paneCount).toBe(66);
     expect(old.disposed).toBe(1);
-    expect(terminals.get(fresh!)!.heldUntil).toBe(closing);
-    if (fresh === undefined) throw new Error("no pane");
-    // Below the limit the old pane stays until the new one is up.
-    workspace.closePane(fresh);
-    const next = workspace.replacePane(
-      paneIds(workspace.getSnapshot().tabs[1]!.root)[0]!,
-      undefined,
-    );
-    expect(next).toBeDefined();
-    expect(terminals.get(next!)!.heldUntil).toBeUndefined();
-  });
-
-  it("opens the replacement at the limit only after the old session's close settled", async () => {
-    const { workspace, terminals } = setup();
-    for (let i = 0; i < MAX_PANES; i += 1) workspace.newTab(HOME_TERMINAL);
-    const [first] = paneIds(workspace.getSnapshot().tabs[0]!.root);
-    // The backend answers the close late: its permit is back only then.
-    const late = deferred();
-    terminals.get(first!)!.closed = late.promise;
-    const fresh = workspace.replacePane(first!, undefined);
-    if (fresh === undefined) throw new Error("no pane");
-    const replacement = terminals.get(fresh)!;
-    await Promise.resolve();
-    expect(replacement.opened).toBe(false);
-    late.resolve();
-    await vi.waitFor(() => expect(replacement.opened).toBe(true));
   });
 
   it("closing the last pane closes its tab", () => {
@@ -617,14 +557,13 @@ describe("Workspace templates", () => {
   });
 });
 
-it("returns and reuses retained panes at the cap without opening a new terminal", () => {
+it("returns and reuses retained panes without opening a new terminal", () => {
   const { workspace, terminals } = setup();
-  for (let i = 0; i < MAX_PANES; i++) workspace.newTab(HOME_TERMINAL);
+  for (let i = 0; i < 65; i++) workspace.newTab(HOME_TERMINAL);
   workspace.leaveLayout(() => true);
   const all = workspace.getRetainedTerminals();
-  expect(all).toHaveLength(MAX_PANES);
+  expect(all).toHaveLength(65);
   expect(workspace.getRetainedTerminals()).toBe(all);
-  expect(workspace.newTab(HOME_TERMINAL).ok).toBe(false);
   const first = all[0]!;
   const next = all[1]!;
   expect(
@@ -633,11 +572,11 @@ it("returns and reuses retained panes at the cap without opening a new terminal"
   ).toBe(true);
   workspace.returnRetained(next.paneId);
   expect(workspace.terminal(next.paneId)).toBe(next.terminal);
-  expect(workspace.paneCount).toBe(MAX_PANES);
-  expect(terminals.size).toBe(MAX_PANES);
+  expect(workspace.paneCount).toBe(65);
+  expect(terminals.size).toBe(65);
   all[2]!.terminal.exit(null);
-  expect(workspace.getRetainedTerminals()).toHaveLength(MAX_PANES - 3);
-  expect(workspace.paneCount).toBe(MAX_PANES - 1);
+  expect(workspace.getRetainedTerminals()).toHaveLength(62);
+  expect(workspace.paneCount).toBe(64);
 });
 
 it("preserves a returned terminal's tab folder after a rename and workspace switch", () => {

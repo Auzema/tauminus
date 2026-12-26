@@ -40,10 +40,6 @@
 //!
 //! # Streams
 //!
-//! At most [`MAX_ATTACHED`] sessions are attached at once (plan D52): an
-//! attach past it is refused with [`AgentError::Cap`] before any stream
-//! opens. Detached records are not capped.
-//!
 //! A stream joins the record through [`AgentSessions::stream_started`]: the
 //! row shows it attached and the pane's screen model feeds its status. The
 //! end of the stream, through [`AgentSessions::sink`], leaves the row
@@ -83,9 +79,6 @@ use tokio::time::Instant;
 use crate::ports::{AgentRuntimeError, CancelKey, OutputSink, PaneSignal, ScreenModel, SinkClosed};
 use crate::session::{SessionManager, TapKind};
 
-/// Agent sessions attached at once (plan D52: 52 MiB in the worst case).
-pub const MAX_ATTACHED: usize = 64;
-
 /// Changes a subscriber may fall behind by before it gets every row again.
 const CHANGES: usize = 1024;
 
@@ -96,8 +89,6 @@ const HANDOFF: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Error)]
 pub enum AgentError {
-    #[error("at most {MAX_ATTACHED} agent sessions can be attached at once: detach one first")]
-    Cap,
     #[error("no agent session has this key")]
     NotFound,
     #[error("a record for this session exists already")]
@@ -478,9 +469,6 @@ struct Book {
     /// How many records were made: it orders the starts of one millisecond (see
     /// `order_of`). Never decreases, also when records go.
     made: u64,
-    /// Streams attached, and attaches under way.
-    attached: usize,
-    reserved: usize,
 }
 
 impl Book {
@@ -538,7 +526,6 @@ impl Book {
         record.state = record.state.mark_stale();
         self.prompt_tickets.remove(&session);
         self.by_stream.remove(&session);
-        self.attached -= 1;
         Some(key)
     }
 
@@ -667,7 +654,6 @@ impl AgentSessions {
         if let Some(id) = record.attached {
             book.prompt_tickets.remove(&id);
             book.by_stream.remove(&id);
-            book.attached -= 1;
         }
         book.attention.remove(key);
         let _ = self.changes.send(AgentChange::Removed(key.clone()));
@@ -745,34 +731,15 @@ impl AgentSessions {
         Ok(())
     }
 
-    /// Reserves the row and stream capacity before the plain process is started.
-    ///
-    /// # Errors
-    /// [`AgentError::Cap`] when every stream is taken.
-    ///
+    /// Identifies the plain process before it starts.
     /// # Panics
     /// Never: `pty` is a valid runtime id.
-    pub fn reserve_plain(
-        &self,
-        host: &HostRef,
-        token: &LaunchToken,
-    ) -> Result<(SessionKey, AttachSlot), AgentError> {
-        let key = SessionKey::new(
+    pub fn reserve_plain(&self, host: &HostRef, token: &LaunchToken) -> SessionKey {
+        SessionKey::new(
             host.clone(),
             tauminus_domain::RuntimeInstance::plain_agent(token),
             tauminus_domain::RuntimeId::parse("pty").expect("fixed runtime id"),
-        );
-        let mut book = self.book();
-        if book.attached + book.reserved >= MAX_ATTACHED {
-            return Err(AgentError::Cap);
-        }
-        book.reserved += 1;
-        let slot = AttachSlot {
-            book: Arc::clone(&self.book),
-            key: key.clone(),
-            counted: true,
-        };
-        Ok((key, slot))
+        )
     }
 
     /// Records a plain process only after its actual PTY opened.
@@ -838,20 +805,16 @@ impl AgentSessions {
         Ok(key)
     }
 
-    /// The stream `id` shows the record of `slot` now.
+    /// The stream `id` shows the record of `key` now.
     ///
     /// # Errors
     /// [`AgentError::NotFound`] when the record went meanwhile.
-    fn attach(&self, mut slot: AttachSlot, id: SessionId) -> Result<(), AgentError> {
+    fn attach(&self, key: &SessionKey, id: SessionId) -> Result<(), AgentError> {
         let mut book = self.book();
-        book.reserved -= 1;
-        slot.counted = false;
-        let key = slot.key.clone();
-        let record = book.records.get_mut(&key).ok_or(AgentError::NotFound)?;
+        let record = book.records.get_mut(key).ok_or(AgentError::NotFound)?;
         record.attached = Some(id);
-        book.attached += 1;
         book.by_stream.insert(id, key.clone());
-        self.publish(&mut book, &key);
+        self.publish(&mut book, key);
         Ok(())
     }
 
@@ -1360,25 +1323,21 @@ impl AgentSessions {
         book.records.get(key).map(|record| Book::row(key, record))
     }
 
-    /// A stream of an agent session is attached: the record shows it
-    /// attached, and the pane's screen model starts reporting on it. `slot`
-    /// was reserved before the stream opened, so the cap held before any
-    /// stream opened; `session` is the stream. The screen model's signals
-    /// feed [`Self::pane`] until the stream ends.
+    /// Attaches the stream to the agent record. The screen model feeds
+    /// [`Self::pane`] until the stream ends.
     ///
     /// # Errors
     /// [`AgentError::NotFound`] when the record went or the session ended
     /// meanwhile; nothing stays attached then.
     pub fn stream_started(
         self: &Arc<Self>,
-        slot: AttachSlot,
+        key: &SessionKey,
         session: SessionId,
         stream: &StreamHandle,
         screens: &dyn ScreenModel,
         size: TerminalSize,
     ) -> Result<(), AgentError> {
-        let key = slot.key.clone();
-        self.attach(slot, session)?;
+        self.attach(key, session)?;
         // A stream that ended before it was registered had no record to
         // detach: the flag is set before the end looks for the record and
         // read after the stream was registered, so one of the two sees the
@@ -1390,7 +1349,7 @@ impl AgentSessions {
         let agent = self
             .book()
             .records
-            .get(&key)
+            .get(key)
             .and_then(|record| record.cli)
             .map_or("unknown", AgentCli::id);
         let (signals, mut heard) = tokio::sync::mpsc::channel(64);
@@ -1581,26 +1540,6 @@ impl<S: OutputSink> OutputSink for StreamSink<S> {
 
     fn follower(&self) -> Option<Arc<dyn crate::ports::StreamFollower>> {
         Some(Arc::clone(&self.follower) as Arc<dyn crate::ports::StreamFollower>)
-    }
-}
-
-/// One of the [`MAX_ATTACHED`] streams, reserved for one attach. Dropped
-/// before [`AgentSessions::attach`], it frees the stream.
-#[derive(Debug)]
-pub struct AttachSlot {
-    book: Arc<Mutex<Book>>,
-    key: SessionKey,
-    counted: bool,
-}
-
-impl Drop for AttachSlot {
-    fn drop(&mut self) {
-        if self.counted {
-            self.book
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .reserved -= 1;
-        }
     }
 }
 

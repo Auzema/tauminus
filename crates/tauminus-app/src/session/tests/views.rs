@@ -223,10 +223,7 @@ async fn a_hundred_page_loads_lose_no_session_and_the_screen_matches() {
 
 #[tokio::test(start_paused = true)]
 async fn an_exit_nobody_watched_waits_for_the_next_view() {
-    let h = Harness::new(SessionConfig {
-        max_sessions: 1,
-        ..config()
-    });
+    let h = Harness::new(config());
     let (id, remote) = h.open_ok();
     output(&remote, b"\x1b]2;build\x07done\r\n").await;
     settle().await;
@@ -236,7 +233,6 @@ async fn an_exit_nobody_watched_waits_for_the_next_view() {
     remote.events.send(ended).await.unwrap();
     settle().await;
     assert_eq!(h.sink.exits(), vec![], "nobody was there to hear it");
-    // It waits in the list, and keeps its place meanwhile.
     let listed = h.sessions.list();
     let end = SessionEnd {
         code: Some(3),
@@ -245,7 +241,6 @@ async fn an_exit_nobody_watched_waits_for_the_next_view() {
     assert_eq!(listed.len(), 1);
     assert_eq!((listed[0].id, listed[0].end), (id, Some(end)));
     assert!(!listed[0].seen);
-    assert!(matches!(h.open(), Err(SessionError::LimitReached { .. })));
 
     let view = RecordingSink::default();
     let attached = h.sessions.attach_view(id, view.clone()).await.unwrap();
@@ -259,8 +254,6 @@ async fn an_exit_nobody_watched_waits_for_the_next_view() {
             .starts_with("last words")
     );
     assert_eq!(view.exits(), vec![Some(3)]);
-    // Seen: its place is free and nobody has to claim it. Its own tab may
-    // still ask again, after another page load.
     let seen: Vec<_> = h.sessions.list().iter().map(|one| one.seen).collect();
     assert_eq!(seen, [true]);
     let (_other, _remote) = h.open_ok();
@@ -291,12 +284,20 @@ async fn a_lost_connection_nobody_watched_is_told_as_lost() {
 
 #[tokio::test(start_paused = true)]
 async fn ended_sessions_that_were_seen_are_kept_to_a_limit() {
-    let h = Harness::new(SessionConfig {
-        max_sessions: 2,
-        ..config()
-    });
+    let h = Harness::new(config());
+    let unseen = h.sessions.reserve().unwrap();
+    let pending = unseen.id();
+    h.sessions.keep_ended(
+        unseen,
+        SessionMeta::local(),
+        "unseen",
+        SessionEnd {
+            code: Some(0),
+            lost: false,
+        },
+    );
     let mut all = Vec::new();
-    for _ in 0..4 {
+    for _ in 0..66 {
         let (id, remote) = h.open_ok();
         let ended = TerminalEvent::Exited { code: Some(0) };
         remote.events.send(ended).await.unwrap();
@@ -307,6 +308,16 @@ async fn ended_sessions_that_were_seen_are_kept_to_a_limit() {
         let shown = h.sessions.attach_view(id, RecordingSink::default()).await;
         assert_eq!(shown.is_ok(), n >= 2, "session {n}");
     }
+    let view = RecordingSink::default();
+    h.sessions.attach_view(pending, view.clone()).await.unwrap();
+    assert!(
+        screen_of(&view)
+            .screen()
+            .line(0)
+            .unwrap()
+            .text()
+            .starts_with("unseen")
+    );
 }
 
 #[tokio::test(start_paused = true)]

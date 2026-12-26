@@ -664,6 +664,8 @@ rebound.
 
 ### 7.5 Saving the layout
 
+- Each tab holds up to 16 panes. A workspace has no overall pane limit.
+  If the OS refuses a terminal, show the cause and leave other terminals running.
 - Saved per device: sidebar width, Inspector width, open branches. Saved per
   tab: pane split ratios.
 - **Reset layout** returns sizes to their defaults and keeps the tabs.

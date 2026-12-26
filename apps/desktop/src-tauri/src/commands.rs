@@ -419,8 +419,6 @@ pub(crate) async fn session_close(
 ) -> Result<(), CommandError> {
     let session_id = id.into();
     clipboard_gate.forget_session(session_id);
-    // Settles once the session's permit is back: a pane that takes its place
-    // at the session limit reserves only after this.
     Ok(sessions.close_and_wait(session_id).await?)
 }
 

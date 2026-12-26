@@ -244,7 +244,7 @@ pub(crate) struct ProjectSelectionSpec {
 }
 
 /// The current workspace: its tabs in order, the selected tab, and the tab
-/// selected in each project. At most 64 panes in all, 16 per tab.
+/// selected in each project. At most 16 panes per tab.
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct WorkspaceSpec {

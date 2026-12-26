@@ -59,7 +59,7 @@ impl MoshSessions {
 
     /// Signs in as an SSH connect would, starts the server, and streams the
     /// client's terminal to `sink`. The SSH connection ends once the server
-    /// answered; a session slot is held from the start.
+    /// answered.
     pub async fn open_saved(
         &self,
         login: &Login,

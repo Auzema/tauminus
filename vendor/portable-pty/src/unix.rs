@@ -16,6 +16,30 @@ use std::{io, mem, ptr};
 
 pub use std::os::unix::io::RawFd;
 
+static CHILD_NOFILE: std::sync::OnceLock<libc::rlimit> = std::sync::OnceLock::new();
+
+/// Preserve the launching shell's limits when the terminal emulator raises its own.
+pub fn child_file_limit(soft: libc::rlim_t, hard: libc::rlim_t) {
+    let _ = CHILD_NOFILE.set(libc::rlimit { rlim_cur: soft, rlim_max: hard });
+}
+
+pub fn restore_file_limit(cmd: &mut std::process::Command) {
+    if CHILD_NOFILE.get().is_some() {
+        // SAFETY: the child reads immutable static data and makes only the limit syscall.
+        unsafe { cmd.pre_exec(set_file_limit) };
+    }
+}
+
+fn set_file_limit() -> io::Result<()> {
+    match CHILD_NOFILE.get() {
+        // SAFETY: `limit` is a valid rlimit.
+        Some(limit) if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, limit) } == -1 => {
+            Err(io::Error::last_os_error())
+        }
+        _ => Ok(()),
+    }
+}
+
 #[derive(Default)]
 pub struct UnixPtySystem {}
 
@@ -274,6 +298,8 @@ impl PtyFd {
                     }
 
                     close_random_fds();
+                    // Listing the descriptors needs a free one under the limit.
+                    set_file_limit()?;
 
                     if let Some(mask) = configured_umask {
                         libc::umask(mask);

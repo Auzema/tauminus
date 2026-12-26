@@ -98,9 +98,7 @@ impl SshSessions {
             .await
     }
 
-    /// Reserves a slot before any network work, so a full session table
-    /// fails fast and never leaves a half-open connection, then streams the
-    /// shell's output to `sink`.
+    /// Connects and streams the shell's output to `sink`.
     async fn open_for(
         &self,
         target: &SshTarget,

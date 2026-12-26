@@ -724,18 +724,14 @@ export class TabController {
     return this.connect(spec);
   }
 
-  /**
-   * Opens a session in a new tab in Home on This computer. At the pane
-   * limit it opens nothing and says why.
-   */
+  /** Opens a session in a new tab in Home on This computer. */
   connect(spec: SessionSpec): Opened {
     return this.opened(this.#app.workspace.newTab(HOME_TERMINAL, spec));
   }
 
   /**
    * Opens a shell of This computer in Home, whatever tab is active: the
-   * Start row promises the home folder. At the pane limit it opens nothing
-   * and says why.
+   * Start row promises the home folder.
    */
   openHomeTerminal(): Opened {
     return this.connect({ kind: "local", project: HOME_PROJECT });
@@ -745,8 +741,8 @@ export class TabController {
    * Opens a shell of This computer in a new terminal tab: in the active
    * tab's project when that tab is on This computer and the project is
    * still in the list, else in Home. A list that cannot be read leaves the
-   * choice to the backend, which refuses a project that is gone. At the
-   * pane limit it opens nothing and says why. The active tab is read again
+   * choice to the backend, which refuses a project that is gone.
+   * The active tab is read again
    * once the list is in, since another tab may be active by then. Cost: one
    * list read, O(P) for P projects, when the tab is in a project other than
    * Home.
@@ -816,7 +812,7 @@ export class TabController {
 
   /**
    * A pane is watched while the user can see it: in the shown tab, and not
-   * hidden by a maximised pane. The others collect activity. O(P), P ≤ 64.
+   * hidden by a maximised pane. The others collect activity. O(P) for P panes.
    */
   syncWatched(): void {
     const { tabs, activeTabId } = this.#app.workspace.getSnapshot();

@@ -273,7 +273,6 @@ impl From<SessionError> for CommandError {
             SessionError::NotFound(_) => ErrorCode::NotFound,
             SessionError::ControlChanged | SessionError::ViewReplaced => ErrorCode::SessionChanged,
             SessionError::ScreenCheckpointUnavailable => ErrorCode::Unavailable,
-            SessionError::LimitReached { .. } => ErrorCode::LimitReached,
             SessionError::Launch(LaunchError::FolderUnavailable { .. }) => {
                 ErrorCode::FolderUnavailable
             }
@@ -480,10 +479,6 @@ mod tests {
                 ErrorCode::NotFound,
             ),
             (
-                SessionError::LimitReached { max: 64 },
-                ErrorCode::LimitReached,
-            ),
-            (
                 SessionError::Launch(LaunchError::Io(std::io::Error::other("boom"))),
                 ErrorCode::LaunchFailed,
             ),
@@ -504,11 +499,13 @@ mod tests {
     fn launch_error_message_includes_the_cause() {
         let error = SessionError::Launch(LaunchError::Spawn {
             program: "/bin/zsh".into(),
-            source: std::io::Error::from(std::io::ErrorKind::NotFound),
+            source: std::io::Error::other("too many open files"),
         });
         let message = CommandError::from(error).message;
         assert!(
-            message.starts_with("failed to start session: failed to start /bin/zsh"),
+            message.starts_with(
+                "failed to start session: failed to start /bin/zsh: too many open files"
+            ),
             "{message}"
         );
     }

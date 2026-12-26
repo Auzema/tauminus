@@ -12,9 +12,7 @@ use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::signal::Signal;
 use nix::unistd::Pid;
 use serde::Serialize;
-use tauminus_domain::hold::{
-    Decoder, Frame, HeldId, Hello, MAX_HOLDERS, Nonce, SessionState, VERSIONS,
-};
+use tauminus_domain::hold::{Decoder, Frame, HeldId, Hello, Nonce, SessionState, VERSIONS};
 
 use super::place::{self, Files, Known, Record};
 use crate::sys;
@@ -24,8 +22,8 @@ use crate::sys;
 const ANSWER: Duration = Duration::from_secs(1);
 /// How long a record nobody asked for stays, after its end was known.
 const OLD: u64 = 30 * 24 * 60 * 60 * 1000;
-/// The most sessions one list names. Those that may run come first.
-const MOST: usize = 4 * MAX_HOLDERS;
+/// Short lists include older records up to this size.
+const MOST: usize = 512;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]

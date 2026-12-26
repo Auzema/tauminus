@@ -41,7 +41,11 @@ nothing is left over when the last session ends.
 - It keeps the end of the program, with the last screen, until the app has seen
   it, for at most 7 days.
 
-At most 128 holders run in one folder.
+A folder has no holder quota. `hold-list` includes every ID with a lock or
+socket, even when there are more than 512. Other records fill the remaining
+space up to 512. The helper reports `more` only when it omitted records.
+The remote reader allows 64 KiB per line and 15 seconds for the whole list.
+Without the final marker it rejects the list so a live session cannot look lost.
 
 ### Where it is found
 

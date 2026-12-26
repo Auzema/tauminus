@@ -10,7 +10,7 @@ import { fakeProjects } from "@/ipc/fake-projects.ts";
 import { tauriInspector } from "@/ipc/inspector.ts";
 import { InspectorStore } from "@/features/inspector/inspector-store.ts";
 import { Root } from "@/app/Root.tsx";
-import { HOME_TERMINAL, MAX_PANES } from "@/features/workspace/workspace.ts";
+import { HOME_TERMINAL } from "@/features/workspace/workspace.ts";
 import { paneIds } from "@/features/workspace/layout.ts";
 import { restoreNote, restoreUnavailable } from "@/features/start/start-store.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
@@ -1817,52 +1817,30 @@ describe("Workbench workspaces", () => {
     await launchAndRestore();
   });
 
-  it("keeps the workspace held when it cannot fit, and opens it once panes are closed", async () => {
+  it("saves and restores 65 panes alongside a used launch shell", async () => {
     const store = fakeWorkspace();
     const first = shell();
     await first.savedWorkspaces.restoreWorkspace(store);
-    first.workspace.newTab(HOME_TERMINAL);
+    for (let n = 1; n < 64; n++) first.workspace.newTab(HOME_TERMINAL);
     first.workspace.split("row");
     await settle();
-    const savedPanes = 3;
-    const kept = structuredClone(store.saved);
+    expect(first.workspace.paneCount).toBe(65);
 
     const fresh = shell();
     store.relaunch();
     await fresh.savedWorkspaces.restoreWorkspace(store, false);
     const launch = fresh.workspace.activeTab!;
     const launchPane = launch.root.kind === "pane" ? launch.root.id : "";
-    // The person types in the launch shell, so it stays, and fills the rest.
     fresh.workspace.terminal(launchPane)!.type("ls\r");
     const toasts: string[] = [];
     fresh.onToast((message) => toasts.push(message));
-    const filler: string[] = [];
-    while (fresh.workspace.paneCount < MAX_PANES - 1) {
-      const opened = fresh.workspace.newTab(HOME_TERMINAL);
-      if (!opened.ok) break;
-      filler.push(fresh.workspace.activeTab!.id);
-    }
-    expect(fresh.workspace.paneCount).toBe(MAX_PANES - 1);
-    const tabsBefore = fresh.workspace.getSnapshot().tabs.length;
-
     await fresh.savedWorkspaces.restoreSession();
-    // Nothing changed: no tab opened, no tab closed, still held, said why.
-    expect(fresh.workspace.getSnapshot().tabs).toHaveLength(tabsBefore);
-    expect(fresh.start.getSnapshot().restore).toEqual({ kind: "held" });
-    expect(toasts).toHaveLength(1);
-    expect(toasts[0]).toMatch(/needs 3 panes and 1 is free/u);
-    await settle();
-    expect(store.saved).toEqual(kept);
-
-    // Room is made, and the same button works.
-    for (const id of filler.slice(0, savedPanes)) fresh.workspace.closeTab(id);
-    await fresh.savedWorkspaces.restoreSession();
+    expect(fresh.workspace.paneCount).toBe(66);
     expect(fresh.start.getSnapshot().restore).toEqual({ kind: "open" });
-    expect(fresh.workspace.getSnapshot().tabs.length).toBe(tabsBefore - savedPanes + 2);
-    expect(toasts).toHaveLength(1);
+    expect(toasts).toEqual([]);
   });
 
-  it("counts the unused launch shell as room, since Restore session closes it", async () => {
+  it("closes the unused launch shell when restoring with another tab active", async () => {
     const store = fakeWorkspace();
     const first = shell();
     await first.savedWorkspaces.restoreWorkspace(store);
@@ -1872,14 +1850,12 @@ describe("Workbench workspaces", () => {
     const fresh = shell();
     store.relaunch();
     await fresh.savedWorkspaces.restoreWorkspace(store, false);
-    // Leave room for the 2 saved panes only by the launch shell giving way.
-    while (fresh.workspace.paneCount < MAX_PANES - 1) {
-      if (!fresh.workspace.newTab(HOME_TERMINAL).ok) break;
-    }
+    fresh.workspace.newTab(HOME_TERMINAL);
     const toasts: string[] = [];
     fresh.onToast((message) => toasts.push(message));
     // Home first: the launch tab is the oldest, so it is not the active one.
     await fresh.savedWorkspaces.restoreSession();
+    expect(fresh.workspace.paneCount).toBe(3);
     expect(toasts).toEqual([]);
     expect(fresh.start.getSnapshot().restore).toEqual({ kind: "open" });
   });
@@ -2045,7 +2021,7 @@ describe("Workbench workspaces", () => {
       await settle();
       expect(fresh.hosts.getSnapshot().notice).toMatch(/not saved/u);
     };
-    await restoreWith({ ...store, load: () => Promise.reject(new Error("panes: at most 64")) });
+    await restoreWith({ ...store, load: () => Promise.reject(new Error("invalid workspace")) });
     await restoreWith({
       ...store,
       load: async () => ({ ...(await store.load()), unreadableTabs: [kept!.tabs[0]!.id] }),

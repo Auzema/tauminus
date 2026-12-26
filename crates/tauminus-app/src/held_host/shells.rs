@@ -547,7 +547,6 @@ impl HostShells {
             let slot = match slot {
                 Ok(slot) => slot,
                 Err(error) => {
-                    // It goes on, and the next start may have a place for it.
                     warn!(%id, %error, "a session on a host is not shown");
                     continue;
                 }
@@ -591,7 +590,7 @@ impl HostShells {
             sessions.attach_kept(slot, attach_later(dial, session), meta, follower);
             if let Some((one, list, screens)) = back {
                 // Its screen says its size when the host answers.
-                list.returned(one, shown, screens, TerminalSize::default(), sessions);
+                list.returned(&one, shown, screens, TerminalSize::default(), sessions);
             }
         }
         true
