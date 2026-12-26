@@ -4818,3 +4818,73 @@ async fn a_tap_finds_the_records_as_its_batch_left_them() {
         ]
     );
 }
+
+/// The pump only borrows the program's input to answer it: closing a session
+/// closes the queue though its stream has not ended yet.
+#[tokio::test(start_paused = true)]
+async fn closing_a_session_closes_the_programs_input() {
+    let manager = SessionManager::new(config());
+    let (id, _events, mut input, _) = asked_on(
+        &manager,
+        tauminus_domain::SessionKind::Local,
+        Box::new(CountingTerminator::default()),
+        16,
+    );
+    manager.close(id).unwrap();
+    settle().await;
+    assert_eq!(input.try_recv(), Err(TryRecvError::Disconnected));
+}
+
+/// A picture the holder broke off does not finish inside the next one.
+#[tokio::test(start_paused = true)]
+async fn a_picture_that_broke_off_is_not_part_of_the_next() {
+    let manager = SessionManager::new(config());
+    let (id, events, _input, _) = asked_on(
+        &manager,
+        tauminus_domain::SessionKind::Local,
+        Box::new(Kept),
+        16,
+    );
+    let working = b"\x1b]7501;state=working:app=codex\x07".to_vec();
+    send(&events, TerminalEvent::Output(working)).await;
+    assert_eq!(waiting_changes(&manager, id), [StatusState::Working]);
+    send(
+        &events,
+        TerminalEvent::Repaint(Repaint::Start { fresh: true }),
+    )
+    .await;
+    // A `clear` with half of its terminator, and the link breaks.
+    let cut = b"\x1b]7501;state=clear\x1b".to_vec();
+    send(&events, TerminalEvent::Repaint(Repaint::Bytes(cut))).await;
+    paint(&events, b"\\screen").await;
+    assert_eq!(waiting_changes(&manager, id), []);
+}
+
+/// Output still batched when a picture ends is what the picture already
+/// shows: it is read first, and the picture has the last word.
+#[tokio::test(start_paused = true)]
+async fn output_from_before_a_picture_does_not_come_after_it() {
+    let manager = SessionManager::new(config());
+    let (id, events, _input, _) = asked_on(
+        &manager,
+        tauminus_domain::SessionKind::Local,
+        Box::new(Kept),
+        16,
+    );
+    // All in one turn of the pump, so no timer flushes in between.
+    for event in [
+        TerminalEvent::Repaint(Repaint::Start { fresh: true }),
+        TerminalEvent::Output(b"\x1b]7501;state=working:app=codex\x07".to_vec()),
+        TerminalEvent::Repaint(Repaint::Bytes(
+            b"\x1b]7501;state=clear\x1b\\\x1b]7501;state=idle:app=codex\x1b\\".to_vec(),
+        )),
+        TerminalEvent::Repaint(Repaint::End { same: false }),
+    ] {
+        events.send(event).await.unwrap();
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(
+        waiting_changes(&manager, id),
+        [StatusState::Working, StatusState::Idle]
+    );
+}

@@ -571,3 +571,25 @@ async fn the_reports_go_with_the_run() {
     wait(3000).await;
     assert_eq!(world.activity(1), Some(Activity::Unknown));
 }
+
+/// Changes past the eight that wait are a gap in the run's state: the turn
+/// end after it counts as a new result, though it repeats the one shown.
+#[tokio::test(start_paused = true)]
+async fn lost_changes_mark_a_gap_in_the_observed_runs_state() {
+    let world = World::new();
+    let pane = world.attach(1);
+    wait(3000).await;
+    starts(&world, &pane, 1, "codex", CODEX);
+    wait(3000).await;
+    let turn = "\x1b]7501;state=working:app=codex\x07\x1b]7501;state=done:app=codex\x07";
+    // Four turns fill the queue; of the fifth only the end is kept.
+    pane.output(turn.repeat(5).as_bytes());
+    wait(10).await;
+    // No row says how many results there were, so the run's state is read.
+    let serial = {
+        let state = world.hub.lock();
+        let run = state.panes[&SessionId::new(1)].run.as_ref().unwrap();
+        run.state.unwrap().result_serial()
+    };
+    assert_eq!(serial, 5);
+}
