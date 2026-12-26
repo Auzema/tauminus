@@ -994,3 +994,34 @@ fn a_format_character_is_one_of_the_unicode_category() {
         );
     }
 }
+
+/// The children show in the order they started to wait: one that says so
+/// again keeps its place, also with another kind.
+#[test]
+fn a_waiting_child_that_reports_again_keeps_its_place() {
+    let mut records = StatusRecords::default();
+    apply_pairs(
+        &mut records,
+        "app=opencode:id=a:state=blocked:kind=permission",
+    );
+    apply_pairs(
+        &mut records,
+        "app=opencode:id=b:state=blocked:kind=question",
+    );
+    assert_eq!(drained(&mut records), [Some(PERMISSION)]);
+    apply_pairs(
+        &mut records,
+        "app=opencode:id=a:state=blocked:kind=permission",
+    );
+    assert_eq!(drained(&mut records), []);
+    assert_eq!(records.effective(), Some(PERMISSION));
+    apply_pairs(&mut records, "app=opencode:id=a:state=blocked");
+    assert_eq!(drained(&mut records), [Some(BLOCKED)]);
+    // It gives up its place only by leaving.
+    apply_pairs(&mut records, "app=opencode:id=a:state=working");
+    apply_pairs(
+        &mut records,
+        "app=opencode:id=a:state=blocked:kind=permission",
+    );
+    assert_eq!(drained(&mut records), [Some(QUESTION)]);
+}

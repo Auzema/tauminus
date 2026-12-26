@@ -206,11 +206,16 @@ impl StatusRecords {
         self.seen = true;
         if let Some(id) = id {
             let had = !self.waiting.is_empty();
-            self.waiting.retain(|(waiting, _)| *waiting != id);
-            if let StatusState::Blocked(kind) = state
-                && self.waiting.len() < MAX_WAITING
-            {
-                self.waiting.push((id, kind));
+            let place = self.waiting.iter().position(|(one, _)| *one == id);
+            match (state, place) {
+                (StatusState::Blocked(kind), Some(place)) => self.waiting[place].1 = kind,
+                (StatusState::Blocked(kind), None) if self.waiting.len() < MAX_WAITING => {
+                    self.waiting.push((id, kind));
+                }
+                (_, Some(place)) => {
+                    self.waiting.remove(place);
+                }
+                (_, None) => {}
             }
             return match self.waiting.first() {
                 Some(&(_, kind)) => {
