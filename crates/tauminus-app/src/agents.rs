@@ -446,6 +446,16 @@ struct Record {
 }
 
 impl Record {
+    /// What a row says of the status, apart from when it was confirmed.
+    fn shown(&self) -> impl PartialEq + use<> {
+        let state = &self.state;
+        (
+            (state.activity(), state.input_kind(), state.source()),
+            (state.result(), state.result_serial(), state.is_stale()),
+            self.cancel_report,
+        )
+    }
+
     /// Publish one fresh confirmation to the requester even when it repeats the
     /// current status.
     fn accept_evidence(&mut self, state: AgentState) {
@@ -691,6 +701,17 @@ impl AgentSessions {
             .current_stream_key(session)
             .ok_or(AgentError::NotFound)?;
         if let Some(record) = book.records.get_mut(&key) {
+            if let PaneSignal::StillWorking(evidence) = signal {
+                // It can open the send gate; the row is published only if it
+                // says something new.
+                let before = record.shown();
+                record.accept_evidence(record.state.apply(*evidence));
+                if record.shown() == before {
+                    return Ok(());
+                }
+                self.publish(&mut book, &key);
+                return Ok(());
+            }
             let mut state = match signal {
                 PaneSignal::Evidence { evidence, rule } => {
                     let state = record.state.apply(*evidence);
@@ -711,6 +732,8 @@ impl AgentSessions {
                 PaneSignal::Question { evidence, .. } => record.state.apply(*evidence),
                 PaneSignal::Gap => record.state.mark_gap(Source::Screen),
                 PaneSignal::ReportsLost => record.state.mark_gap(Source::Osc7501),
+                // Taken above.
+                PaneSignal::StillWorking(_) => record.state,
             };
             if record
                 .question

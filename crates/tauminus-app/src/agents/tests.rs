@@ -2536,3 +2536,40 @@ async fn lost_reports_mark_a_gap_until_the_next_report() {
     reports(&world, id.get(), 2, StatusState::Done);
     assert!(!row(&world.agents, &key).state.is_stale());
 }
+
+/// Rule 4: a `working` that came after the hook's question releases Send
+/// text, though the records showed it already. It publishes no row, starts
+/// no turn and counts no result.
+#[tokio::test]
+async fn a_repeated_working_releases_send_text_and_publishes_no_row() {
+    let world = world();
+    let (id, _events) = open_gate_stream(&world, true);
+    let key = started(&world, &host("web"), id.get());
+    reports(&world, id.get(), 1, StatusState::Working);
+    evidence(
+        &world,
+        id.get(),
+        Evidence::Hook(
+            stamp(1),
+            HookReport::NeedsInput(Some(InputKind::Permission)),
+        ),
+    );
+    let refused = world.agents.gate_user_send(id).unwrap_err();
+    assert_eq!(refused.skip.refusal, Refusal::NeedsInput);
+    let before = row(&world.agents, &key).state;
+    let mut list = world.agents.subscribe();
+    // The rows as they are now.
+    assert!(matches!(list.next().await, Some(ListEvent::Rows(_))));
+    let still = PaneSignal::StillWorking(Evidence::Osc7501(stamp(2), StatusState::Working));
+    world.agents.pane(id, &still).unwrap();
+    assert!(world.agents.gate_user_send(id).is_ok());
+    let after = row(&world.agents, &key).state;
+    assert_eq!(after.activity(), before.activity());
+    assert_eq!(after.result_serial(), before.result_serial());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), list.next())
+            .await
+            .is_err(),
+        "a row was published"
+    );
+}

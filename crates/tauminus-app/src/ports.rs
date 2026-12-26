@@ -2192,6 +2192,9 @@ pub enum PaneSignal {
     /// OSC 7501 changes were dropped before the next one: the state should
     /// be marked with a gap in that source.
     ReportsLost,
+    /// The program said `working` again. It changes nothing that shows; its
+    /// evidence answers a question a hook still holds.
+    StillWorking(Evidence),
 }
 
 /// The screen rule that matched, and the set it came from.

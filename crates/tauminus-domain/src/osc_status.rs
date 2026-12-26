@@ -123,6 +123,8 @@ pub enum StatusChange {
     Report { report: StatusReport, at: HostTime },
     /// Changes before the next one were dropped.
     Gap,
+    /// The program said `working` while the records showed it already.
+    StillWorking { at: HostTime },
 }
 
 /// A root record's state and the question it asks.
@@ -145,6 +147,10 @@ impl PartialEq for Child {
 
 /// The OSC 7501 records of one pane: the root record and at most
 /// [`MAX_WAITING`] waiting children of one program (`app`).
+///
+/// A `working` said again is no change either; it is given once, as
+/// [`StatusChange::StillWorking`], when no change waits, since it answers a
+/// question a hook may still hold (#1181).
 ///
 /// A child counts only while it is `blocked`, and then it shows over the
 /// root's state; when the last one leaves, the root's own state shows again,
@@ -175,6 +181,8 @@ pub struct StatusRecords {
     shown: Option<StatusState>,
     /// When the last change was made.
     last_at: Option<HostTime>,
+    /// When `working` was last said again, with no change waiting.
+    again: Option<HostTime>,
     /// A report was taken at some time.
     seen: bool,
     changes: Vec<(StatusReport, HostTime, u64)>,
@@ -261,6 +269,9 @@ impl StatusRecords {
         let root = Some((state, question));
         self.root_number = self.taken;
         if self.root == root {
+            if state == StatusState::Working && self.waiting.is_empty() && self.changes.is_empty() {
+                self.again = Some(at);
+            }
             return false;
         }
         self.root = root;
@@ -288,6 +299,7 @@ impl StatusRecords {
     ) -> bool {
         self.shown = Some(state);
         self.last_at = Some(at);
+        self.again = None;
         let report = StatusReport {
             state,
             question,
@@ -313,6 +325,9 @@ impl StatusRecords {
         let mut out: Vec<_> = self.changes.drain(..).map(report).collect();
         if let Some(latest) = self.latest.take() {
             out.extend([StatusChange::Gap, report(latest)]);
+        }
+        if let Some(at) = self.again.take() {
+            out.push(StatusChange::StillWorking { at });
         }
         out
     }
@@ -436,6 +451,7 @@ impl StatusRecords {
         self.ended = false;
         self.waiting.clear();
         self.shown = None;
+        self.again = None;
     }
 
     /// The reports go: the records, the changes that wait and the program.

@@ -4501,6 +4501,7 @@ fn waiting_changes(manager: &SessionManager, id: SessionId) -> Vec<StatusState> 
         .map(|change| match change {
             StatusChange::Report { report, .. } => report.state,
             StatusChange::Gap => panic!("gap"),
+            StatusChange::StillWorking { .. } => StatusState::Working,
         })
         .collect()
 }
@@ -4763,6 +4764,7 @@ impl StatusTap {
             .filter_map(|change| match change {
                 StatusChange::Report { report, .. } => Some(report.state),
                 StatusChange::Gap => None,
+                StatusChange::StillWorking { .. } => Some(StatusState::Working),
             })
             .collect();
         lock(&self.seen).push((call, found));

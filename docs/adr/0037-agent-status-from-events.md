@@ -578,7 +578,8 @@ holder can no longer paint carries no records, and a picture without the root
 2. A prompt the screen shows wins over OSC 7501 and over a live hook, so a
    printed report cannot open the send gate.
 3. Send text stays refused while the last hook said Needs input, until a later
-   hook or an OSC 7501 `working` that came after it. The automatic gate still
+   hook or an OSC 7501 `working` that came after it, also one that only repeats
+   what the records show. The automatic gate still
    never opens on a report.
 4. A turn starts at Working. Idle, `clear` and a session end give Unconfirmed
    only when a turn ran, so a trust question leaves no result and an exit there

@@ -89,6 +89,7 @@ async fn assert_resized_worktree_refusal(stream: &[u8], version: &str) {
                 PaneSignal::Evidence { evidence, .. } | PaneSignal::Question { evidence, .. } => {
                     state = state.apply(evidence);
                 }
+                PaneSignal::StillWorking(evidence) => state = state.apply(evidence),
                 PaneSignal::Gap | PaneSignal::ReportsLost => {
                     panic!("lost the recorded redraw at {cols} x {rows}")
                 }
@@ -185,6 +186,7 @@ fn drain(receiver: &mut mpsc::Receiver<PaneSignal>) -> Vec<String> {
         seen.push(match signal {
             PaneSignal::Gap => "gap".to_owned(),
             PaneSignal::ReportsLost => "lost".to_owned(),
+            PaneSignal::StillWorking(_) => "still working".to_owned(),
             PaneSignal::Evidence {
                 evidence: Evidence::Screen(_, report),
                 rule: Some(rule),
@@ -666,7 +668,7 @@ async fn another_programs_report_leaves_the_agents_records_alone() {
     assert_eq!(drain(&mut receiver), ["osc:Working"]);
     tap.output(b"\x1b]7501;app=other:state=idle\x07\x1b]7501;app=demo:state=working\x07");
     settle().await;
-    assert_eq!(drain(&mut receiver), NOTHING);
+    assert_eq!(drain(&mut receiver), ["still working"]);
 }
 
 /// The report printed after a prompt reaches the consumer after the prompt
@@ -730,4 +732,18 @@ async fn reports_of_dropped_output_still_come() {
     tap.output(&flood);
     settle().await;
     assert_eq!(drain(&mut receiver), ["gap", "osc:Working"]);
+}
+
+/// The same `working` again reaches the consumer as said again, not as a
+/// change.
+#[tokio::test(start_paused = true)]
+async fn a_repeated_working_is_passed_on_as_still_working() {
+    let screens = screens();
+    let (tap, mut receiver) = watch(&screens, &HostRef::Local, "demo");
+    tap.output(b"\x1b]7501;app=demo:state=working\x07");
+    settle().await;
+    assert_eq!(drain(&mut receiver), ["osc:Working"]);
+    tap.output(b"\x1b]7501;app=demo:state=working\x07");
+    settle().await;
+    assert_eq!(drain(&mut receiver), ["still working"]);
 }

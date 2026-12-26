@@ -422,7 +422,9 @@ fn stamps_increase_across_sources_and_panes() {
                 other => panic!("{other:?}"),
             }
         }
-        PaneSignal::Gap | PaneSignal::ReportsLost => panic!("gap"),
+        PaneSignal::Gap | PaneSignal::ReportsLost | PaneSignal::StillWorking(_) => {
+            panic!("gap")
+        }
     };
     let mut out = feed(&mut one, b"\x1b]7501;app=demo:state=working\x07> ");
     two.feed(b"\x07", AT, &mut out);

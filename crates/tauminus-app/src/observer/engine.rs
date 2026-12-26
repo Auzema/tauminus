@@ -678,6 +678,8 @@ impl RunTracker {
                     .map(|_| ())
             }
             StatusChange::Gap => batch.status_gap(session, generation, process),
+            // An observed run has no hook whose question it would answer.
+            StatusChange::StillWorking { .. } => Ok(()),
         };
     }
 

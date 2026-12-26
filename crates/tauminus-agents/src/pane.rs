@@ -165,6 +165,11 @@ impl PaneScreen {
                     out.push(PaneSignal::ReportsLost);
                     continue;
                 }
+                StatusChange::StillWorking { at } => {
+                    let evidence = Evidence::Osc7501(self.stamp(at), StatusState::Working);
+                    out.push(PaneSignal::StillWorking(evidence));
+                    continue;
+                }
             };
             if report.app.as_deref() != Some(&*self.agent) {
                 continue;

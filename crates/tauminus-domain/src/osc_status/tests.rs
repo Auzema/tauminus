@@ -607,6 +607,7 @@ fn drained(records: &mut StatusRecords) -> Vec<Option<StatusState>> {
                 Some(report.state)
             }
             StatusChange::Gap => None,
+            StatusChange::StillWorking { .. } => Some(StatusState::Working),
         })
         .collect()
 }
@@ -869,6 +870,9 @@ fn after_a_drain_the_shown_state_is_the_effective_one() {
                         state.apply(Evidence::Osc7501(stamp, report.state))
                     }
                     StatusChange::Gap => state.mark_gap(Source::Osc7501),
+                    StatusChange::StillWorking { .. } => {
+                        state.apply(Evidence::Osc7501(stamp, StatusState::Working))
+                    }
                 };
             }
             let expected = match records.effective() {
@@ -1063,4 +1067,37 @@ fn an_idle_read_drops_only_what_came_before_it() {
     records.forget_until(records.mark());
     apply_pairs(&mut records, "app=claude-code:state=idle");
     assert_eq!(records.app(), Some("claude-code"));
+}
+
+/// `working` said again changes nothing that shows, but it is given once: it
+/// answers what a hook still asks. A repaint of the same is not said again.
+#[test]
+fn a_repeated_working_is_given_and_a_repainted_one_is_not() {
+    let working = "app=claude-code:state=working";
+    let mut records = StatusRecords::default();
+    apply_pairs(&mut records, working);
+    apply_pairs(&mut records, working);
+    // Still waiting to be read: the change itself says it.
+    assert_eq!(drained(&mut records), [Some(StatusState::Working)]);
+    apply_pairs(&mut records, working);
+    apply_pairs(&mut records, working);
+    assert_eq!(
+        records.drain(),
+        [StatusChange::StillWorking { at: HostTime(7) }]
+    );
+    assert_eq!(records.drain(), []);
+
+    let mut painted = StatusRecords::default();
+    apply_pairs(&mut painted, working);
+    assert!(!records.replace(painted, HostTime(8)));
+    assert_eq!(records.drain(), []);
+    // While a child waits the agent does; other states are not said again.
+    apply_pairs(&mut records, "app=claude-code:id=a:state=blocked");
+    apply_pairs(&mut records, working);
+    assert_eq!(drained(&mut records), [Some(BLOCKED)]);
+    apply_pairs(&mut records, "id=a:state=clear");
+    apply_pairs(&mut records, "app=claude-code:state=idle");
+    drained(&mut records);
+    apply_pairs(&mut records, "app=claude-code:state=idle");
+    assert_eq!(records.drain(), []);
 }
