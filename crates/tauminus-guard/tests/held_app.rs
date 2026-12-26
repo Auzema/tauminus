@@ -2034,6 +2034,7 @@ fn a_reconnect_gives_no_status_twice_and_undoes_no_clear() {
             .map(|change| match change {
                 StatusChange::Report { report, .. } => report.state,
                 StatusChange::Gap => panic!("gap"),
+                StatusChange::StillWorking { .. } => StatusState::Working,
             })
             .collect()
     };
