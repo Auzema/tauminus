@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tauminus_domain::git_status::{DiffScope, FileDiff};
-use tauminus_domain::{HostPath, HostRef, ProjectId};
+use tauminus_domain::{HostPath, HostRef, Project, ProjectId};
 use thiserror::Error;
 
 use super::{Projects, ProjectsError};
@@ -25,6 +25,33 @@ pub struct TaskWorktree {
     pub branch: String,
     pub path: HostPath,
     pub identity: Option<String>,
+}
+
+/// A checkout made for one agent, with what its end needs to decide about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentWorktree {
+    pub project: ProjectId,
+    pub tree: TaskWorktree,
+    /// The commit the branch started at.
+    pub base: String,
+}
+
+/// What became of an agent's checkout at the agent's end.
+#[derive(Debug)]
+pub enum AgentWorktreeEnd {
+    /// The checkout and its branch are gone.
+    Removed,
+    /// The branch stays, and so does the checkout unless Git failed part way through.
+    Kept {
+        path: HostPath,
+        branch: String,
+        why: TaskWorktreeError,
+    },
+    /// The checkout is gone, and Git did not confirm that the branch is.
+    BranchLeft {
+        branch: String,
+        error: TaskWorktreeError,
+    },
 }
 
 /// A Git view scoped to one verified, registered checkout on the selected host.
@@ -287,6 +314,20 @@ pub enum TaskWorktreeError {
     Occupied,
     #[error("The task branch already exists. Inspect it in Git or choose a different task name.")]
     BranchExists,
+    #[error("No saved project on this computer has the Git repository of this folder.")]
+    NoProject,
+    #[error(
+        "Several saved projects share the Git repository of this folder. Keep one of them saved and try again."
+    )]
+    SeveralProjects,
+    #[error("The task branch no longer points at the commit it started at.")]
+    Committed,
+    #[error(
+        "Git could not remove the worktree. Check its lock and whether a program still uses the folder."
+    )]
+    Remove,
+    #[error("Git could not delete the task branch. Inspect it in Git.")]
+    BranchDelete,
     #[error("Git could not list the project's worktrees.")]
     List,
     #[error("The selected task worktree changed. Reopen Task worktrees and select it again.")]
@@ -422,6 +463,209 @@ impl Projects {
         Ok(root.root)
     }
 
+    /// Creates a task checkout for an agent working in `folder` on this computer: a new
+    /// branch at that folder's commit, beside the one saved project of its repository.
+    /// `digits` name it when no `name` is given. No setup command runs.
+    pub async fn create_agent_worktree(
+        &self,
+        folder: &HostPath,
+        name: Option<&str>,
+        digits: &str,
+    ) -> Result<AgentWorktree, TaskWorktreeError> {
+        let name = name.unwrap_or(digits);
+        if !task_name(name) {
+            return Err(TaskWorktreeError::Name);
+        }
+        let bound = self
+            .exec
+            .bind(&HostRef::Local, false)
+            .await
+            .map_err(TaskWorktreeError::Execution)?;
+        let bound = bound.as_ref();
+        let (project, common) = self.repository_project(folder, bound).await?;
+        let root = self
+            .local_task_root(&project.id, Some(project.path.as_str()))
+            .await?;
+        let pins = [
+            directory_pin(bound, &root).await?,
+            directory_pin(bound, &common).await?,
+        ];
+        let head = pinned_read(
+            bound,
+            folder,
+            &["rev-parse", "--verify", "HEAD^{commit}"],
+            256,
+            &[],
+        )
+        .await
+        .map_err(|_| TaskWorktreeError::Create)?;
+        let base = object_id(&head.stdout)
+            .ok_or(TaskWorktreeError::Create)?
+            .to_owned();
+        let tree = self
+            .add_task_checkout(
+                &project.id,
+                &HostRef::Local,
+                &root,
+                (name, &base),
+                &pins,
+                bound,
+            )
+            .await?;
+        Ok(AgentWorktree {
+            project: project.id,
+            tree,
+            base,
+        })
+    }
+
+    /// The one saved project of this computer that is a working tree of the repository
+    /// `folder` is in, with that repository's common Git directory. Directories are compared
+    /// by identity, because Git and the saved list may spell one differently.
+    async fn repository_project(
+        &self,
+        folder: &HostPath,
+        bound: &dyn BoundHostExec,
+    ) -> Result<(Project, HostPath), TaskWorktreeError> {
+        let common = common_directory(bound, folder)
+            .await?
+            .ok_or(TaskWorktreeError::NoProject)?;
+        let repository = directory_identity(bound, &common).await?;
+        self.refresh().await?;
+        let mut found = None;
+        for project in self.snapshot().iter() {
+            // Only the root of a working tree has `.git`; a folder inside one is no match.
+            let dot_git = git_path(&project.path, ".git")?;
+            if project.host != HostRef::Local
+                || !matches!(bound.path_absent(dot_git.as_str()).await, Ok(false))
+            {
+                continue;
+            }
+            let Some(other) = common_directory(bound, &project.path).await? else {
+                continue;
+            };
+            if matches!(bound.dir_identity(other.as_str()).await, Ok(Some(id)) if id == repository)
+                && found.replace(project.clone()).is_some()
+            {
+                return Err(TaskWorktreeError::SeveralProjects);
+            }
+        }
+        Ok((found.ok_or(TaskWorktreeError::NoProject)?, common))
+    }
+
+    /// Removes an agent's checkout and then its branch, only if the agent left nothing in
+    /// them: the same registered checkout, on its branch, at its first commit, with no
+    /// changed, untracked or ignored file. Any doubt keeps both, and nothing is forced.
+    pub async fn finish_agent_worktree(&self, worktree: &AgentWorktree) -> AgentWorktreeEnd {
+        let branch = worktree.tree.branch.clone();
+        match self.remove_agent_checkout(worktree).await {
+            Ok(Ok(())) => AgentWorktreeEnd::Removed,
+            Ok(Err(error)) => AgentWorktreeEnd::BranchLeft { branch, error },
+            Err(why) => AgentWorktreeEnd::Kept {
+                path: worktree.tree.path.clone(),
+                branch,
+                why,
+            },
+        }
+    }
+
+    /// The outer error left the branch in place. The inner one is from deleting it, after
+    /// the checkout was removed.
+    async fn remove_agent_checkout(
+        &self,
+        worktree: &AgentWorktree,
+    ) -> Result<Result<(), TaskWorktreeError>, TaskWorktreeError> {
+        let AgentWorktree {
+            project: id,
+            tree,
+            base,
+        } = worktree;
+        // Without its identity, a new checkout at the same path and commit looks the same.
+        let identity = tree
+            .identity
+            .as_deref()
+            .ok_or(TaskWorktreeError::Selection)?;
+        let root = self.local_task_root(id, None).await?;
+        let checkout = selected_path(&root, &tree.branch, tree.path.as_str())?;
+        let _writers = self.hold_task_project(id, &root).await?;
+        let bound = self
+            .exec
+            .bind(&HostRef::Local, false)
+            .await
+            .map_err(TaskWorktreeError::Execution)?;
+        let bound = bound.as_ref();
+        let (mut pins, _, _) = checkout_pins(bound, &root, &checkout, Some(identity)).await?;
+        let repository =
+            Self::verify_registered_checkout(bound, &root, &checkout, &tree.branch, &pins).await?;
+        let shared = [
+            directory_pin(bound, &root).await?,
+            directory_pin(bound, &repository.common_dir).await?,
+        ];
+        pins.extend(shared.clone());
+        pins.push(directory_pin(bound, &repository.git_dir).await?);
+        pin_selected_head(
+            bound,
+            &checkout,
+            &repository.git_dir,
+            &tree.branch,
+            &mut pins,
+        )
+        .await?;
+        let head = pinned_read(
+            bound,
+            &checkout,
+            &["rev-parse", "--verify", "HEAD^{commit}"],
+            256,
+            &pins,
+        )
+        .await?;
+        if object_id(&head.stdout) != Some(base.as_str()) {
+            return Err(TaskWorktreeError::Committed);
+        }
+        verify_index_flags(bound, &checkout, &pins).await?;
+        let scope = ProjectScope {
+            host: HostRef::Local,
+            root: checkout.clone(),
+        };
+        if !GitChanges::new(Arc::clone(&self.exec))
+            .task_checkout_is_clean(id, &scope, &pins)
+            .await
+            .map_err(TaskWorktreeError::Policy)?
+        {
+            return Err(TaskWorktreeError::Dirty);
+        }
+
+        let mut remove = crate::project_git::request(
+            &root,
+            &["worktree", "remove", "--", checkout.as_str()],
+            16_384,
+            Duration::from_secs(120),
+        );
+        // Git deletes what these name, so they are checked only up to dispatch.
+        remove.dispatch_pins = pins;
+        let removed = bound
+            .run(remove)
+            .await
+            .map_err(TaskWorktreeError::Execution)?;
+        if removed.code != Some(0) {
+            return Err(TaskWorktreeError::Remove);
+        }
+        // Naming the old commit keeps a branch that moved after the checks.
+        let reference = format!("refs/heads/{}", tree.branch);
+        let mut delete = crate::project_git::request(
+            &root,
+            &["update-ref", "-d", &reference, base],
+            16_384,
+            Duration::from_secs(15),
+        );
+        delete.dispatch_pins = shared.into();
+        Ok(match bound.run(delete).await {
+            Ok(output) if output.code == Some(0) => Ok(()),
+            Ok(_) => Err(TaskWorktreeError::BranchDelete),
+            Err(error) => Err(TaskWorktreeError::Execution(error)),
+        })
+    }
+
     /// Creates a new branch and sibling checkout without reusing an existing branch.
     pub async fn create_task_worktree(
         &self,
@@ -449,8 +693,15 @@ impl Projects {
             .bind(&HostRef::Local, false)
             .await
             .map_err(TaskWorktreeError::Execution)?;
-        self.add_task_checkout(id, &HostRef::Local, &root, name, origin, bound.as_ref())
-            .await
+        self.add_task_checkout(
+            id,
+            &HostRef::Local,
+            &root,
+            (name, "HEAD"),
+            origin,
+            bound.as_ref(),
+        )
+        .await
     }
 
     async fn add_task_checkout(
@@ -458,7 +709,7 @@ impl Projects {
         id: &ProjectId,
         host: &HostRef,
         root: &HostPath,
-        name: &str,
+        (name, start): (&str, &str),
         origin: &[PathPin],
         bound: &dyn BoundHostExec,
     ) -> Result<TaskWorktree, TaskWorktreeError> {
@@ -475,7 +726,7 @@ impl Projects {
         if !saved.is_some_and(|project| project.host == *host && project.path == *root) {
             return Err(TaskWorktreeError::ProjectChanged);
         }
-        checkout::register(bound, root, &tree, origin).await?;
+        checkout::register(bound, root, &tree, start, origin).await?;
         tree.identity = task_agent_identity(bound, &tree.path).await;
         Ok(tree)
     }
@@ -1069,12 +1320,7 @@ impl WorktreeRecovery {
             &pins,
         )
         .await?;
-        let oid = std::str::from_utf8(&tip.stdout)
-            .map_err(|_| TaskWorktreeError::Selection)?
-            .trim_end_matches(['\r', '\n']);
-        if !matches!(oid.len(), 40 | 64) || !oid.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return Err(TaskWorktreeError::Selection);
-        }
+        let oid = object_id(&tip.stdout).ok_or(TaskWorktreeError::Selection)?;
 
         // Detach only this checkout's HEAD. Keeping its registration preserves
         // the index, including stage-only writes, and reserves its Git directory.
@@ -1104,6 +1350,33 @@ impl WorktreeRecovery {
         }
         Ok(())
     }
+}
+
+/// A full object id as `rev-parse` prints it. Only that may become a Git argument.
+fn object_id(stdout: &[u8]) -> Option<&str> {
+    let id = std::str::from_utf8(stdout)
+        .ok()?
+        .trim_end_matches(['\r', '\n']);
+    (matches!(id.len(), 40 | 64) && id.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(id)
+}
+
+/// The common Git directory of the repository `folder` is in, or `None` when Git finds none.
+async fn common_directory(
+    bound: &dyn BoundHostExec,
+    folder: &HostPath,
+) -> Result<Option<HostPath>, TaskWorktreeError> {
+    let request = crate::project_git::request(
+        folder,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        16_384,
+        Duration::from_secs(15),
+    );
+    let output = bound.run(request).await.map_err(exec_failure)?;
+    Ok(std::str::from_utf8(&output.stdout)
+        .ok()
+        .filter(|_| output.code == Some(0) && !output.truncated)
+        .and_then(|text| text.lines().next())
+        .and_then(|line| super::parse_root(folder.family(), line)))
 }
 
 /// A busy SSH connection refused the command before the host ran it. Report that
