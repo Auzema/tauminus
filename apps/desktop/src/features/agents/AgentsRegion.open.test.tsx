@@ -1666,6 +1666,19 @@ describe("opening a row whose agent has no pane", () => {
   });
 
   it.each([
+    ["says a lost link may still run before the row turns stale", [true], LOST],
+    ["says closed when the list also confirms an end", [true, false], CLOSED],
+  ] as const)("%s", async (_, ends, said) => {
+    const { backend, toasts, tabs, before } = await paneless();
+    const [one] = backend.live.splice(0);
+    backend.live.push(...ends.map((lost) => ({ ...one!, end: { exitCode: null, lost } })));
+    await codexRow().click();
+    await waitFor(() => expect(toasts).toEqual([said]));
+    expect(backend.attached).toEqual([]);
+    expect(tabs()).toHaveLength(before);
+  });
+
+  it.each([
     ["turns stale", false, LOST],
     ["is current again", true, CLOSED],
   ] as const)("takes the row as it is when the list answers: it %s", async (_, stale, said) => {

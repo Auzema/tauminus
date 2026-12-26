@@ -1237,13 +1237,14 @@ export class SavedWorkspaces {
     const own = list.filter((s) => s.agent && agentKeyId(s.agent.key) === id);
     const one = own.find((s) => s.end === null);
     if (!one) {
-      // A lost link leaves the row stale, and nothing known of its process.
+      // A lost link says nothing of the process. The list can say so before the row turns stale.
       const stale = this.#app.agentSessions
         ?.backendRows()
         .find((row) => agentKeyId(row.key) === id)?.stale;
+      const lost = own.some((s) => s.end?.lost);
       const over = own.some((s) => s.end && !s.end.lost);
       this.#app.toast(
-        stale && !over
+        (stale || lost) && !over
           ? "The connection to this agent was lost and it may still run."
           : "This agent's terminal is closed.",
       );
