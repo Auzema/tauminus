@@ -803,10 +803,11 @@ rebound.
   even when that pane is disconnected or its agent has ended. With no such pane
   it opens a tab on the agent's running session. Only when that session is known
   to be over it says "This agent's terminal is closed."; an agent whose link was
-  lost may still run, and it says that instead. When the sessions cannot be
-  listed or the tab cannot open, it says why. It never starts a new agent. It
-  does not expand the project in the Hosts tree, and the row is not
-  highlighted.
+  lost may still run, and it says that instead. When nothing says what became of
+  the session, it says "No running terminal was found for this agent." When the
+  sessions cannot be listed or the tab cannot open, it says why. It never starts
+  a new agent. It does not expand the project in the Hosts tree, and the row is
+  not highlighted.
 - A host that lost its connection keeps its rows, with the last known result
   marked stale. Connection errors show apart and never replace the work
   status.

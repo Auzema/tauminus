@@ -1253,12 +1253,15 @@ export class SavedWorkspaces {
       const stale = this.#app.agentSessions
         ?.backendRows()
         .find((row) => agentKeyId(row.key) === id)?.stale;
-      const lost = own.some((s) => s.end?.lost);
+      const lost = stale || own.some((s) => s.end?.lost);
+      // "Closed" is said only of an end the list confirms.
       const over = own.some((s) => s.end && !s.end.lost);
       this.#app.toast(
-        (stale || lost) && !over
-          ? "The connection to this agent was lost and it may still run."
-          : "This agent's terminal is closed.",
+        over
+          ? "This agent's terminal is closed."
+          : lost
+            ? "The connection to this agent was lost and it may still run."
+            : "No running terminal was found for this agent.",
       );
       return false;
     }

@@ -264,7 +264,7 @@ describe("opening a row from the Agents flyout", () => {
     await vi.waitFor(() => expect(flyoutEl()).toBeNull());
   });
 
-  it("keeps the flyout open and says so when the agent's terminal is closed", async () => {
+  it("keeps the flyout open and says so when no terminal of the agent is found", async () => {
     const { app, agents, host } = await setup({ hostProject: false });
     agents.openPlain({ ...startRequest, hostId: host.id });
     await show(app);
@@ -276,7 +276,7 @@ describe("opening a row from the Agents flyout", () => {
     await fly.getByRole("button", { name: /^Claude Code\./u }).click();
     await settle();
     off();
-    expect(toasts).toEqual(["This agent's terminal is closed."]);
+    expect(toasts).toEqual(["No running terminal was found for this agent."]);
     await expect.element(flyout()).toBeVisible();
   });
 

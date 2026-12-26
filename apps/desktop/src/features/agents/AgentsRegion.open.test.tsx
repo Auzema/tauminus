@@ -767,7 +767,7 @@ describe("opening an Agents row", () => {
     await expect.element(region().getByRole("listitem")).not.toBeInTheDocument();
   });
 
-  it("says an agent's terminal is closed, and opens and starts nothing", async () => {
+  it("says no terminal was found when nothing lists the agent, and starts nothing", async () => {
     const { app, agents } = await setup();
     // Another window holds its terminal.
     agents.openPlain(startRequest);
@@ -778,7 +778,7 @@ describe("opening an Agents row", () => {
     await rowButton(/^Claude Code\./u).click();
     await settle();
     off();
-    expect(toasts).toEqual(["This agent's terminal is closed."]);
+    expect(toasts).toEqual(["No running terminal was found for this agent."]);
     expect(app.workspace.getSnapshot().tabs.length).toBe(before);
     expect(agents.starts).toHaveLength(1);
     await expect.element(rowButton(/^Claude Code\./u)).toBeVisible();
@@ -1441,6 +1441,7 @@ describe("the row menu", () => {
 
 const SIZE = { cols: 80, rows: 24 };
 const CLOSED = "This agent's terminal is closed.";
+const NOT_FOUND = "No running terminal was found for this agent.";
 const UNLISTED =
   "The terminals that go on without the app could not be listed. This one may still run.";
 const codex = { ...startRequest, cli: "codex" };
@@ -1640,9 +1641,12 @@ describe("opening a row whose agent has no pane", () => {
     expect(backend.attached).toEqual(["session-1"]);
   });
 
-  it.each(["has left the list", "is listed as ended"] as const)(
-    "says the terminal is closed when the agent %s between the click and the answer",
-    async (how) => {
+  it.each([
+    ["has left the list", NOT_FOUND],
+    ["is listed as ended", CLOSED],
+  ] as const)(
+    "says what is known when the agent %s between the click and the answer",
+    async (how, said) => {
       const { backend, toasts, tabs, before } = await paneless();
       const release = backend.hold();
       await codexRow().click();
@@ -1651,7 +1655,7 @@ describe("opening a row whose agent has no pane", () => {
       const ended = { ...backend.live[0]!, end: { exitCode: 0, lost: false } };
       backend.live.splice(0, 1, ...(how === "is listed as ended" ? [ended] : []));
       release();
-      await waitFor(() => expect(toasts).toEqual([CLOSED]));
+      await waitFor(() => expect(toasts).toEqual([said]));
       expect(backend.attached).toEqual([]);
       expect(tabs()).toHaveLength(before);
     },
@@ -1684,9 +1688,18 @@ describe("opening a row whose agent has no pane", () => {
     expect(tabs()).toHaveLength(before);
   });
 
+  it("says no terminal was found once the app dropped a lost session", async () => {
+    const { backend, toasts } = await paneless();
+    // The row is not stale yet, and nothing ties the session to it any more.
+    const end = { exitCode: null, lost: true };
+    backend.live.splice(0, 1, { ...backend.live[0]!, agent: null, end });
+    await codexRow().click();
+    await waitFor(() => expect(toasts).toEqual([NOT_FOUND]));
+  });
+
   it.each([
     ["turns stale", false, LOST],
-    ["is current again", true, CLOSED],
+    ["is current again", true, NOT_FOUND],
   ] as const)("takes the row as it is when the list answers: it %s", async (_, stale, said) => {
     const { agents, backend, key, toasts } = await paneless();
     if (stale) agents.detach(key);
@@ -1721,7 +1734,7 @@ describe("opening a row whose agent has no pane", () => {
         part === "host" ? { ...key, hostId: "elsewhere" } : { ...key, instance: "plain:other" };
       backend.live.splice(0, 1, running("session-9", other));
       await codexRow().click();
-      await waitFor(() => expect(toasts).toEqual([CLOSED]));
+      await waitFor(() => expect(toasts).toEqual([NOT_FOUND]));
       expect(backend.attached).toEqual([]);
       expect(tabs()).toHaveLength(before);
       backend.live.push(running("session-1", key));
@@ -1860,7 +1873,7 @@ describe("opening a row whose agent has no pane", () => {
     // The agent ends while the other pane still opens.
     backend.live.splice(0);
     release();
-    await waitFor(() => expect(toasts).toEqual([CLOSED]));
+    await waitFor(() => expect(toasts).toEqual([NOT_FOUND]));
     expect(app.workspace.getSnapshot().tabs).toHaveLength(tabs);
     expect(backend.attached).toEqual([]);
   });
