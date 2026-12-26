@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use tauminus_domain::TerminalSize;
 use tauminus_domain::hold::{Frame, MAX_CHUNK, MIN_WINDOW, Profile, RING, Resume, WINDOW};
+use tauminus_domain::osc_status::MAX_OSC_PAYLOAD;
 
 use super::carry::Parts;
 use super::model::{Model, ModelState, Saved};
@@ -97,7 +98,13 @@ impl Output {
                 let model = Model::load(saved, size, profile, |from| ring.since(from))?;
                 (model, state.1)
             } else {
-                let model = Model::new(size, profile, history, ring.end());
+                let mut model = Model::new(size, profile, history, ring.end());
+                // A report the hand-over cut in two ends in what follows.
+                let longest = MAX_OSC_PAYLOAD as u64 + 2;
+                let from = ring.end().saturating_sub(longest).max(ring.start());
+                if let Some(tail) = ring.since(from) {
+                    model.hear(&tail);
+                }
                 (model, Some(ring.end()))
             };
         // In place of what reading the paint and the output again gave.
@@ -1345,5 +1352,23 @@ mod tests {
         // A fault in the screen is none in the records.
         output.renew();
         assert_eq!(output.model.records(), records);
+    }
+
+    /// With no screen to hand over, a report that had only half come is still
+    /// read whole by the next release.
+    #[test]
+    fn a_report_cut_by_a_hand_over_with_no_screen_is_read_whole() {
+        let mut output = Output::new(size(80, 24), Profile::default(), 100);
+        output.push(b"\x1b]7501;state=working:app=codex\x07\x1b]7501;state=done:ap");
+        while output.step().0 {}
+        let mut parts = Parts::default();
+        let mut state = serde_json::to_value(output.save(&mut parts).unwrap()).unwrap();
+        state["model"] = serde_json::Value::Null;
+        let state = serde_json::from_value(state).unwrap();
+        let mut next = Output::load(state, &mut parts, 100).unwrap();
+        next.push(b"p=codex\x07");
+        while next.step().0 {}
+        let records = next.model.records();
+        assert!(records.contains("state=done:app=codex"), "{records:?}");
     }
 }

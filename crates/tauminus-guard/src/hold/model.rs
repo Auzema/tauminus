@@ -467,6 +467,12 @@ impl Model {
         }
     }
 
+    /// Reads output that the screen does not get, for the records and a
+    /// report cut in it. A query in it is not answered.
+    pub(super) fn hear(&mut self, bytes: &[u8]) {
+        let _ = self.status.read(bytes);
+    }
+
     /// Keeps the records and what was half read of them from the model this
     /// one replaces.
     pub(super) fn keep_records(&mut self, from: &mut Self) {
