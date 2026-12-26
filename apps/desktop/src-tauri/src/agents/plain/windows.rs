@@ -2482,6 +2482,7 @@ mod tests {
             panic!("a direct launch has no script to stop");
         };
         assert_eq!(process.program.as_ref(), program.argv.first());
+        crate::use_console_host_in_tests();
         start
             .open(
                 &tauminus_app::LocalShells::new(
@@ -2638,6 +2639,7 @@ mod tests {
             ),
         )
         .unwrap();
+        crate::use_console_host_in_tests();
         let shells = tauminus_app::LocalShells::new(
             std::sync::Arc::new(tauminus_pty::NativePtyLauncher),
             std::sync::Arc::new(tauminus_app::SessionManager::new(

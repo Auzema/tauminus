@@ -12,10 +12,11 @@
 //! no read reaches a network share.
 //!
 //! The observer binds a run on the mode switches a CLI writes, so it needs
-//! the system's `ConPTY` to pass them through to the session's output. Build
-//! 26300 of Windows 11 does, as the observer lab measured there (#1050); an
-//! older build is reported unsupported, and its panes keep the legacy
-//! foreground path until it is measured.
+//! `ConPTY` to pass them through to the session's output. Build 26300 of
+//! Windows 11 does, as the observer lab measured there with the host built into
+//! Windows (#1050); an older build is reported unsupported, and its panes keep
+//! the legacy foreground path until it is measured, also with the shipped
+//! console host (#1175).
 
 use std::collections::HashMap;
 use std::ffi::c_void;

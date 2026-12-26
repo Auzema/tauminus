@@ -167,6 +167,21 @@ impl Lab {
     /// With `Legacy`, as the desktop with the switch off: no feed and no
     /// observer task.
     fn with_mode(mode: ObserverMode) -> Self {
+        // The host the app ships, as the desktop picks it (#1181).
+        #[cfg(windows)]
+        {
+            static PICKED: std::sync::Once = std::sync::Once::new();
+            PICKED.call_once(|| {
+                let resources = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .ancestors()
+                    .nth(2)
+                    .unwrap()
+                    .join("apps")
+                    .join("desktop")
+                    .join("src-tauri");
+                tauminus_pty::use_shipped_console_host(&resources).unwrap();
+            });
+        }
         let dir =
             std::env::temp_dir().join(format!("tauminus-observer-lab-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("integration")).unwrap();

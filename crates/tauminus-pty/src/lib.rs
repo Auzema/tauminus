@@ -22,6 +22,8 @@
 
 #[cfg(unix)]
 mod bundled_helper;
+#[cfg(windows)]
+mod console_host;
 mod file_stamp;
 mod foreground;
 #[cfg(unix)]
@@ -30,6 +32,8 @@ mod integration;
 mod local_fs;
 #[cfg(unix)]
 pub use bundled_helper::{installed_helper, verified_bundled_helper};
+#[cfg(windows)]
+pub use console_host::use_shipped_console_host;
 mod local_host;
 mod process;
 pub mod share_links;
@@ -139,6 +143,9 @@ fn spawn(
     shell: &LocalShell,
     size: TerminalSize,
 ) -> Result<TerminalStream, LaunchError> {
+    // Every test that opens a terminal does so with the shipped host.
+    #[cfg(all(test, windows))]
+    console_host::tests::pick_for_tests();
     #[cfg(windows)]
     check_cmd_working_directory(&command)?;
     #[cfg(windows)]
