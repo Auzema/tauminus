@@ -779,7 +779,10 @@ async fn home_cannot_be_removed_renamed_moved_or_repointed() {
     ));
     for result in [
         r.projects.rename(&home, "x").await,
-        r.projects.move_to(&home, 0).await,
+        r.projects
+            .move_relative(&home, &ProjectMoveTarget::StepUp)
+            .await
+            .map(drop),
         r.projects.set_path(&home, "/tmp").await.map(drop),
     ] {
         assert!(matches!(
@@ -804,7 +807,10 @@ async fn home_stays_first_while_other_local_projects_reorder() {
     r.folders.set(&HostRef::Local, "/w/b", Ok(()));
     add(&r, &HostRef::Local, "/w/a").await.unwrap();
     let b = add(&r, &HostRef::Local, "/w/b").await.unwrap().project;
-    r.projects.move_to(&b.id, 0).await.unwrap();
+    r.projects
+        .move_relative(&b.id, &ProjectMoveTarget::StepUp)
+        .await
+        .unwrap();
     let names: Vec<_> = r
         .projects
         .list()
@@ -821,7 +827,10 @@ async fn reorder_touches_only_the_projects_of_that_host() {
     let a = add(&r, &r.web, "/srv/api").await.unwrap().project;
     let b = add(&r, &r.web, "/srv/web").await.unwrap().project;
     let other = add(&r, &HostRef::Local, "/srv/api").await.unwrap().project;
-    r.projects.move_to(&b.id, 0).await.unwrap();
+    r.projects
+        .move_relative(&b.id, &ProjectMoveTarget::StepUp)
+        .await
+        .unwrap();
     let list = r.projects.list().await;
     let on_web: Vec<_> = list
         .iter()
@@ -831,10 +840,6 @@ async fn reorder_touches_only_the_projects_of_that_host() {
     assert_eq!(on_web, [(b.id.clone(), 0), (a.id.clone(), 1)]);
     let local = list.iter().find(|e| e.project.id == other.id).unwrap();
     assert_eq!(local.project.order, 0);
-    assert!(matches!(
-        r.projects.move_to(&a.id, 2).await,
-        Err(ProjectsError::Project(ProjectError::Position { .. }))
-    ));
 }
 
 #[tokio::test]
@@ -1026,11 +1031,16 @@ async fn concurrent_changes_on_different_folders_all_survive() {
     let b = add(&r, &r.web, "/w/b").await.unwrap().project;
     let c = add(&r, &r.web, "/w/c").await.unwrap().project;
     let (r1, r2, r3, r4) = (r.clone(), r.clone(), r.clone(), r.clone());
+    let anchor = a.id.clone();
     let (a_id, c_id) = (a.id.clone(), c.id.clone());
     let (t1, t2, t3, t4) = tokio::join!(
         async move { add(&r1, &r1.web, "/w/d").await.map(drop) },
         async move { r2.projects.rename(&a_id, "renamed").await },
-        async move { r3.projects.move_to(&c_id, 0).await },
+        async move {
+            r3.projects
+                .move_relative(&c_id, &ProjectMoveTarget::Before(anchor))
+                .await
+        },
         async move { add(&r4, &r4.web, "/w/e").await.map(drop) },
     );
     for t in [t1, t4] {

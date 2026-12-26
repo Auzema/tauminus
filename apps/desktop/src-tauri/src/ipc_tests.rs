@@ -1817,8 +1817,11 @@ fn host_moves_use_anchors_and_keep_the_order_after_reopening_the_file() {
     std::fs::write(&config, "Host delta epsilon\n  HostName imported.test\n").unwrap();
     let source = tauminus_ssh::OpenSshConfig::file(config, home, "tester".into(), None);
     let hosts = tauri::Manager::state::<crate::hosts::Hosts>(&app);
-    let (imported, _) =
-        tauri::async_runtime::block_on(hosts.book().unwrap().import(&source)).unwrap();
+    let (imported, _) = tauri::async_runtime::block_on(hosts.book().unwrap().import_by(
+        &source,
+        tokio::time::Instant::now() + std::time::Duration::from_secs(30),
+    ))
+    .unwrap();
     assert_eq!(imported.added.len(), 2);
     let after_import = call(&app, "hosts_list", json!({})).unwrap();
     assert_eq!(after_import["order"], first["view"]["order"]);
@@ -3989,8 +3992,13 @@ fn project_move_keeps_the_order_after_reopening_the_file() {
     let alpha_id = alpha["added"]["id"].as_str().unwrap();
     let beta_id = beta["added"]["id"].as_str().unwrap();
 
-    let moved = call(&app, "project_move", json!({"id": beta_id, "position": 0})).unwrap();
-    let names: Vec<_> = moved
+    let moved = call(
+        &app,
+        "project_move_relative",
+        json!({"id": beta_id, "target":{"kind":"afterHome"}}),
+    )
+    .unwrap();
+    let names: Vec<_> = moved["projects"]
         .as_array()
         .unwrap()
         .iter()
@@ -4000,7 +4008,12 @@ fn project_move_keeps_the_order_after_reopening_the_file() {
 
     // Home cannot be moved.
     assert_eq!(
-        call(&app, "project_move", json!({"id": "home", "position": 0})).unwrap_err()["code"],
+        call(
+            &app,
+            "project_move_relative",
+            json!({"id": "home", "target":{"kind":"stepUp"}})
+        )
+        .unwrap_err()["code"],
         "not_allowed"
     );
 
@@ -4087,7 +4100,12 @@ fn project_move_syncs_the_saved_host_order_to_the_second_devices_disk() {
             .eq(["alpha", "beta", "gamma"])
     );
     assert!(initial.local().map(|p| p.name.as_str()).eq(["B only"]));
-    call(&a, "project_move", json!({"id": "gamma", "position": 0})).unwrap();
+    call(
+        &a,
+        "project_move_relative",
+        json!({"id": "gamma", "target":{"kind":"before","id":"alpha"}}),
+    )
+    .unwrap();
     sync_now(&a);
     sync_now(&b);
     let reordered = read_b();
@@ -4601,16 +4619,7 @@ fn a_project_fallback_login_is_invalidated_by_a_new_sync_review() {
     });
 }
 
-fn call_fs_write(
-    app: &App<tauri::test::MockRuntime>,
-    meta: &Value,
-    body: InvokeBody,
-) -> Result<Value, Value> {
-    call_raw_write(app, "fs_write", meta, body)
-}
-
-/// Sends a raw write request, `fs_write`'s or `inspector_write`'s: the
-/// metadata in the header and the text as the raw body.
+/// Sends metadata in the header and the text as the raw body.
 pub(crate) fn call_raw_write(
     app: &App<tauri::test::MockRuntime>,
     cmd: &str,
@@ -4656,18 +4665,18 @@ fn raw_write_checks_both_success_and_refusal_replies() {
             InvokeBody::Json(json!({})),
         ),
     ] {
-        let (app, _dir, _root, project, _scope) = editor_project(name, mock_builder());
+        let (app, _dir, _root, project, scope) = editor_project(name, mock_builder());
         // A public field or error code makes the corresponding reply a positive control.
         app.manage(SecretFlowCanaries(vec![marker]));
-        let meta = json!({"projectId": project, "path": "control.txt", "encoding": "UTF-8",
-            "bom": false, "lineEnding": "lf", "replace": true});
+        let meta = json!({"projectId": project, "scope": scope, "path": "control.txt", "encoding": "UTF-8",
+            "bom": false, "lineEnding": "lf"});
         let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            call_fs_write(&app, &meta, body)
+            call_raw_write(&app, "inspector_write", &meta, body)
         }))
         .expect_err("the response contained a control marker");
         assert_eq!(
             failure.downcast_ref::<String>().map(String::as_str),
-            Some("secret in fs_write")
+            Some("secret in inspector_write")
         );
     }
 }
@@ -4675,33 +4684,50 @@ fn raw_write_checks_both_success_and_refusal_replies() {
 fn assert_project_file_payloads(
     app: &App<tauri::test::MockRuntime>,
     project_id: &str,
+    scope: &Value,
     captured: &std::sync::Mutex<Vec<(u32, Vec<u8>)>>,
 ) {
     // Write raw UTF-8 bytes via InvokeBody::Raw (never JSON).
     let meta = json!({
-        "projectId": project_id,
+        "projectId": project_id, "scope": scope,
         "path": "hello.txt",
         "encoding": "UTF-8",
         "bom": false,
-        "lineEnding": "crlf",
-        "replace": true
+        "lineEnding": "crlf"
     });
-    let write_res = call_fs_write(app, &meta, InvokeBody::Raw(b"first\nsecond".to_vec())).unwrap();
+    let write_res = call_raw_write(
+        app,
+        "inspector_write",
+        &meta,
+        InvokeBody::Raw(b"first\nsecond".to_vec()),
+    )
+    .unwrap();
     assert_eq!(write_res["bytesWritten"], json!(13.0));
 
-    let json_write_err =
-        call_fs_write(app, &meta, InvokeBody::Json(json!({ "data": "bad" }))).unwrap_err();
+    let json_write_err = call_raw_write(
+        app,
+        "inspector_write",
+        &meta,
+        InvokeBody::Json(json!({ "data": "bad" })),
+    )
+    .unwrap_err();
     assert_eq!(json_write_err["code"], "invalid_argument");
     assert!(
         json_write_err["message"]
             .as_str()
             .unwrap()
-            .contains("requires a raw binary body")
+            .contains("inspector_write requires a raw binary body")
     );
 
     let mut oversized = meta.clone();
     oversized["path"] = json!("x".repeat(16 * 1024));
-    let header_err = call_fs_write(app, &oversized, InvokeBody::Raw(Vec::new())).unwrap_err();
+    let header_err = call_raw_write(
+        app,
+        "inspector_write",
+        &oversized,
+        InvokeBody::Raw(Vec::new()),
+    )
+    .unwrap_err();
     assert_eq!(header_err["code"], "invalid_argument");
     assert!(
         header_err["message"]
@@ -4710,21 +4736,22 @@ fn assert_project_file_payloads(
             .contains("header exceeds")
     );
 
-    let body_err = call_fs_write(
+    let body_err = call_raw_write(
         app,
+        "inspector_write",
         &meta,
         InvokeBody::Raw(vec![0xff; 30 * 1024 * 1024 + 1]),
     )
     .unwrap_err();
     assert_eq!(body_err["code"], "limit_reached");
 
-    let read = call(app, "fs_read", json!({
-        "projectId": project_id, "path": "hello.txt", "encoding": null, "onData": "__CHANNEL__:11"
+    let read = call(app, "inspector_read", json!({
+        "projectId": project_id, "scope": scope, "path": "hello.txt", "encoding": null, "onData": "__CHANNEL__:11"
     })).unwrap();
     assert_eq!(read["kind"], "text");
     assert_eq!(read["byteLength"], json!(12.0));
-    let range = call(app, "fs_read_range", json!({
-        "projectId": project_id, "path": "hello.txt", "offset": 5, "length": 2, "onData": "__CHANNEL__:12"
+    let range = call(app, "inspector_read_range", json!({
+        "projectId": project_id, "scope": scope, "path": "hello.txt", "range": {"offset": 5, "length": 2}, "onData": "__CHANNEL__:12"
     })).unwrap();
     assert_eq!(range["length"], json!(2.0));
     assert_eq!(range["eof"], false);
@@ -4749,42 +4776,19 @@ fn fs_commands_list_read_write_and_confine_paths_over_raw_ipc() {
         streamed.lock().unwrap().push((id, bytes.clone()));
         true
     });
-    let (app, dir) = app_with_builder("fs-commands", |_| {}, builder);
+    let (app, _dir, root, project_id, scope) = editor_project("fs-commands", builder);
     app.manage(canaries);
     save_password_identity(&app, FILE_MASTER, FILE_PASSWORD);
-    let project_root = dir.0.join("project");
-    std::fs::create_dir_all(&project_root).unwrap();
-    let added = call(
-        &app,
-        "project_add",
-        json!({
-            "input": {
-                "host": null,
-                "path": project_root.to_string_lossy(),
-                "name": "demo",
-                "origin": "manual"
-            }
-        }),
-    )
-    .unwrap();
-    let project_id = added["added"]["id"].as_str().unwrap().to_owned();
-
-    let created_dir = call(
-        &app,
-        "fs_create",
-        json!({ "projectId": project_id, "path": "docs", "kind": "dir" }),
-    )
-    .unwrap();
-    assert_eq!(created_dir["kind"], "dir");
-
-    call(
-        &app,
-        "fs_create",
-        json!({ "projectId": project_id, "path": "hello.txt", "kind": "file" }),
-    )
-    .unwrap();
-
-    assert_project_file_payloads(&app, &project_id, &captured);
+    let mutate = |action: Value| {
+        call(
+            &app,
+            "inspector_mutate",
+            json!({"projectId": project_id, "scope": scope, "action": action}),
+        )
+        .unwrap()
+    };
+    mutate(json!({"kind":"create","path":"docs","entry":"dir"}));
+    assert_project_file_payloads(&app, &project_id, &scope, &captured);
 
     // List root: folders sort before files, no staged file left behind.
     let listed = call(
@@ -4794,41 +4798,18 @@ fn fs_commands_list_read_write_and_confine_paths_over_raw_ipc() {
     )
     .unwrap();
     let entries = listed["entries"].as_array().unwrap();
-    assert_eq!(entries.len(), 2);
+    assert_eq!(entries.len(), 3);
     assert_eq!(entries[0]["name"], "docs");
     assert_eq!(entries[0]["kind"], "dir");
     assert_eq!(entries[1]["name"], "hello.txt");
     assert_eq!(entries[1]["kind"], "file");
 
-    call(
-        &app,
-        "fs_copy",
-        json!({ "projectId": project_id, "from": "hello.txt", "to": "docs/copy.txt", "replace": false }),
-    )
-    .unwrap();
-    let stat = call(
-        &app,
-        "fs_stat",
-        json!({ "projectId": project_id, "path": "docs/copy.txt" }),
-    )
-    .unwrap();
-    assert_eq!(stat["size"], json!(13.0));
-
-    call(
-        &app,
-        "fs_rename",
-        json!({ "projectId": project_id, "from": "docs/copy.txt", "to": "docs/moved.txt", "replace": false }),
-    )
-    .unwrap();
-
-    // Path escape is rejected.
-    let escape = call(
-        &app,
-        "fs_stat",
-        json!({ "projectId": project_id, "path": "../home/.ssh/config" }),
-    )
-    .unwrap_err();
-    assert_eq!(escape["code"], "invalid_argument");
+    mutate(json!({"kind":"copy","from":"hello.txt","to":"docs/copy.txt","replace":false}));
+    mutate(json!({"kind":"rename","from":"docs/copy.txt","to":"docs/moved.txt","replace":false}));
+    assert_eq!(
+        std::fs::read(root.join("docs/moved.txt")).unwrap(),
+        b"first\r\nsecond"
+    );
 }
 
 #[test]

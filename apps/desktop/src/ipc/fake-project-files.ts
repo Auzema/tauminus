@@ -16,10 +16,7 @@ import type {
   FsListingView,
   FsRangeResult,
   FsReadResult,
-  FsWriteOptions,
-  FsWriteView,
   MetadataReasonSpec,
-  ProjectFilesClient,
 } from "./project-files.ts";
 import { SessionCommandError } from "./sessions.ts";
 
@@ -166,7 +163,7 @@ function entryView(path: string, node: FakeNode): FsEntryView {
 }
 
 /** In-memory fake for Vitest and Playwright tests. */
-export class FakeProjectFilesClient implements ProjectFilesClient {
+export class FakeProjectFilesClient {
   private readonly trees = new Map<string, Map<string, FakeNode>>();
   private readonly persist: FakeGitFixture["saved"] | undefined;
 
@@ -294,12 +291,7 @@ export class FakeProjectFilesClient implements ProjectFilesClient {
     };
   }
 
-  async write(
-    projectId: string,
-    path: string,
-    text: string,
-    options?: FsWriteOptions,
-  ): Promise<FsWriteView> {
+  async write(projectId: string, path: string, text: string, options?: { replace: boolean }) {
     const key = normalize(path);
     const t = this.tree(projectId);
     requireParent(t, key);

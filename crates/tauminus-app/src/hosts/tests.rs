@@ -8,6 +8,10 @@ use crate::ports::BoxFuture;
 
 use super::*;
 
+fn import_deadline() -> tokio::time::Instant {
+    tokio::time::Instant::now() + std::time::Duration::from_secs(30)
+}
+
 #[derive(Clone, Copy)]
 enum ImportFault {
     RenameNotApplied,
@@ -394,8 +398,8 @@ async fn an_unchanged_host_move_does_not_write_or_advance_the_revision() {
     book.edit(|i| i.put_host(host)).await.unwrap();
     let revision = *book.changes().borrow();
     store.fail.store(true, Ordering::Relaxed);
-    let unchanged = book
-        .move_host(&id, &HostMoveTarget::AfterLocal)
+    let (unchanged, _) = book
+        .move_host_with_fallback(&id, HostMoveTarget::AfterLocal, &[])
         .await
         .unwrap();
     assert_eq!(unchanged.host_order(), []);
@@ -470,7 +474,7 @@ async fn import_maps_settings_into_one_group_and_skips_repeats() {
         entry("web", "elsewhere.internal"),
     ]);
 
-    let (report, inventory) = book.import(&config).await.unwrap();
+    let (report, inventory) = book.import_by(&config, import_deadline()).await.unwrap();
     let added: Vec<_> = report
         .added
         .iter()
@@ -514,7 +518,7 @@ async fn import_maps_settings_into_one_group_and_skips_repeats() {
         1
     );
 
-    let (again, after) = book.import(&config).await.unwrap();
+    let (again, after) = book.import_by(&config, import_deadline()).await.unwrap();
     assert!(again.added.is_empty(), "importing twice adds nothing");
     assert_eq!(after.hosts().count(), inventory.hosts().count());
     assert_eq!(after.groups().count(), 1, "the import group is reused");
@@ -572,7 +576,10 @@ async fn imports_agent_forwarding_and_environment() {
     fa.set_env = vec![("TEAM".into(), "db".into()), ("LANG".into(), "C".into())];
     let mut bad = entry("bad-env", "bad.internal");
     bad.set_env = vec![("1BAD".into(), "x".into())];
-    let (report, inventory) = book.import(&Config(vec![fa, bad])).await.unwrap();
+    let (report, inventory) = book
+        .import_by(&Config(vec![fa, bad]), import_deadline())
+        .await
+        .unwrap();
     assert_eq!(report.added.len(), 1);
     assert_eq!(report.skipped.len(), 1);
     assert_eq!(report.skipped[0].0, "bad-env");
@@ -603,7 +610,7 @@ async fn another_client_s_folders_become_groups_in_its_own_group() {
         // Not a label: the host stays in the folder above it.
         in_folder("odd", &["prod", " "]),
     ]);
-    let (report, inventory) = book.import(&source).await.unwrap();
+    let (report, inventory) = book.import_by(&source, import_deadline()).await.unwrap();
     assert_eq!(report.added.len(), 5, "{:?}", report.skipped);
     let path = |label: &str| {
         let host = inventory
@@ -629,7 +636,7 @@ async fn another_client_s_folders_become_groups_in_its_own_group() {
 
     // Again, with a new host in a known folder: the groups are reused.
     let again = Putty(vec![in_folder("api", &["prod", "eu"])]);
-    let (report, inventory) = book.import(&again).await.unwrap();
+    let (report, inventory) = book.import_by(&again, import_deadline()).await.unwrap();
     assert_eq!(report.added.len(), 1);
     assert_eq!(inventory.groups().count(), groups);
     assert_eq!(path("web"), "PuTTY/prod/eu");
@@ -638,7 +645,11 @@ async fn another_client_s_folders_become_groups_in_its_own_group() {
 #[tokio::test]
 async fn a_source_that_cannot_be_read_is_named_in_the_error() {
     let (_, book) = book().await;
-    let error = book.import(&Unreadable).await.err().unwrap();
+    let error = book
+        .import_by(&Unreadable, import_deadline())
+        .await
+        .err()
+        .unwrap();
     assert_eq!(error.to_string(), "could not read sessions.ini: bad file");
 }
 
@@ -669,7 +680,7 @@ async fn deep_folders_stop_at_the_deepest_group_allowed() {
         folder,
         ..entry("deep", "deep.internal")
     }]);
-    let (report, inventory) = book.import(&source).await.unwrap();
+    let (report, inventory) = book.import_by(&source, import_deadline()).await.unwrap();
     assert_eq!(report.added.len(), 1, "{:?}", report.skipped);
     assert_eq!(depth_of(&inventory, "deep"), 16);
 }
@@ -683,7 +694,10 @@ async fn a_full_group_list_keeps_every_host_in_the_deepest_group_made() {
             ..entry(&format!("h{i}"), &format!("h{i}.internal"))
         })
         .collect();
-    let (report, inventory) = book.import(&Putty(hosts)).await.unwrap();
+    let (report, inventory) = book
+        .import_by(&Putty(hosts), import_deadline())
+        .await
+        .unwrap();
     assert_eq!(report.added.len(), 1001, "{:?}", report.skipped.first());
     assert_eq!(inventory.groups().count(), 1000);
     // The last host found no room for its folder: it is in PuTTY itself.
@@ -697,9 +711,9 @@ async fn a_folder_named_like_another_import_s_group_is_not_taken_for_it() {
         folder: vec![IMPORT_GROUP.to_owned()],
         ..entry("a", "a.internal")
     }]);
-    book.import(&foreign).await.unwrap();
+    book.import_by(&foreign, import_deadline()).await.unwrap();
     let (_, inventory) = book
-        .import(&Config(vec![entry("b", "b.internal")]))
+        .import_by(&Config(vec![entry("b", "b.internal")]), import_deadline())
         .await
         .unwrap();
     let b = inventory.hosts().find(|h| h.label.as_str() == "b").unwrap();
@@ -721,7 +735,7 @@ async fn a_skipped_host_makes_no_group() {
         folder: vec!["Empty".into()],
         ..entry("bad", "not a host!")
     }]);
-    let (report, inventory) = book.import(&source).await.unwrap();
+    let (report, inventory) = book.import_by(&source, import_deadline()).await.unwrap();
     assert_eq!(report.skipped.len(), 1);
     assert_eq!(inventory.groups().count(), 0);
 }
@@ -732,16 +746,18 @@ async fn a_full_host_list_makes_no_group_for_hosts_it_skips() {
     let fill: Vec<ConfigHost> = (0..MAX_HOSTS - 1)
         .map(|i| entry(&format!("h{i}"), "h.internal"))
         .collect();
-    book.import(&Config(fill)).await.unwrap();
+    book.import_by(&Config(fill), import_deadline())
+        .await
+        .unwrap();
     let in_folder = |alias: &str, folder: &[&str]| ConfigHost {
         folder: folder.iter().map(|f| (*f).to_owned()).collect(),
         ..entry(alias, "p.internal")
     };
     let (report, inventory) = book
-        .import(&Putty(vec![
-            in_folder("p1", &["A"]),
-            in_folder("p2", &["B", "C"]),
-        ]))
+        .import_by(
+            &Putty(vec![in_folder("p1", &["A"]), in_folder("p2", &["B", "C"])]),
+            import_deadline(),
+        )
         .await
         .unwrap();
     assert_eq!(report.added.len(), 1);
@@ -942,7 +958,7 @@ async fn login_revisions_follow_effective_inheritance_instead_of_inventory_edits
     let inherited_transport = book.transport_changes(&inherited.id, &user);
     let override_transport = book.transport_changes(&override_port.id, &user);
     let order = book.changes();
-    book.move_host(&override_port.id, &HostMoveTarget::AfterLocal)
+    book.move_host_with_fallback(&override_port.id, HostMoveTarget::AfterLocal, &[])
         .await
         .unwrap();
     assert!(order.has_changed().unwrap());
@@ -1536,7 +1552,7 @@ async fn an_all_skipped_import_detects_a_host_removed_in_another_window() {
     let first = HostBook::open(Arc::new(Window::new(&file))).await.unwrap();
     let entries = vec![reached("db", "ops", "db.internal", 22)];
     let (report, _) = first
-        .import_entries(IMPORT_GROUP, entries.clone())
+        .import_entries_by(IMPORT_GROUP, entries.clone(), import_deadline())
         .await
         .unwrap();
     let other = HostBook::open(Arc::new(Window::new(&file))).await.unwrap();
@@ -1544,13 +1560,18 @@ async fn an_all_skipped_import_detects_a_host_removed_in_another_window() {
         .edit(|list| list.remove_host(&report.added[0]).map(|_| ()))
         .await
         .unwrap();
-    let result = first.import_entries(IMPORT_GROUP, entries.clone()).await;
+    let result = first
+        .import_entries_by(IMPORT_GROUP, entries.clone(), import_deadline())
+        .await;
     assert!(matches!(
         result,
         Err(HostBookError::Store(StoreError::Conflict))
     ));
     assert_eq!(first.snapshot().await, file.saved());
-    let (retried, _) = first.import_entries(IMPORT_GROUP, entries).await.unwrap();
+    let (retried, _) = first
+        .import_entries_by(IMPORT_GROUP, entries, import_deadline())
+        .await
+        .unwrap();
     assert_eq!(retried.added.len(), 1);
     assert_eq!(retried.skipped, Vec::<(String, String)>::new());
 }
@@ -1692,7 +1713,7 @@ async fn a_config_preview_marks_against_what_another_window_saved_since() {
     );
     // The alias freed by the other window imports.
     let (report, _) = first
-        .import_entries(IMPORT_GROUP, entries[..1].to_vec())
+        .import_entries_by(IMPORT_GROUP, entries[..1].to_vec(), import_deadline())
         .await
         .unwrap();
     assert_eq!(report.added.len(), 1);
@@ -1743,7 +1764,7 @@ async fn a_config_import_skips_an_alias_at_an_address_saved_before() {
     ];
 
     let (report, inventory) = book
-        .import_entries(IMPORT_GROUP, entries.clone())
+        .import_entries_by(IMPORT_GROUP, entries.clone(), import_deadline())
         .await
         .unwrap();
 
@@ -1916,7 +1937,7 @@ async fn another_clients_import_skips_only_a_name_saved_before() {
     keyed.identity_files = vec!["/keys/deploy".into()];
     let putty = Putty(vec![keyed, reached("db", "root", "elsewhere.internal", 22)]);
 
-    let (report, inventory) = book.import(&putty).await.unwrap();
+    let (report, inventory) = book.import_by(&putty, import_deadline()).await.unwrap();
 
     let added: Vec<_> = report
         .added
@@ -1967,7 +1988,7 @@ async fn an_update_only_cloud_import_with_a_lost_reply_reports_the_moved_host() 
         let (store, book) = book().await;
         let first = cloud_listing(&[("i-1", "web", "203.0.113.7")]);
         let (report, list) = book
-            .import_cloud(&first, crate::cloud::Address::Public)
+            .import_cloud_by(&first, crate::cloud::Address::Public, import_deadline())
             .await
             .unwrap();
         assert_eq!(report.added.len(), 1);
@@ -2017,7 +2038,7 @@ async fn a_mixed_cloud_import_with_a_lost_reply_reports_only_the_changes_that_he
         let (store, book) = book().await;
         let first = cloud_listing(&[("i-1", "web", "203.0.113.7")]);
         let (_, list) = book
-            .import_cloud(&first, crate::cloud::Address::Public)
+            .import_cloud_by(&first, crate::cloud::Address::Public, import_deadline())
             .await
             .unwrap();
         let web = by_label(&list, "web").id.clone();
@@ -2228,12 +2249,12 @@ async fn a_back_only_cloud_import_is_witnessed_by_its_tag_change_alone() {
     for later in [Later::OtherTagAdded, Later::GoneTagAddedBack] {
         let (store, book) = book().await;
         let both = cloud_listing(&[("i-1", "web", "203.0.113.7"), ("i-2", "db", "203.0.113.8")]);
-        book.import_cloud(&both, crate::cloud::Address::Public)
+        book.import_cloud_by(&both, crate::cloud::Address::Public, import_deadline())
             .await
             .unwrap();
         let only_web = cloud_listing(&[("i-1", "web", "203.0.113.7")]);
         let (report, list) = book
-            .import_cloud(&only_web, crate::cloud::Address::Public)
+            .import_cloud_by(&only_web, crate::cloud::Address::Public, import_deadline())
             .await
             .unwrap();
         let db = by_label(&list, "db").id.clone();

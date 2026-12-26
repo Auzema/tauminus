@@ -73,12 +73,17 @@ If a check fails, the disabled row explains why. To see missing CLIs or
 check again after installing one, choose **New tab → Agent CLI settings…**
 and select **Rescan** in **Agents & sessions**.
 
-Supervised Codex needs a Codex release Tauminus has checked. On Linux, macOS
-and SSH hosts, v0.1.0 accepts Codex 0.149.0 to 0.175.0; the list is in
-[ADR 0045](adr/0045-guard-helper.md). On This computer under Windows x64, it
-accepts Codex 0.175.0 only. On a saved host, agents run in supervised mode only.
-Full access is available on This computer only, after you confirm it in a
-system dialog.
+When you open an agent on a saved host, it runs in Normal mode. The CLI
+uses its own approval settings. Full access (YOLO) is available only on
+This computer after you confirm the selected tools in a system dialog.
+
+Normal mode skips the supervised Codex version check. When supervision
+is required, stable Codex releases before 0.149.0 use approval and sandbox
+flags directly. Later releases need a verified helper. On POSIX systems,
+the release must match an entry in
+[`SUPERVISED_CODEX_VERSIONS`](../crates/tauminus-domain/src/agent_launch.rs)
+(0.149.0 through 0.175.0). On local Windows x64, the helper accepts only
+0.175.0.
 
 A host needs no extra software for terminals. Without the guard helper on the
 host, an SSH terminal or remote agent ends with its connection. With it, most of
@@ -205,8 +210,9 @@ checking a first download by hand.
 - To turn off the check at start, run "Check for updates at start: turn on or
   off" from the command palette.
 
-Updates to the agent CLIs on a host are separate. Check them per host in
-Settings, Updates & dependencies; they install only when you ask.
+In Settings, open **Updates & dependencies**, choose the host and select
+**Check dependencies**. Use **Open instructions** to see how to update a
+CLI yourself. Tauminus does not install or update agent CLIs.
 
 ## Uninstall
 

@@ -569,7 +569,7 @@ mod tests {
     fn native_stream_and_fallback_share_admission_while_bodies_are_being_parsed() {
         let control_bytes = size_of::<serde_json::Value>();
         let budget = Arc::new(Budget::new(3, 32 + control_bytes, 1, control_bytes));
-        let raw = request("fs_write", "application/octet-stream");
+        let raw = request("inspector_write", "application/octet-stream");
         let mut sample = Cursor::new([1_u8; 16]);
         let direct = read_from(Body::new_in(&raw, None, &budget).unwrap(), &mut sample).unwrap();
         let mut fallback = Body::new_in(&raw, Some(16), &budget).unwrap();
@@ -610,7 +610,7 @@ mod tests {
     fn unknown_length_acknowledgements_and_channel_fetches_use_the_reserved_slot() {
         let small = SEGMENT_COST + 2;
         let budget = Arc::new(Budget::new(2, small * 2, 1, small));
-        let ordinary = request("fs_write", "application/octet-stream");
+        let ordinary = request("inspector_write", "application/octet-stream");
         let _in_flight = Body::new_in(&ordinary, None, &budget).unwrap();
         assert!(Body::new_in(&ordinary, None, &budget).is_err());
         let body = |cmd| Body::new_in(&request(cmd, "application/json"), None, &budget);
@@ -679,7 +679,7 @@ mod tests {
     #[test]
     fn raw_reallocation_charges_the_old_buffer_before_growing() {
         let budget = Arc::new(Budget::new(1, 11, 0, 0));
-        let raw = request("fs_write", "application/octet-stream");
+        let raw = request("inspector_write", "application/octet-stream");
         let mut body = Body::new_in(&raw, None, &budget).unwrap();
         body.push(b"1234").unwrap();
         assert!(body.push(b"5").is_err());

@@ -4,7 +4,6 @@
 import { describe, expect, it } from "vitest";
 
 import { HostLinks, failedListing, relistFor } from "./host-links.ts";
-import { panelOf } from "./project-browser.ts";
 
 // The dialog moves between two saved hosts whose logins ask a question, and
 // a folder browser is mounted for the host on show. The model drives the real
@@ -335,8 +334,7 @@ function violation(run: Run): string | undefined {
   if (browser.kind === "ready" && browser.rowsEpoch !== epoch(browser.host)) {
     return "M4 rows of an older epoch are on show once the listings settled";
   }
-  const kind = browser.kind === "failed" ? "failed" : browser.kind;
-  if (world.loggedIn[browser.host] && panelOf(kind, world.dropped) === "reconnect") {
+  if (world.loggedIn[browser.host] && (world.dropped || browser.kind === "offline")) {
     return "M1 logged in, and the browser still offers Reconnect";
   }
   return undefined;

@@ -1395,9 +1395,9 @@ mod tests {
         assert!(grants.picked_source(&first).is_none());
         let denied = crate::ipc_tests::call(
             &app,
-            "transfer_local",
+            "transfer_sftp_file",
             serde_json::json!({
-                "plan": id, "path": text(&second), "into": text(&to)
+                "plan": id, "spec":{"from":null,"path":text(&second),"to":null,"into":text(&to),"name":"copy.txt","replace":null}
             }),
         )
         .unwrap_err();
@@ -1405,12 +1405,12 @@ mod tests {
         let unauthorized = text(&elsewhere);
         for (command, mut body) in [
             (
-                "transfer_download",
-                serde_json::json!({"id": 1, "remote": "/meeting.txt", "into": unauthorized, "overwrite": false}),
+                "transfer_sftp_file",
+                serde_json::json!({"spec":{"from":1,"path":"/meeting.txt","to":null,"into":unauthorized,"name":"meeting.txt","replace":null}}),
             ),
             (
-                "transfer_upload",
-                serde_json::json!({"id": 1, "local": text(&second), "into": "/delivery", "overwrite": false}),
+                "transfer_sftp_file",
+                serde_json::json!({"spec":{"from":null,"path":text(&second),"to":1,"into":"/delivery","name":"copy.txt","replace":null}}),
             ),
             (
                 "transfer_sftp_file",

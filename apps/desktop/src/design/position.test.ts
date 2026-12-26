@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 
-import { clampAxis, clampToWindow, EDGE, placeBeside, placeConstrained } from "./position.ts";
+import { clampAxis, clampToWindow, EDGE, placeConstrained } from "./position.ts";
 
 const view = { w: 1000, h: 700 };
 const size = { w: 200, h: 120 };
@@ -24,31 +24,6 @@ describe("clampToWindow", () => {
 
   it("starts a popup larger than the window at the edge", () => {
     expect(clampAxis(100, 2000, 1000)).toBe(8);
-  });
-});
-
-const anchor = (top: number) => ({ left: 100, right: 220, top, bottom: top + 30 });
-
-describe("placeBeside", () => {
-  it("opens below when it fits", () => {
-    expect(placeBeside(anchor(100), size, view)).toEqual({ left: 100, top: 134, up: false });
-  });
-
-  it("flips above when there is no room below and room above", () => {
-    const at = placeBeside(anchor(600), size, view);
-    expect(at.up).toBe(true);
-    expect(at.top).toBe(600 - 4 - 120);
-  });
-
-  it("stays below and clamps when neither side has room", () => {
-    const tall = { w: 200, h: 650 };
-    const at = placeBeside(anchor(300), tall, view);
-    expect(at.up).toBe(false);
-    expect(at.top).toBe(700 - 650 - 8);
-  });
-
-  it("clamps horizontally", () => {
-    expect(placeBeside({ left: 950, right: 990, top: 10, bottom: 40 }, size, view).left).toBe(792);
   });
 });
 

@@ -154,23 +154,23 @@ describe("ProjectsStore", () => {
     let fail = true;
     const store = new ProjectsStore({
       ...client,
-      move: async (id, position) => {
+      moveRelative: async (id, target) => {
         if (fail) {
           fail = false;
           throw new Error("read-only");
         }
-        return client.move(id, position);
+        return client.moveRelative(id, target);
       },
     });
     await store.load();
-    await expect(store.move(a.id, 1)).rejects.toThrow("read-only");
+    await expect(store.step(a.id, 1)).rejects.toThrow("read-only");
     expect(
       store
         .getSnapshot()
         .projects.filter((p) => p.host === "web")
         .map((p) => p.name),
     ).toEqual(["a", "b"]);
-    expect(await store.move(a.id, 1)).toEqual({ index: 1, total: 2 });
+    expect(await store.step(a.id, 1)).toEqual({ index: 1, total: 2 });
     expect(
       store
         .getSnapshot()

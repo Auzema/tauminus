@@ -23,12 +23,14 @@ async function session(options?: FakeFilesOptions): Promise<{ client: FilesClien
   return { client, id };
 }
 
+function logDownload(id: number, into = "/home/me") {
+  return { from: id, path: "/home/ops/app.log", to: null, into, name: "app.log", replace: null };
+}
+
 /** Queues the remote file and the local ones, as many as `n` distinct targets allow. */
 async function queue(client: FilesClient, id: number, n: number): Promise<number[]> {
   const targets = Array.from({ length: n }, (_, i) => `/home/me/into-${i}`);
-  return await Promise.all(
-    targets.map((into) => client.download(id, "/home/ops/app.log", into, true)),
-  );
+  return await Promise.all(targets.map((into) => client.copyFile(logDownload(id, into))));
 }
 
 describe("fake queue", () => {
@@ -70,7 +72,14 @@ describe("fake queue", () => {
       modified: null,
     });
     if (!directory || typeof directory !== "object") throw Error("missing staging receipt");
-    const child = await client.upload(id, "/home/me/photos/cat.jpg", directory.workPath, false);
+    const child = await client.copyFile({
+      from: null,
+      path: "/home/me/photos/cat.jpg",
+      to: id,
+      into: directory.workPath,
+      name: "cat.jpg",
+      replace: null,
+    });
     await vi.advanceTimersByTimeAsync(500);
     const staged = (await client.transfers()).find((row) => row.id === child)!;
     expect(staged).toMatchObject({ publicationPending: true, status: { kind: "completed" } });
@@ -142,7 +151,7 @@ describe("fake queue", () => {
 
   it("clearing the history removes rows and no file", async () => {
     const { client, id } = await session({ concurrent: 3, steps: 2 });
-    await client.download(id, "/home/ops/app.log", "/home/me", true);
+    await client.copyFile(logDownload(id));
     await vi.advanceTimersByTimeAsync(500);
     const kept = await client.localList("/home/me");
     expect(kept.entries.map((e) => e.name)).toContain("app.log");
@@ -156,7 +165,7 @@ describe("fake queue", () => {
 
   it("shows speed and time left only after 3 s of data", async () => {
     const { client, id } = await session({ steps: 100, tickMs: 100 });
-    await client.download(id, "/home/ops/app.log", "/home/me", true);
+    await client.copyFile(logDownload(id));
     await vi.advanceTimersByTimeAsync(1500);
     const [early] = await client.transfers();
     expect(early?.status.kind).toBe("transferring");
@@ -169,7 +178,7 @@ describe("fake queue", () => {
 
   it("goes on after the session that queued it closes", async () => {
     const { client, id } = await session({ steps: 4 });
-    await client.download(id, "/home/ops/app.log", "/home/me", true);
+    await client.copyFile(logDownload(id));
     await client.close(id);
     await vi.advanceTimersByTimeAsync(1000);
     expect(kinds(await client.transfers())).toEqual(["completed"]);
@@ -178,7 +187,14 @@ describe("fake queue", () => {
   it("copies between two sessions as a copy row with both ends", async () => {
     const { client, id } = await session({ steps: 2 });
     const { id: other } = await client.open("web", cancelPrompt);
-    const copy = await client.copy(id, "/home/ops/app.log", other, "/srv", true);
+    const copy = await client.copyFile({
+      from: id,
+      path: "/home/ops/app.log",
+      to: other,
+      into: "/srv",
+      name: "app.log",
+      replace: null,
+    });
     const [row] = await client.transfers();
     expect(row).toMatchObject({
       id: copy,
@@ -189,16 +205,21 @@ describe("fake queue", () => {
     });
     await vi.advanceTimersByTimeAsync(2000);
     expect(kinds(await client.transfers())).toEqual(["completed"]);
-    await expect(client.copy(999, "/home/ops/app.log", other, "/srv", true)).rejects.toThrow(
-      "no such file session",
-    );
+    await expect(
+      client.copyFile({
+        from: 999,
+        path: "/home/ops/app.log",
+        to: other,
+        into: "/srv",
+        name: "app.log",
+        replace: null,
+      }),
+    ).rejects.toThrow("no such file session");
   });
 
   it("refuses the same target twice while the first is in the queue", async () => {
     const { client, id } = await session();
-    await client.download(id, "/home/ops/app.log", "/home/me", true);
-    await expect(client.download(id, "/home/ops/app.log", "/home/me", true)).rejects.toThrow(
-      /already being transferred/,
-    );
+    await client.copyFile(logDownload(id));
+    await expect(client.copyFile(logDownload(id))).rejects.toThrow(/already being transferred/);
   });
 });

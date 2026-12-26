@@ -14,7 +14,6 @@ publish.workspace = true
 [dependencies]
 tauminus-app.workspace = true
 tauminus-domain.workspace = true
-tauminus-pty.workspace = true
 tokio = { workspace = true, features = ["rt"] }
 
 

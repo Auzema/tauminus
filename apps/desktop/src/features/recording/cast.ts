@@ -162,18 +162,6 @@ export class Cast {
     }));
   }
 
-  /** The first event after `seconds`: events before it have happened. O(log n). */
-  indexAt(seconds: number): number {
-    let low = 0;
-    let high = this.count;
-    while (low < high) {
-      const mid = (low + high) >>> 1;
-      if ((this.times[mid] ?? 0) <= seconds) low = mid + 1;
-      else high = mid;
-    }
-    return low;
-  }
-
   /** Event `index`'s data: output text, or `COLSxROWS`. */
   data(index: number, decoder: TextDecoder): string {
     const line = decoder.decode(

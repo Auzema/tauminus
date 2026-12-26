@@ -40,9 +40,9 @@ each release changes.
   device, and command history is encrypted. Sync is end-to-end encrypted
   through a folder, a git remote or S3-compatible storage you choose.
 
-Agents on a saved SSH host always run in supervised mode: the agent asks before
-each action its CLI holds for approval. Full access is available on This
-computer only, after a confirmation in a system dialog.
+When you open an agent on a saved SSH host, the CLI decides when to ask
+for approval. Full access (YOLO) is available only on This computer.
+You must confirm the selected tools in a system dialog.
 
 A host tagged `prod` shows a Production mark. The command guard that checked
 commands on production hosts is not part of v0.1.0; it returns with

@@ -206,51 +206,6 @@ fn the_list_keeps_hosts_together_and_order_dense() {
 }
 
 #[test]
-fn reorder_moves_within_one_host_only() {
-    let mut list = ProjectList::default();
-    let (one, two) = (saved("one"), saved("two"));
-    for (id, host) in [("a", &one), ("b", &one), ("c", &one), ("d", &one)] {
-        add(&mut list, id, host, &format!("/{id}")).unwrap();
-    }
-    add(&mut list, "x", &two, "/x").unwrap();
-    add(&mut list, "y", &two, "/y").unwrap();
-    list.move_to(&pid("a"), 2).unwrap();
-    assert_eq!(
-        order(&list, &one),
-        [
-            ("b".into(), 0),
-            ("c".into(), 1),
-            ("a".into(), 2),
-            ("d".into(), 3)
-        ]
-    );
-    list.move_to(&pid("d"), 0).unwrap();
-    assert_eq!(
-        order(&list, &one),
-        [
-            ("d".into(), 0),
-            ("b".into(), 1),
-            ("c".into(), 2),
-            ("a".into(), 3)
-        ]
-    );
-    list.move_to(&pid("c"), 2).unwrap();
-    assert_eq!(order(&list, &two), [("x".into(), 0), ("y".into(), 1)]);
-    // Past the host's last place is refused, not clamped into another host.
-    assert_eq!(
-        list.move_to(&pid("x"), 2),
-        Err(ProjectError::Position {
-            position: 2,
-            len: 2
-        })
-    );
-    assert!(matches!(
-        list.move_to(&pid("nope"), 0),
-        Err(ProjectError::NoSuch(_))
-    ));
-}
-
-#[test]
 fn move_relative_uses_sibling_anchors_and_ignores_cross_host_or_missing_targets() {
     let mut list = ProjectList::default();
     let one = saved("one");
@@ -318,7 +273,11 @@ fn the_home_project_is_never_stored_or_changed() {
     let home = ProjectId::home();
     assert!(home.is_home());
     assert_eq!(list.remove(&home).unwrap_err(), ProjectError::HomeRemove);
-    assert_eq!(list.move_to(&home, 0).unwrap_err(), ProjectError::Home);
+    assert_eq!(
+        list.move_relative(&home, &ProjectMoveTarget::StepUp)
+            .unwrap_err(),
+        ProjectError::Home
+    );
     assert_eq!(
         list.rename(&home, Label::parse("x").unwrap()).unwrap_err(),
         ProjectError::Home

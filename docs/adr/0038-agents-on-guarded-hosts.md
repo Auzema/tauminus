@@ -145,5 +145,11 @@ YOLO grant for explicitly selected, verified CLI installations. A native
 review is required on enable, re-enable and expansion. Legacy defaults are
 retired and cannot confer rights. Only new interactive launches qualify.
 Saved hosts, workers, unattended starts and automation cannot inherit YOLO.
-Keep mandatory adapter safeguards for these paths and refuse unenforceable
-runs. No new enforcement of tool calls is claimed here. #814 remains open.
+Keep mandatory safeguards for workers and unattended runs. Refuse runs
+that cannot enforce them. No new enforcement of tool calls is claimed
+here. #814 remains open.
+
+Clarification (2026-12-26). The earlier rules about supervision on saved
+hosts and approval flags at every start no longer apply. Interactive starts
+on saved hosts use Normal. The CLI controls approvals. Supervised mode on
+guarded hosts stays deferred to #814.

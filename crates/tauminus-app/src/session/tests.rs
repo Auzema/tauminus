@@ -4310,7 +4310,11 @@ async fn an_observed_pane_feeds_the_observer() {
         .unwrap();
     let mut seen = Vec::new();
     while let Ok(item) = queues.evidence.try_recv() {
-        assert_eq!(item.session(), id);
+        match &item {
+            Observed::Evidence { session, .. }
+            | Observed::Resync { session, .. }
+            | Observed::Status { session, .. } => assert_eq!(*session, id),
+        }
         if let Observed::Evidence { evidence, .. } = item {
             seen.push(evidence);
         }

@@ -802,8 +802,7 @@ function FolderBrowser({
   };
 
   // A host confirmed disconnected, by any source, replaces whatever the
-  // listing state is (ready, loading, timed out, failed) with Reconnect:
-  // see project-browser.ts.
+  // listing state is (ready, loading, timed out, failed) with Reconnect.
   const shown: Listing =
     offline !== undefined && listing.kind !== "offline"
       ? {

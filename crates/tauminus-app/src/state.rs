@@ -234,16 +234,12 @@ pub trait StateStore: Send + Sync + 'static {
     fn new_id(&self) -> String;
 
     // At most `MAX_WORKSPACES` named rows, plus the current workspace.
-    /// Adds or replaces a workspace by id.
-    fn put_workspace(&self, workspace: WorkspaceRecord) -> BoxFuture<'_, Result<(), StateError>>;
     /// In position order, then id.
     fn workspaces(&self) -> BoxFuture<'_, Result<Vec<WorkspaceRecord>, StateError>>;
     /// Removes a workspace with its tabs and their pane trees. True when it existed.
     fn delete_workspace(&self, id: String) -> BoxFuture<'_, Result<bool, StateError>>;
 
     // Tabs. At most `MAX_TABS` in all.
-    /// Adds or replaces a tab by id. The workspace must exist.
-    fn put_tab(&self, tab: TabRecord) -> BoxFuture<'_, Result<(), StateError>>;
     /// One workspace's tabs, in position order, then id.
     fn tabs(&self, workspace_id: String) -> BoxFuture<'_, Result<Vec<TabRecord>, StateError>>;
     /// Every tab, by workspace id, position, id. A file that holds more than
@@ -261,20 +257,6 @@ pub trait StateStore: Send + Sync + 'static {
     /// Appends a new named snapshot atomically. Rejects duplicate names and IDs,
     /// and reserves enough tab rows for a full current layout.
     fn create_named_workspace(&self, set: WorkspaceSet) -> BoxFuture<'_, Result<(), StateError>>;
-    /// [`save_workspace`](Self::save_workspace) with no project selections.
-    fn replace_workspace(
-        &self,
-        workspace: WorkspaceRecord,
-        tabs: Vec<TabRecord>,
-        pane_trees: Vec<(String, String)>,
-    ) -> BoxFuture<'_, Result<(), StateError>> {
-        self.save_workspace(WorkspaceSet {
-            workspace,
-            tabs,
-            pane_trees,
-            selections: Vec::new(),
-        })
-    }
     /// The tab selected in each project of a workspace, in project id order.
     fn project_selections(
         &self,
@@ -290,12 +272,8 @@ pub trait StateStore: Send + Sync + 'static {
         sets: Vec<WorkspaceSet>,
         marker: (String, String),
     ) -> BoxFuture<'_, Result<(), StateError>>;
-    /// Removes a tab and its pane tree. True when it existed.
-    fn delete_tab(&self, id: String) -> BoxFuture<'_, Result<bool, StateError>>;
 
     // Pane trees, one per tab, at most `MAX_PANE_TREE_BYTES`.
-    /// Sets a tab's pane tree. The tab must exist.
-    fn put_pane_tree(&self, tab_id: String, tree: String) -> BoxFuture<'_, Result<(), StateError>>;
     fn pane_tree(&self, tab_id: String) -> BoxFuture<'_, Result<Option<String>, StateError>>;
 
     // Device layouts, one per class, at most `MAX_LAYOUT_BYTES`.
@@ -353,7 +331,6 @@ pub trait StateStore: Send + Sync + 'static {
         &self,
         host_id: String,
     ) -> BoxFuture<'_, Result<Option<InventoryCacheRecord>, StateError>>;
-    fn delete_inventory(&self, host_id: String) -> BoxFuture<'_, Result<bool, StateError>>;
 
     /// Removes every install run an older build recorded for a host. Returns how many rows went.
     fn delete_install_runs(&self, host_id: String) -> BoxFuture<'_, Result<usize, StateError>>;
@@ -610,7 +587,7 @@ pub fn check_import(sets: &[WorkspaceSet], marker: &(String, String)) -> Result<
     check_setting(&marker.0, &marker.1)
 }
 
-/// Checks what [`StateStore::replace_workspace`] takes, before anything is
+/// Checks the workspace, tabs and pane trees, before anything is
 /// written: each record, that the tabs belong to the workspace and are
 /// unique, and that each tree names a tab and fits.
 ///

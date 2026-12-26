@@ -702,12 +702,6 @@ impl Projects {
         Ok(())
     }
 
-    /// Moves a project to `position` among its host's projects.
-    pub async fn move_to(&self, id: &ProjectId, position: usize) -> Result<(), ProjectsError> {
-        self.edit(|list| list.move_to(id, position)).await?;
-        Ok(())
-    }
-
     /// Moves a project relative to a sibling anchor, resolved under the same
     /// lock as sync saves so a concurrent sync cannot misplace the drop.
     /// Skips disk writes and revision bumps when the move is a no-op.

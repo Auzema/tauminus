@@ -23,7 +23,6 @@
   --tm-select: oklch(0.94 0.0168 255);
   --tm-select-text: oklch(0.4328 0.11 254.84);
   --tm-tab-active: var(--tm-pane);
-  --tm-inspector-active: var(--tm-select);
   --tm-field-selection: color-mix(in oklab, var(--tm-accent) 28%, var(--tm-field-bg));
   --tm-text: oklch(0.22 0.015 250);
   --tm-text2: oklch(0.34 0.015 250);
@@ -115,7 +114,6 @@
   --tm-prod-soft: oklch(0.53 0.17 25 / 0.07);
   --tm-scrim: oklch(0.3 0.02 250 / 0.32);
   --tm-shadow-lg: 0 1px 2px oklch(0.2 0.02 250 / 0.06), 0 12px 32px -6px oklch(0.2 0.02 250 / 0.18);
-  --tm-avatar-l: 0.5;
 
   --terminal-background: #ffffff;
   --terminal-foreground: #151b21;
@@ -154,7 +152,6 @@
     --tm-select: oklch(0.255 0 0);
     --tm-select-text: var(--tm-text);
     --tm-tab-active: color-mix(in oklab, var(--tm-text) 4%, var(--tm-pane));
-    --tm-inspector-active: var(--tm-tab-active);
     --tm-field-selection: color-mix(in oklab, var(--tm-text) 28%, var(--tm-field-bg));
     --tm-text: oklch(0.93 0 0);
     --tm-text2: oklch(0.82 0 0);
@@ -247,7 +244,6 @@
     --tm-prod-soft: oklch(0.77 0.09 22 / 0.1);
     --tm-scrim: oklch(0 0 0 / 0.7);
     --tm-shadow-lg: 0 0 0 1px oklch(0 0 0 / 0.4), 0 20px 48px -8px oklch(0 0 0 / 0.65);
-    --tm-avatar-l: 0.78;
 
     --terminal-background: #121212;
     --terminal-foreground: #e8e8e8;
@@ -285,7 +281,6 @@
   --tm-select: oklch(0.255 0 0);
   --tm-select-text: var(--tm-text);
   --tm-tab-active: color-mix(in oklab, var(--tm-text) 4%, var(--tm-pane));
-  --tm-inspector-active: var(--tm-tab-active);
   --tm-field-selection: color-mix(in oklab, var(--tm-text) 28%, var(--tm-field-bg));
   --tm-text: oklch(0.93 0 0);
   --tm-text2: oklch(0.82 0 0);
@@ -378,7 +373,6 @@
   --tm-prod-soft: oklch(0.77 0.09 22 / 0.1);
   --tm-scrim: oklch(0 0 0 / 0.7);
   --tm-shadow-lg: 0 0 0 1px oklch(0 0 0 / 0.4), 0 20px 48px -8px oklch(0 0 0 / 0.65);
-  --tm-avatar-l: 0.78;
 
   --terminal-background: #121212;
   --terminal-foreground: #e8e8e8;
@@ -415,7 +409,6 @@
   --tm-select: oklch(0.94 0.0168 255);
   --tm-select-text: oklch(0.4328 0.11 254.84);
   --tm-tab-active: var(--tm-pane);
-  --tm-inspector-active: var(--tm-select);
   --tm-field-selection: color-mix(in oklab, var(--tm-accent) 28%, var(--tm-field-bg));
   --tm-text: oklch(0.22 0.015 250);
   --tm-text2: oklch(0.34 0.015 250);
@@ -507,7 +500,6 @@
   --tm-prod-soft: oklch(0.53 0.17 25 / 0.07);
   --tm-scrim: oklch(0.3 0.02 250 / 0.32);
   --tm-shadow-lg: 0 1px 2px oklch(0.2 0.02 250 / 0.06), 0 12px 32px -6px oklch(0.2 0.02 250 / 0.18);
-  --tm-avatar-l: 0.5;
 
   --terminal-background: #ffffff;
   --terminal-foreground: #151b21;

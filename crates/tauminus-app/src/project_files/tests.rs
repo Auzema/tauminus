@@ -2378,11 +2378,14 @@ async fn project_downloads_use_the_transfer_queue_and_confined_handle() {
         ))),
         rand::random,
     );
+    let download = |project, name: &str, dir: &std::path::Path| {
+        queue
+            .download_project_selected(files.clone(), project, name, &dir.into(), None)
+            .unwrap()
+    };
     let retry_dir = tempfile::tempdir().unwrap();
     state.lock().unwrap().close_error = Some("source close failed");
-    let retry = queue
-        .download_project(files.clone(), scope(), "test.png", retry_dir.path())
-        .unwrap();
+    let retry = download(scope(), "test.png", retry_dir.path());
     let wait_for_retry = async |status| {
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             while !queue
@@ -2417,14 +2420,10 @@ async fn project_downloads_use_the_transfer_queue_and_confined_handle() {
             HostRef::Saved(saved) => vec![saved.clone()],
         };
         let project = ProjectScope { host, ..scope() };
-        let id = queue
-            .download_project(files.clone(), project.clone(), "test.png", dir.path())
-            .unwrap();
+        let id = download(project.clone(), "test.png", dir.path());
         let row = queue.transfers().into_iter().find(|r| r.id == id).unwrap();
         assert_eq!(row.hosts, reaches);
-        let private = queue
-            .download_project(files.clone(), project, "id_ed25519", dir.path())
-            .unwrap();
+        let private = download(project, "id_ed25519", dir.path());
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
                 let rows = queue.transfers();

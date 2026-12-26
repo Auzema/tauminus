@@ -422,28 +422,6 @@ pub(crate) async fn transfer_pick<R: tauri::Runtime>(
     .map_err(invalid)?
 }
 
-/// Queues a local file through the same anchored reader used for project downloads.
-#[tauri::command(async)]
-#[specta::specta]
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "Tauri injects its state and deserializes owned command arguments"
-)]
-pub(crate) fn transfer_local(
-    grants: State<'_, TransferGrants>,
-    files: State<'_, Arc<Files>>,
-    project_files: State<'_, Arc<ProjectFiles>>,
-    path: String,
-    into: String,
-    plan: u32,
-    operation: Option<u32>,
-) -> Result<u32, CommandError> {
-    let plan = grants.plan(plan)?;
-    plan.begin_enqueue(operation)?;
-    let result = transfer_local_file(&files, &project_files, &plan, &path, &into, None);
-    plan.finish_enqueue(operation, result)
-}
-
 pub(super) fn transfer_local_file(
     files: &Files,
     project_files: &Arc<ProjectFiles>,

@@ -885,9 +885,9 @@ describe("reset", () => {
     expect(await value(client, "connections.timeout")).toBe(25);
   });
 
-  it("counts file choices saved outside Settings in the reset confirmation", async () => {
+  it("counts saved file choices in the reset confirmation", async () => {
     const client = fakeSettings();
-    await client.set("files.confirmDuplicate", false);
+    await client.set("files.wrap", true);
     await client.set("files.tabSize", "4");
     const screen = await render(
       <SettingsDialog group="files" client={client} hosts={HOSTS} onClose={() => undefined} />,
@@ -895,7 +895,7 @@ describe("reset", () => {
     await screen.getByRole("button", { name: "Reset group" }).click();
     const confirm = screen.getByRole("group", { name: /Reset 2 App settings in Files/ });
     await confirm.getByRole("button", { name: "Cancel" }).click();
-    expect(await value(client, "files.confirmDuplicate")).toBe(false);
+    expect(await value(client, "files.wrap")).toBe(true);
   });
 
   it("hides Reset when nothing changed", async () => {

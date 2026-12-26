@@ -727,7 +727,7 @@ describe("Workspace pane layouts", () => {
   });
 });
 
-describe("Workspace pins and Split and Move", () => {
+describe("Workspace pins and pane names", () => {
   it("puts a pinned tab after the other pinned ones, and an unpinned one right after them", () => {
     const { workspace } = setup();
     for (let i = 0; i < 3; i++) workspace.newTab(HOME_TERMINAL);
@@ -743,26 +743,6 @@ describe("Workspace pins and Split and Move", () => {
       false,
       false,
     ]);
-  });
-
-  it("moves one tab's panes into another without ending a session", () => {
-    const { workspace, terminals } = setup();
-    workspace.newTab(HOME_TERMINAL);
-    workspace.newTab(HOME_TERMINAL);
-    workspace.split("column");
-    const [target, source] = tabIds(workspace);
-    const moving = paneIds(workspace.getSnapshot().tabs[1]!.root);
-    workspace.activateTab(target!);
-    expect(workspace.mergeTab(source!, target!, "row")).toEqual({ ok: true });
-    expect(tabIds(workspace)).toEqual([target]);
-    const root = workspace.activeTab!.root;
-    assertValid(root);
-    expect(paneIds(root).slice(1)).toEqual(moving);
-    expect([...terminals.values()].every((t) => !t.disposed)).toBe(true);
-    expect(workspace.mergeTab(target!, target!, "row")).toEqual({
-      ok: false,
-      reason: "Already the active tab",
-    });
   });
 
   it("names a pane, and a blank name gives it back its title", () => {

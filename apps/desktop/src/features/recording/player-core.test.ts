@@ -173,8 +173,6 @@ describe("PlayerCore", () => {
     );
     expect(cast.count).toBe(3);
     expect(Array.from(cast.kinds)).toEqual([OUTPUT, RESIZE, OUTPUT]);
-    expect(cast.indexAt(0.25)).toBe(1);
-    expect(cast.indexAt(10)).toBe(3);
     expect(cast.duration).toBeCloseTo(0.4);
     expect(() => Cast.parse(encoder.encode('{"version":1}'))).toThrow(/v2/u);
   });
