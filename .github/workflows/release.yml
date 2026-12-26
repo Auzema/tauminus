@@ -737,8 +737,9 @@ jobs:
           }
 
       # Each installer holds the app and every helper byte for byte as they
-      # were handed to it, and the setup.exe carries the names SignPath
-      # checks. 7-Zip, on the runner image, unpacks the NSIS installer.
+      # were handed to it, and Microsoft's console host as pinned and signed
+      # by Microsoft. The setup.exe carries the names SignPath checks. 7-Zip,
+      # on the runner image, unpacks the NSIS installer.
       - name: Check the installers
         shell: pwsh
         run: |
@@ -753,6 +754,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "7-Zip could not unpack $($nsis[0].Name)" }
           $local = 'apps/desktop/src-tauri/guard-helper/tauminus-guard-x86_64-pc-windows.exe'
           $sums = Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'guard-helper.sha256')
+          $pins = @(Get-Content -LiteralPath apps/desktop/src-tauri/console-host/SHA256SUMS)
+          if ($pins.Count -ne 2) { throw "expected two console host files, pinned $($pins.Count)" }
           foreach ($installer in @(
             @{ Name = 'MSI'; Root = $unpacked; App = 'windows-app/tauminus-desktop-msi.exe' },
             @{ Name = 'setup.exe'; Root = $unpackedNsis; App = 'windows-app/tauminus-desktop-nsis.exe' }
@@ -775,6 +778,19 @@ jobs:
               }
             }
             "$($installer.Name): app and $($want.Count - 1) helpers match"
+            foreach ($line in $pins) {
+              $hash, $name = $line -split ' \*', 2
+              $packed = Join-Path $app[0].DirectoryName "console-host/$name"
+              if (-not (Test-Path -LiteralPath $packed)) { throw "the $($installer.Name) lacks $packed" }
+              if ((Get-FileHash -LiteralPath $packed).Hash -ne $hash) {
+                throw "the $($installer.Name)'s $packed does not have the pinned SHA-256"
+              }
+              $signature = Get-AuthenticodeSignature -LiteralPath $packed
+              if ($signature.Status -ne 'Valid') { throw "$packed signature is $($signature.Status)" }
+              $signer = $signature.SignerCertificate.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
+              if ($signer -cne 'Microsoft Corporation') { throw "$packed is signed by $($signature.SignerCertificate.Subject)" }
+            }
+            "$($installer.Name): the console host matches and Microsoft signed it"
           }
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"$' | Select-Object -First 1).Matches[0].Groups[1].Value
           $info = $nsis[0].VersionInfo

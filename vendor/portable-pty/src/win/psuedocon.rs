@@ -9,8 +9,8 @@ use std::ffi::OsString;
 use std::io::Error as IoError;
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
-use std::path::Path;
-use std::sync::Mutex;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::{mem, ptr};
 use winapi::shared::minwindef::DWORD;
 use winapi::shared::winerror::{HRESULT, S_OK};
@@ -42,6 +42,24 @@ shared_library!(ConPtyFuncs,
     pub fn ClosePseudoConsole(hpc: HPCON),
 );
 
+/// The `conpty.dll` to load instead of the system's console host: named by
+/// `set_conpty_dll`, or fixed as none by the first pseudo console.
+static CONPTY_DLL: OnceLock<Option<PathBuf>> = OnceLock::new();
+
+/// Names the `conpty.dll` to load, before the first pseudo console. It starts
+/// the `OpenConsole.exe` beside it, so the caller vouches for both.
+pub fn set_conpty_dll(path: &Path) -> Result<(), Error> {
+    ensure!(
+        path.is_absolute(),
+        "the path of conpty.dll is not absolute: {}",
+        path.display()
+    );
+    if CONPTY_DLL.set(Some(path.to_owned())).is_err() {
+        bail!("too late: conpty.dll was named, or a pseudo console opened, already");
+    }
+    Ok(())
+}
+
 fn load_conpty() -> ConPtyFuncs {
     // If the kernel doesn't export these functions then their system is
     // too old and we cannot run.
@@ -49,14 +67,24 @@ fn load_conpty() -> ConPtyFuncs {
         "this system does not support conpty.  Windows 10 October 2018 or newer is required",
     );
 
-    // We prefer to use a sideloaded conpty.dll and openconsole.exe host deployed
-    // alongside the application.  We check for this after checking for kernel
-    // support so that we don't try to proceed and do something crazy.
-    if let Ok(sideloaded) = ConPtyFuncs::open(Path::new("conpty.dll")) {
-        sideloaded
-    } else {
-        kernel
+    // A sideloaded conpty.dll is loaded only from the absolute path that
+    // `set_conpty_dll` was given. A bare name would search PATH and the current
+    // folder.
+    match CONPTY_DLL.get_or_init(|| None) {
+        Some(path) => match ConPtyFuncs::open(path) {
+            Ok(sideloaded) => {
+                log::info!("using {}", path.display());
+                return sideloaded;
+            }
+            Err(error) => log::warn!(
+                "could not load {}: {:?}; using the system's console host",
+                path.display(),
+                error
+            ),
+        },
+        None => log::info!("no conpty.dll named; using the system's console host"),
     }
+    kernel
 }
 
 lazy_static! {

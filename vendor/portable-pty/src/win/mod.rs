@@ -12,6 +12,7 @@ use winapi::um::synchapi::WaitForSingleObject;
 use winapi::um::winbase::INFINITE;
 
 pub mod conpty;
+pub use psuedocon::set_conpty_dll;
 mod procthreadattr;
 mod psuedocon;
 

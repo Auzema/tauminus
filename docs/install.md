@@ -34,6 +34,12 @@ need to download them.
 - The Microsoft Edge WebView2 runtime. Windows 11 includes it. Both installers
   download it from Microsoft when it is missing.
 
+Local terminals run in Microsoft's console host from Windows Terminal, which
+both installers include (`conpty.dll` and `OpenConsole.exe`, MIT). Unlike the
+host built into Windows, it passes a terminal's OSC reply on to the program
+that asked, which Claude Code needs to report its status. If either file is
+missing or changed, terminals open in the built-in host.
+
 ### macOS
 
 - One universal app runs on Apple silicon and Intel Macs.
