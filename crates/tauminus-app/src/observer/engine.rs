@@ -102,7 +102,9 @@
 //! Binding applies the waiting changes in the same batch, and no report ever
 //! makes a row without a confirmed process. The reports go when the prompt
 //! returns (the feed), the process exits, another product replaces it or a
-//! new generation starts.
+//! new generation starts. A read that finds nothing in front drops the ones
+//! that came before it was issued, and only those: their program is gone,
+//! and what came since is the next one's.
 //!
 //! # Generations and failures
 //!
@@ -203,6 +205,8 @@ pub struct Probe {
     ticket: u64,
     /// When the read was issued: the time passed to [`RunTracker::due`].
     issued: u64,
+    /// The number of the pane's last status report then.
+    reports: u64,
 }
 
 /// What the caller does about exit waits after a call.
@@ -335,6 +339,12 @@ impl Pane {
         if let Some(status) = &self.status {
             status.records().reset();
         }
+    }
+
+    fn shows_reports(&self) -> bool {
+        self.status
+            .as_ref()
+            .is_some_and(|status| status.records().effective().is_some())
     }
 
     /// Asks for a read at `time`. One due within [`COALESCE_MS`] of it
@@ -497,7 +507,6 @@ impl Pane {
     /// A read issued at `issued` saw the command end: the evidence that
     /// came before it goes, and later evidence stays for the next command.
     fn forget_before(&mut self, issued: u64) {
-        self.forget_reports();
         self.interactive = self.interactive.filter(|&at| at >= issued);
         self.last_edge = self.last_edge.filter(|&at| at >= issued);
         self.pending = None;
@@ -521,11 +530,14 @@ impl Pane {
                 self.at((edge + MODE_EDGE_MS).max(now));
             }
         }
+        // What the next program reported while the read was out waits for it.
+        if self.window.is_none() && self.shows_reports() {
+            self.open(now);
+        }
     }
 
     /// A new generation: everything looked for under the old one goes.
     fn advance(&mut self, generation: RunGeneration) {
-        self.forget_reports();
         self.generation = generation;
         // The hub drops the badge with the generation.
         self.badge = None;
@@ -729,6 +741,7 @@ impl RunTracker {
         };
         match batch.advance(session, pane.generation) {
             Ok(next) => {
+                pane.forget_reports();
                 pane.advance(next);
                 vec![Action::DropWatch { session }]
             }
@@ -915,6 +928,10 @@ impl RunTracker {
                     generation: pane.generation,
                     ticket: self.last_ticket,
                     issued: now,
+                    reports: pane
+                        .status
+                        .as_ref()
+                        .map_or(0, |status| status.records().mark()),
                 },
             );
         }
@@ -941,6 +958,9 @@ impl RunTracker {
         let mut actions = Vec::new();
         match read {
             ForegroundRead::NoForeground => {
+                if let Some(status) = &pane.status {
+                    status.records().forget_until(probe.reports);
+                }
                 pane.failures = 0;
                 pane.pending = None;
                 if pane.badge.take().is_some()
@@ -1056,6 +1076,7 @@ impl RunTracker {
             let (window, restart) = (pane.window, pane.restart);
             let due = std::mem::take(&mut pane.due);
             let next = batch.advance(session, pane.generation)?;
+            pane.forget_reports();
             pane.advance(next);
             (pane.window, pane.restart, pane.due) = (window, restart, due);
             pane.interactive = window.and_then(|w| pane.last_edge.filter(|&edge| edge >= w.opened));
@@ -1174,6 +1195,7 @@ impl RunTracker {
         }
         match batch.exited(session, generation, process) {
             Ok(next) => {
+                pane.forget_reports();
                 pane.advance(next);
                 vec![Action::DropWatch { session }]
             }

@@ -462,7 +462,11 @@ product a read found is also the interactive evidence that binds it, so a CLI
 that asks before it turns any mode on is found. Binding comes first and the
 waiting changes are applied in the same batch, so the row starts at what the
 CLI said. The reports go when the prompt returns (OSC 133 `D` or primary `A`),
-the process exits, another product replaces it or a new generation starts.
+the process exits, another product replaces it or a new generation starts. A
+read that finds nothing in front drops the reports that came before it was
+issued and keeps the later ones: a new CLI keeps what it said while the read
+was out, and a report a command printed, in a shell without marks, does not
+become the state of a CLI started afterwards.
 Once a run is bound, another product's reports are dropped; `status_report`
 also refuses a change under a generation the pane has left, for another
 process or naming another product or none (`Unbound`), except the release

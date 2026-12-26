@@ -1025,3 +1025,42 @@ fn a_waiting_child_that_reports_again_keeps_its_place() {
     );
     assert_eq!(drained(&mut records), [Some(QUESTION)]);
 }
+
+/// A read that found nothing in front drops what was reported before it was
+/// issued. What came later stays, and waits again for the next run.
+#[test]
+fn an_idle_read_drops_only_what_came_before_it() {
+    let mut records = StatusRecords::default();
+    apply_pairs(&mut records, "app=codex:state=working");
+    apply_pairs(&mut records, "app=codex:id=a:state=blocked");
+    let issued = records.mark();
+    records.forget_until(issued);
+    assert_eq!(records.effective(), None);
+    assert_eq!(drained(&mut records), []);
+    // Marks go on past a reset.
+    records.reset();
+    assert!(records.mark() >= issued);
+
+    apply_pairs(&mut records, "app=codex:state=idle");
+    apply_pairs(&mut records, "app=codex:id=a:state=blocked:kind=question");
+    let issued = records.mark();
+    apply_pairs(&mut records, "app=codex:state=working");
+    apply_pairs(&mut records, "app=codex:id=b:state=blocked:kind=permission");
+    records.forget_until(issued);
+    // The child from before is gone, the root and child from after stay.
+    assert_eq!(records.effective(), Some(PERMISSION));
+    assert_eq!(drained(&mut records), [Some(PERMISSION)]);
+    apply_pairs(&mut records, "id=b:state=clear");
+    assert_eq!(drained(&mut records), [Some(StatusState::Working)]);
+    // The same state said again after the read is from after it, and what
+    // the run that ended was already given is given again.
+    let issued = records.mark();
+    apply_pairs(&mut records, "app=codex:state=working");
+    records.forget_until(issued);
+    assert_eq!(drained(&mut records), [Some(StatusState::Working)]);
+    // The program of the run that ended is not expected any more.
+    records.expect("codex");
+    records.forget_until(records.mark());
+    apply_pairs(&mut records, "app=claude-code:state=idle");
+    assert_eq!(records.app(), Some("claude-code"));
+}
