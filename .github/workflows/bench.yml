@@ -6,8 +6,8 @@
 # its own workload (apps/desktop/src/bench/run.ts) while ci/bench.sh or
 # ci/bench.ps1 samples memory; the job summary has the results, which go
 # into docs/benchmarks.md by hand. On Linux and macOS, ci/idle.sh also
-# measures Tauminus idle. It runs by hand, or when the
-# benchmark itself changes: a run takes about half an hour per platform.
+# measures Tauminus idle. Run by hand, on pushes to bench/** or on pull
+# requests that change the benchmark. Allow half an hour per platform.
 
 name: Bench
 

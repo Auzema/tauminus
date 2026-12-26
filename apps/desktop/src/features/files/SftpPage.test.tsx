@@ -286,7 +286,6 @@ it("opens the configured local folder and requires confirmation before queuing a
   expect(upload).not.toHaveBeenCalled();
   await confirm.getByRole("button", { name: "Cancel" }).click();
   expect(upload).not.toHaveBeenCalled();
-  settings.take(await prefs.set("files.confirmDuplicate", false));
   const existing = client.existingEntries.bind(client);
   const limited = vi.spyOn(client, "existingEntries").mockImplementation(async (...args) => {
     const entries = await existing(...args);
@@ -869,13 +868,14 @@ it("reveals a staged folder child only at its published destination", async () =
   await sealStarted.promise;
   const row = page.getByRole("listitem").filter({ hasText: "cat.jpg" });
   try {
-    await expect.element(row.getByText("Completed", { exact: true })).toBeVisible();
+    await expect.element(row.getByText("Folder not published yet", { exact: true })).toBeVisible();
     await expect
       .element(row.getByRole("button", { name: "Reveal cat.jpg in destination" }))
       .not.toBeInTheDocument();
   } finally {
     publish.resolve();
   }
+  await expect.element(row.getByText("Completed", { exact: true })).toBeVisible();
   await row.getByRole("button", { name: "Reveal cat.jpg in destination" }).click();
   await expect.element(dest.getByLabelText("Destination path")).toHaveValue("/home/ops/photos");
   await expect

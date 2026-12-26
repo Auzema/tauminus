@@ -618,7 +618,7 @@ describe("TabStrip", () => {
     expect(app.workspace.getSnapshot().tabs[0]?.pinned).toBeUndefined();
   });
 
-  it("omits move actions on inactive tabs and preserves the sessions in a joined layout", async () => {
+  it("omits move actions on inactive tabs", async () => {
     const { app, home } = await setup();
     const [a, b] = open(app, home, 2);
     app.workspace.renameTab(a!, "one");
@@ -631,12 +631,6 @@ describe("TabStrip", () => {
       .not.toBeInTheDocument();
     await userEvent.keyboard("{Escape}");
     expect(tabIds(app)).toEqual([a, b]);
-    expect(app.workspace.mergeTab(a!, b!, "row").ok).toBe(true);
-    await expect.poll(() => tabIds(app)).toEqual([b]);
-    const root = app.workspace.activeTab!.root;
-    expect(root.kind === "split" && root.direction).toBe("row");
-    expect(paneIds(root)).toHaveLength(2);
-    expect(paneIds(root)[1]).toBe(moved);
     // No session ended.
     expect(app.workspace.terminal(moved)?.getStatus().kind).not.toBe("exited");
   });

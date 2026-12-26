@@ -280,6 +280,7 @@ export function HostToolsDialog({
   const { projects } = useSyncExternalStore(shell.projects.subscribe, shell.projects.getSnapshot);
   const { hostLinks } = useSyncExternalStore(shell.subscribe, shell.getState);
   const [target, setTarget] = useState(initialHost ?? "");
+  const queueState = useState(initialQueueOpen);
   const [allRecords, setAllRecords] = useState(false);
   const [paletteSnippet, setPaletteSnippet] = useState(initialSnippet);
   const selected = useRef(target);
@@ -849,7 +850,7 @@ export function HostToolsDialog({
                 <SftpPage
                   key={target}
                   client={shell.files}
-                  initialQueueOpen={initialQueueOpen}
+                  queueState={queueState}
                   shell={shell}
                   target={target}
                   hosts={view.hosts}

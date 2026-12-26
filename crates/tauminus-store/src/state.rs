@@ -80,8 +80,7 @@ use tauminus_app::state::{
     MAX_RECENT_KINDS, MAX_RECENTS_PER_KIND, MAX_SEEN_MARKS, MAX_SESSIONS, MAX_SETTING_BYTES,
     MAX_SETTINGS, MAX_TABS, MAX_WORKSPACES, ProjectSelectionRecord, QuarantineNotice, RecentRecord,
     SessionRecord, StateError, StateStore, TabRecord, WorkspaceRecord, WorkspaceSet, check_import,
-    check_inventory, check_key, check_layout, check_lookup, check_pane_tree, check_seen, check_set,
-    check_setting,
+    check_inventory, check_key, check_layout, check_lookup, check_seen, check_set, check_setting,
 };
 use tauminus_app::state::{
     DiffNoteRecord, DiffNoteSideRecord, MAX_DIFF_NOTE_BYTES, MAX_DIFF_NOTES_PER_PROJECT,
@@ -1111,21 +1110,6 @@ impl StateStore for SqliteStateStore {
         format!("{:032x}", rand::random::<u128>())
     }
 
-    fn put_workspace(&self, w: WorkspaceRecord) -> BoxFuture<'_, Result<(), StateError>> {
-        early!(w.check());
-        self.run_sized(
-            len(&w.id) + len(&w.name) + opt(w.active_tab.as_deref()),
-            move |conn| {
-                write(conn, |tx| {
-                    if !exists(tx, "SELECT 1 FROM workspaces WHERE id = ?1", &w.id)? {
-                        workspace_room(tx, &w.id)?;
-                    }
-                    upsert_workspace(tx, &w)
-                })
-            },
-        )
-    }
-
     fn workspaces(&self) -> BoxFuture<'_, Result<Vec<WorkspaceRecord>, StateError>> {
         self.run(|conn| {
             let sql = format!(
@@ -1164,32 +1148,6 @@ impl StateStore for SqliteStateStore {
         self.run_sized(len(&id), move |conn| {
             write(conn, |tx| {
                 delete_by_key(tx, "DELETE FROM workspaces WHERE id = ?1", &id)
-            })
-        })
-    }
-
-    fn put_tab(&self, tab: TabRecord) -> BoxFuture<'_, Result<(), StateError>> {
-        early!(tab.check());
-        self.run_sized(tab_bytes(&tab), move |conn| {
-            write(conn, |tx| {
-                if !exists(
-                    tx,
-                    "SELECT 1 FROM workspaces WHERE id = ?1",
-                    &tab.workspace_id,
-                )? {
-                    return Err(StateError::Missing("workspace"));
-                }
-                if !exists(tx, "SELECT 1 FROM tabs WHERE id = ?1", &tab.id)? {
-                    room(tx, "tabs", MAX_TABS, "tabs")?;
-                }
-                // A tab that moves to another project or workspace, or out
-                // of a project, is no longer selected where it was.
-                db(tx.execute(
-                    "DELETE FROM project_selections
-                     WHERE tab_id = ?1 AND (project_id IS NOT ?2 OR workspace_id IS NOT ?3)",
-                    params![tab.id, tab.project_id, tab.workspace_id],
-                ))?;
-                upsert_tab(tx, &tab)
             })
         })
     }
@@ -1349,28 +1307,6 @@ impl StateStore for SqliteStateStore {
                     params![marker.0, marker.1],
                 ))?;
                 Ok(())
-            })
-        })
-    }
-
-    fn delete_tab(&self, id: String) -> BoxFuture<'_, Result<bool, StateError>> {
-        early!(check_lookup("key", &id));
-        self.run_sized(len(&id), move |conn| {
-            write(conn, |tx| {
-                delete_by_key(tx, "DELETE FROM tabs WHERE id = ?1", &id)
-            })
-        })
-    }
-
-    fn put_pane_tree(&self, tab_id: String, tree: String) -> BoxFuture<'_, Result<(), StateError>> {
-        early!(check_key("tab id", &tab_id));
-        early!(check_pane_tree(&tree));
-        self.run_sized(len(&tab_id) + len(&tree), move |conn| {
-            write(conn, |tx| {
-                if !exists(tx, "SELECT 1 FROM tabs WHERE id = ?1", &tab_id)? {
-                    return Err(StateError::Missing("tab"));
-                }
-                upsert_pane_tree(tx, &tab_id, &tree)
             })
         })
     }
@@ -1670,17 +1606,6 @@ impl StateStore for SqliteStateStore {
                     })
                 })
                 .optional())
-        })
-    }
-
-    fn delete_inventory(&self, host_id: String) -> BoxFuture<'_, Result<bool, StateError>> {
-        early!(check_lookup("key", &host_id));
-        self.run_sized(len(&host_id), move |conn| {
-            delete_by_key(
-                conn,
-                "DELETE FROM inventory_cache WHERE host_id = ?1",
-                &host_id,
-            )
         })
     }
 

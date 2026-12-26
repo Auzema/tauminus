@@ -235,7 +235,7 @@ the numbers. The requirements served are `11-R4` (no Delete), `11-R16`
 
 Project file reads use the same application IPC boundary as terminal output.
 `Channel<OutputChunk>` sends file bytes as `InvokeResponseBody::Raw` and
-the frontend receives them as `ArrayBuffer` chunks. The `fs_write` command
+the frontend receives them as `ArrayBuffer` chunks. The `inspector_write` command
 accepts file bytes as `InvokeBody::Raw`. Tauri 2 handles the internal webview
 framing, including direct delivery for chunks smaller than 1 KiB.
 

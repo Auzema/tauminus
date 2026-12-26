@@ -126,7 +126,10 @@ function settled<T>(work: () => T): Promise<T> {
 
 const attempt = (work: () => void): Promise<void> => settled(work);
 
-export function fakeFiles(options: FakeFilesOptions = {}): FilesClient {
+export function fakeFiles(options: FakeFilesOptions = {}): FilesClient & {
+  download(id: number, path: string, into: string, overwrite: boolean): Promise<number>;
+  upload(id: number, path: string, into: string, overwrite: boolean): Promise<number>;
+} {
   const limit = Math.min(8, Math.max(1, options.concurrent ?? 3));
   const tickMs = options.tickMs ?? 100;
   const steps = Math.max(1, options.steps ?? 4);
@@ -532,19 +535,11 @@ export function fakeFiles(options: FakeFilesOptions = {}): FilesClient {
     },
     localChange: (c) => settled(() => change(c, local)),
     pick: (folder) => Promise.resolve([folder ? "/home/me/photos" : "/home/me/notes.txt"]),
-    localCopy: (path, into) => settled(() => start(0, "download", local, path, local, into, false)),
     localHome: () => Promise.resolve("/home/me"),
     download: (id, path, into, overwrite) =>
       settled(() => start(id, "download", remote, path, local, into, overwrite)),
     upload: (id, path, into, overwrite) =>
       settled(() => start(id, "upload", local, path, remote, into, overwrite)),
-    // The fake has one remote tree: a copy goes from it into it.
-    copy: (from, path, to, into, overwrite) => {
-      if (!sessions.has(from)) return Promise.reject(new Error("no such file session"));
-      return settled(() =>
-        start(to, "copy", remote, path, remote, into, overwrite, undefined, [from]),
-      );
-    },
     copyFile: (spec) =>
       settled(() => {
         const { from, to, path, into, name, replace } = spec;

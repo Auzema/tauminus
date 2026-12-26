@@ -43,7 +43,6 @@ import { ToastProvider, useToast } from "@/design/Toast.tsx";
 import { TooltipLayer } from "@/design/Tooltip.tsx";
 import { AddHostDialog } from "@/features/hosts/AddHostDialog.tsx";
 import { DeleteHostQuestion } from "@/features/hosts/DeleteHostDialog.tsx";
-import { HostGuardHelperDialog, loginWatch } from "@/features/hosts/GuardHelper.tsx";
 import { WorkStatus } from "@/features/files/WorkStatus.tsx";
 import { HostToolsDialog } from "@/features/hosts/HostToolsDialog.tsx";
 import { TaskWorktreesDialog } from "@/features/hosts/TaskWorktreesDialog.tsx";
@@ -181,7 +180,6 @@ function WorkbenchView({ shell, inspector, editor }: RootProps) {
     pickedHost,
     workspaceAction,
     hostTools,
-    guardHelper,
     agentContext,
     quitDialogOpen,
     quitTransfers,
@@ -936,20 +934,6 @@ function WorkbenchView({ shell, inspector, editor }: RootProps) {
         />
       )}
       <DeleteHostQuestion shell={shell} />
-      {guardHelper && (
-        <HostGuardHelperDialog
-          key={guardHelper}
-          client={shell.guard}
-          hostId={guardHelper}
-          label={hostSnapshot.view.hosts.find((h) => h.id === guardHelper)?.label ?? ""}
-          watch={loginWatch(
-            hostSnapshot.view.hosts.find((h) => h.id === guardHelper),
-            hostLinks.get(guardHelper),
-            vault.identities,
-          )}
-          onClose={() => shell.hostActions.closeGuardHelper()}
-        />
-      )}
       {workspaceAction && (
         <NamedWorkspaceDialog key={workspaceAction} action={workspaceAction} shell={shell} />
       )}

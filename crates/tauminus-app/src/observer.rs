@@ -435,10 +435,6 @@ impl ObservationHub {
         }
     }
 
-    pub const fn mode(&self) -> ObserverMode {
-        self.mode
-    }
-
     /// Records what the backend for `host` can do, from its probe's
     /// [`capability`](crate::ports::ForegroundProbe::capability). Once per
     /// host, before its sessions attach: a capability is constant for the

@@ -64,8 +64,8 @@ fn check_upload(app: &App<MockRuntime>, host: &str, local: &Path, remote: &Path)
     let upload = |into: &Path| {
         call(
             app,
-            "transfer_upload",
-            json!({"id": session, "local": source, "into": into, "overwrite": false, "plan": plan}),
+            "transfer_sftp_file",
+            json!({"spec":{"from":null,"path":source,"to":session,"into":into,"name":"release.txt","replace":null},"plan":plan}),
         )
     };
     let mut notices = app.state::<Arc<Files>>().notice_events();

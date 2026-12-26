@@ -1,13 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { withFileAccess } from "@/ipc/files.ts";
 import type { PendingPrompt } from "@/features/forwards/forwards-store.ts";
 import { transferDestination } from "./transfer-text.ts";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
 import {
   type AnswerSpec,
-  type ChangeSpec,
   type EntryView,
   type FilesClient,
   type PromptKind,
@@ -38,9 +36,7 @@ export interface FilesState {
   readonly transfers: readonly TransferView[];
   /** Last successful queue read, or the reason its current state is unknown. */
   readonly queueRead: "loading" | "ready" | { error: string };
-  /** Replace a file of the same name at the destination. */
-  readonly overwrite: boolean;
-  /** Why files could not be queued, until the next copy or dismissal. */
+  /** Why the last queue action failed. */
   readonly notice: string | undefined;
   readonly prompt: FilePrompt | undefined;
 }
@@ -92,9 +88,9 @@ const CLEANING_LIMIT_MS = 120_000;
 const IDLE_POLL_MS = 10_000;
 
 /**
- * One file session with a host, outside React: both folders, what is
- * selected in each, and the transfers in the queue, read once a second
- * while any run. A finished transfer refreshes the side it landed on.
+ * A browsing pane tracks its folder and selection. The shared queue
+ * polls transfers once a second while any run. A finished transfer
+ * refreshes the destination pane.
  */
 export class FilesStore {
   readonly #client: FilesClient;
@@ -130,7 +126,6 @@ export class FilesStore {
     remote: EMPTY_SIDE,
     transfers: [],
     queueRead: "loading",
-    overwrite: false,
     notice: undefined,
     prompt: undefined,
   };
@@ -173,20 +168,16 @@ export class FilesStore {
   async openLocal(folder?: string): Promise<void> {
     const version = ++this.#openVersion;
     this.#set({ ...this.#state, status: "open" });
-    await this.#loadLocalHome(version, folder);
-    if (version === this.#openVersion) {
-      await this.refreshQueue().catch((error: unknown) => {
-        if (version === this.#openVersion) this.setPaneError("local", messageOf(error));
-      });
-    }
-  }
-
-  async #loadLocalHome(version: number, folder?: string): Promise<void> {
     try {
       const path = folder || (await this.#client.localHome());
       if (version === this.#openVersion) await this.goLocal(path);
     } catch (error) {
       if (version === this.#openVersion) this.setPaneError("local", messageOf(error));
+    }
+    if (version === this.#openVersion) {
+      await this.refreshQueue().catch((error: unknown) => {
+        if (version === this.#openVersion) this.setPaneError("local", messageOf(error));
+      });
     }
   }
 
@@ -286,7 +277,7 @@ export class FilesStore {
       if (this.#session) this.#releaseSession(this.#session);
       this.#session = { id: handle.id, owners: 1 };
       this.#set({ ...this.#state, status: "open" });
-      await Promise.all([this.#loadLocalHome(version), this.goRemote(handle.home)]);
+      await this.goRemote(handle.home);
       if (version !== this.#openVersion) return;
       // The queue lives in the backend: show what an earlier view left in it,
       // and keep reading while any of it runs.
@@ -344,13 +335,6 @@ export class FilesStore {
     await this.#load("remote", path, (p) => this.#client.list(session, p));
   }
 
-  refresh(): Promise<void> {
-    return Promise.all([
-      this.goLocal(this.#state.local.path),
-      this.goRemote(this.#state.remote.path),
-    ]).then(() => {});
-  }
-
   /** Click selects one entry; with `toggle`, adds or removes it. */
   select(side: "local" | "remote", name: string, toggle = false): void {
     const current = this.#state[side];
@@ -358,84 +342,6 @@ export class FilesStore {
     if (toggle && selected.has(name)) selected.delete(name);
     else selected.add(name);
     this.#set({ ...this.#state, [side]: { ...current, selected } });
-  }
-
-  dismissNotice(): void {
-    this.#set({ ...this.#state, notice: undefined });
-  }
-
-  setOverwrite(overwrite: boolean): void {
-    this.#set({ ...this.#state, overwrite });
-  }
-
-  /** Copies the selected remote files into the local folder. */
-  download(): Promise<void> {
-    const { remote, local, overwrite } = this.#state;
-    return this.#queue("remote", async (id, name) => {
-      const path = joinPath(remote.path, name);
-      return withFileAccess(
-        this.#client,
-        [
-          { session: id, paths: [path], access: "read" },
-          { session: null, paths: [local.path], access: "write" },
-        ],
-        (selected) => selected.download(id, path, local.path, overwrite),
-      );
-    });
-  }
-
-  /** Copies the selected local files into the remote folder. */
-  upload(): Promise<void> {
-    const { remote, local, overwrite } = this.#state;
-    return this.#queue("local", async (id, name) => {
-      const path = joinPath(local.path, name);
-      return withFileAccess(
-        this.#client,
-        [
-          { session: null, paths: [path], access: "read" },
-          { session: id, paths: [remote.path], access: "write" },
-        ],
-        (selected) => selected.upload(id, path, remote.path, overwrite),
-      );
-    });
-  }
-
-  /** Copies files dropped from the OS into the remote folder. */
-  async uploadPaths(paths: readonly string[]): Promise<void> {
-    const session = this.session;
-    if (session === undefined) return;
-    const { remote, overwrite } = this.#state;
-    const failures: string[] = [];
-    for (const path of paths) {
-      try {
-        // oxlint-disable-next-line no-await-in-loop -- queued in order, each answer before the next
-        await withFileAccess(
-          this.#client,
-          [
-            { session: null, paths: [path], access: "read" },
-            { session, paths: [remote.path], access: "write" },
-          ],
-          (selected) => selected.upload(session, path, remote.path, overwrite),
-        );
-      } catch (error) {
-        failures.push(messageOf(error));
-      }
-    }
-    await this.#afterQueue(failures);
-  }
-
-  /** One change on the server, then the remote folder again. */
-  async change(change: ChangeSpec): Promise<boolean> {
-    const session = this.session;
-    if (session === undefined) return false;
-    try {
-      await this.#client.change(session, change);
-      await this.goRemote(this.#state.remote.path);
-      return true;
-    } catch (error) {
-      this.#setSide("remote", { error: messageOf(error) });
-      return false;
-    }
   }
 
   /** Cancels one transfer and reads the queue, so an idle row shows Cancelled at once. */
@@ -512,32 +418,6 @@ export class FilesStore {
   }
 
   async #afterAction(): Promise<void> {
-    this.#watch();
-    await this.#readTransfers();
-  }
-
-  async #queue(
-    from: "local" | "remote",
-    start: (session: number, name: string) => Promise<number>,
-  ): Promise<void> {
-    const session = this.session;
-    if (session === undefined) return;
-    const side = this.#state[from];
-    const files = side.entries.filter((e) => side.selected.has(e.name) && e.kind === "file");
-    const failures: string[] = [];
-    for (const file of files) {
-      try {
-        // oxlint-disable-next-line no-await-in-loop -- queued in order, each answer before the next
-        await start(session, file.name);
-      } catch (error) {
-        failures.push(`${file.name}: ${messageOf(error)}`);
-      }
-    }
-    await this.#afterQueue(failures);
-  }
-
-  async #afterQueue(failures: string[]): Promise<void> {
-    this.#set({ ...this.#state, notice: failures.length > 0 ? failures.join("; ") : undefined });
     this.#watch();
     await this.#readTransfers();
   }

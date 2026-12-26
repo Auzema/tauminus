@@ -358,19 +358,6 @@ export class HostActions {
   }
 
   /**
-   * Opens the guard helper dialog on saved host `id`: the launcher's action
-   * for an agent that is unavailable for want of the helper (ADR 0045).
-   */
-  openGuardHelper(id: string): void {
-    if (!this.#app.hosts.getSnapshot().view.hosts.some((host) => host.id === id)) return;
-    this.#app.setState({ ...this.#state, guardHelper: id });
-  }
-
-  closeGuardHelper(): void {
-    this.#app.setState({ ...this.#state, guardHelper: undefined });
-  }
-
-  /**
    * Opens the question that comes before a saved host is deleted: what is
    * open on it, and that it ends. A host already gone, or with a delete
    * pending, asks nothing.

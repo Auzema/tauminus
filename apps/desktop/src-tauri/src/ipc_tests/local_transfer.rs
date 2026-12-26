@@ -352,8 +352,8 @@ fn transfer_upload_replies_exclude_vault_secrets() {
     let upload = || {
         call(
             &app,
-            "transfer_upload",
-            json!({"id": session, "local": source, "into": into, "overwrite": false, "plan": plan}),
+            "transfer_sftp_file",
+            json!({"spec":{"from":null,"path":source,"to":session,"into":into,"name":NOTE,"replace":null},"plan":plan}),
         )
     };
     let mut notices = app.state::<Arc<Files>>().notice_events();

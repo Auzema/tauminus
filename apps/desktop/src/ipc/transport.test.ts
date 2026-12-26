@@ -4,7 +4,7 @@
 import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
 import { expect, it, vi } from "vitest";
-import { copySelection, restartGroup } from "../features/files/sftp-copy.ts";
+import { copyWithConflicts, restartGroup } from "../features/files/sftp-copy.ts";
 import { fakeFiles } from "./fake-files.ts";
 import { tauriFiles, withFileAccess, type FilesClient } from "./files.ts";
 import { commands } from "./bindings.ts";
@@ -308,8 +308,8 @@ it.each(["direct", "fallback"] as const)(
       });
       let sent = 0;
       const submit = vi
-        .spyOn(commands, "transferLocal")
-        .mockImplementation((path, into, plan, operation) => {
+        .spyOn(commands, "transferSftpFile")
+        .mockImplementation((spec, plan, operation) => {
           sent = operation!;
           return new Promise((resolve) => {
             receiver.runCallback.mockImplementation((id, value) => {
@@ -318,10 +318,10 @@ it.each(["direct", "fallback"] as const)(
                 resolve({ status: "error", error: value });
             });
             void receiver.send({
-              cmd: "transfer_local",
+              cmd: "transfer_sftp_file",
               callback: 1,
               error: 2,
-              payload: { path, into, plan, operation },
+              payload: { spec, plan, operation },
             });
           });
         });
@@ -333,7 +333,14 @@ it.each(["direct", "fallback"] as const)(
           const id = issued.get(operation);
           return { status: "ok", data: id === undefined ? null : { kind: "file", id } };
         });
-      const result = tauriFiles.localCopy("/notes", "/dest");
+      const result = tauriFiles.copyFile({
+        from: null,
+        path: "/notes",
+        to: null,
+        into: "/dest",
+        name: "notes",
+        replace: null,
+      });
       if (transport === "fallback") {
         await vi.waitUntil(() => commandAt(receiver) !== null);
         const head = await take(receiver);
@@ -495,18 +502,18 @@ it.each([
         modified: null,
         mode: null,
       };
-      vi.spyOn(client, "localList").mockResolvedValue({
-        path: "/src/folder",
-        parent: "/src",
-        entries: [child],
-      });
+      vi.spyOn(client, "localList")
+        .mockResolvedValueOnce({
+          path: "/src/folder",
+          parent: "/src",
+          entries: [child],
+        })
+        .mockResolvedValue({ path: "/dst", parent: null, entries: [] });
       const origin = { host: "", path: "/src" };
       const dest = { host: "", path: "/dst" };
       const picked = { ...child, name: "folder", kind: "dir" as const };
       vi.spyOn(client, "localEntry").mockResolvedValue(picked);
-      const queue = vi
-        .spyOn(client, action === "copy" ? "localCopy" : "copyFile")
-        .mockResolvedValue(43);
+      const queue = vi.spyOn(client, "copyFile").mockResolvedValue(43);
       const change = vi.spyOn(client, "localChange");
       if (action === "restart") change.mockResolvedValueOnce({ id: 41, workPath: "/dst/wrapper" });
       change
@@ -540,7 +547,16 @@ it.each([
       const ids: number[] = [];
       const result =
         action === "copy"
-          ? copySelection(client, origin, dest, [picked], false, ids)
+          ? copyWithConflicts(
+              client,
+              [{ source: origin, entry: picked }],
+              dest,
+              async () => undefined,
+              ids,
+              () => {},
+              () => true,
+              () => {},
+            )
           : restartGroup(
               client,
               {

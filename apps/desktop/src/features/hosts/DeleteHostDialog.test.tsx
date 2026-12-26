@@ -227,7 +227,14 @@ describe("the question before a host is deleted", () => {
     const { app, host, files } = await setup({ tunnel: true, address: "reconnect.test" });
     expect(app.tabs.connectHost(host).ok).toBe(true);
     const session = await files.open(host.id, () => Promise.resolve({ kind: "cancel" }));
-    await files.download(session.id, "/home/ops/app.log", "/home/me", true);
+    await files.copyFile({
+      from: session.id,
+      path: "/home/ops/app.log",
+      to: null,
+      into: "/home/me",
+      name: "app.log",
+      replace: null,
+    });
     app.hostActions.askDeleteHost(host.id);
     const dialog = question();
     await expect.element(dialog).toBeVisible();

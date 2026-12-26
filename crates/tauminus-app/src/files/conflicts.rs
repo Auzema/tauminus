@@ -37,6 +37,7 @@ impl FileVersion {
     ///
     /// # Errors
     /// The file's contents or metadata could not be read.
+    #[cfg(any(test, feature = "testing"))]
     pub fn read_local(path: &Path) -> Result<Option<Self>, SftpError> {
         Self::read_local_with(path, |path| std::fs::File::open(path))
     }

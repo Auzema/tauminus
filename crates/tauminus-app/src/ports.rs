@@ -3349,13 +3349,7 @@ pub trait SftpPort: Send + Sync + 'static {
         mode: u32,
         modified: Option<u64>,
         interactive: bool,
-    ) -> BoxFuture<'a, Result<RemoteCopyDirectory, SftpError>> {
-        Box::pin(async move {
-            let mut dir = self.copy_directory(path, mode, modified).await?;
-            dir.interactive = interactive;
-            Ok(dir)
-        })
-    }
+    ) -> BoxFuture<'a, Result<RemoteCopyDirectory, SftpError>>;
     /// Applies the metadata to the staged directory and publishes without replacing a name.
     fn publish_directory<'a>(
         &'a self,
@@ -3412,16 +3406,8 @@ pub trait SftpPort: Send + Sync + 'static {
         job: &'a Download,
         progress: watch::Sender<TransferProgress>,
         cancel: watch::Receiver<()>,
-        _approval: Option<crate::FileVersion>,
-    ) -> BoxFuture<'a, Result<DownloadReceipt, SftpError>> {
-        Box::pin(async move {
-            let bytes = self.download(job, progress, cancel).await?;
-            Ok(DownloadReceipt {
-                bytes,
-                warning: None,
-            })
-        })
-    }
+        approval: Option<crate::FileVersion>,
+    ) -> BoxFuture<'a, Result<DownloadReceipt, SftpError>>;
 
     /// An upload whose destination is managed by the conflict queue.
     fn upload_interactive<'a>(
@@ -3429,10 +3415,8 @@ pub trait SftpPort: Send + Sync + 'static {
         job: &'a Upload,
         progress: watch::Sender<TransferProgress>,
         cancel: watch::Receiver<()>,
-        _approval: Option<crate::FileVersion>,
-    ) -> BoxFuture<'a, Result<u64, SftpError>> {
-        self.upload(job, progress, cancel)
-    }
+        approval: Option<crate::FileVersion>,
+    ) -> BoxFuture<'a, Result<u64, SftpError>>;
 
     /// Run one attempt with the state retained by the queue across reconnects.
     fn upload_attempt<'a>(
@@ -3476,10 +3460,8 @@ pub trait SftpPort: Send + Sync + 'static {
         &'a self,
         job: &'a HostCopy,
         source: &'a RemoteEntry,
-        _approval: Option<crate::FileVersion>,
-    ) -> BoxFuture<'a, Result<Arc<dyn RemoteWrite>, SftpError>> {
-        self.open_write(job, source)
-    }
+        approval: Option<crate::FileVersion>,
+    ) -> BoxFuture<'a, Result<Arc<dyn RemoteWrite>, SftpError>>;
 
     /// Removes the partial copy of `job` and its record, for a cancel.
     /// Never touches a finished file. Nothing to remove is not an error.

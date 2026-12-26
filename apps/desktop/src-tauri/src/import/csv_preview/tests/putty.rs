@@ -114,7 +114,11 @@ async fn local_sessions_wait_for_confirmation_and_report_the_chosen_duplicate() 
         "fixture".into(),
         csv::hosts("Name,Host\ndb,existing.example\n"),
     );
-    book_in(&dir).await.import(&other).await.unwrap();
+    book_in(&dir)
+        .await
+        .import_by(&other, Instant::now() + IMPORT_LIMIT)
+        .await
+        .unwrap();
     let done = apply(&import, &book, next.token, vec![chosen, db])
         .await
         .unwrap();

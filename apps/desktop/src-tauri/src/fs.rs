@@ -14,7 +14,7 @@ use specta::Type;
 use tauminus_app::ports::{DecodedFileText, FileCodec, FsError};
 use tauminus_app::{
     CreateKind, FsEntry, MetadataReason, ProjectFiles, ProjectFilesError, ProjectScope,
-    RangeOutcome, ReadOutcome, WriteOptions, WriteOutcome,
+    RangeOutcome, ReadOutcome, WriteOptions,
 };
 use tauminus_domain::ProjectId;
 use tauminus_domain::project_files::{FileEncoding, LineEnding, MAX_EDIT_BYTES, SizeClass};
@@ -25,10 +25,10 @@ use crate::files::EntryKindSpec;
 use crate::ipc::{CommandError, ErrorCode, OutputChunk};
 use crate::projects::ProjectsState;
 
-/// Chunk size streamed over the raw `Channel` for `fs_read` and `fs_read_range`.
+/// Chunk size streamed over the raw `Channel` for `inspector_read` and `inspector_read_range`.
 const CHANNEL_CHUNK: usize = 64 * 1024;
 
-/// Header carrying UTF-8 JSON metadata for raw-binary `fs_write` requests.
+/// Header carrying UTF-8 JSON metadata for raw-binary `inspector_write` requests.
 pub(crate) const FS_WRITE_META_HEADER: &str = "x-tauminus-fs-write";
 const MAX_WRITE_META_BYTES: usize = 16 * 1024;
 
@@ -240,7 +240,7 @@ pub(crate) enum FsReadView {
         /// frontend can wait for all chunks without truncation.
         byte_length: f64,
     },
-    /// Over 10 MiB and up to 100 MiB: fetch ranges via `fs_read_range`.
+    /// Over 10 MiB and up to 100 MiB: fetch ranges via `inspector_read_range`.
     ReadOnlyRange {
         entry: FsEntryView,
         range_size: f64,
@@ -269,43 +269,6 @@ pub(crate) struct FsRangeView {
     pub(crate) eof: bool,
 }
 
-#[derive(Debug, Clone, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct FsWriteMeta {
-    pub(crate) project_id: String,
-    pub(crate) path: String,
-    #[serde(default)]
-    pub(crate) encoding: Option<String>,
-    #[serde(default)]
-    pub(crate) bom: bool,
-    #[serde(default)]
-    pub(crate) line_ending: Option<LineEndingSpec>,
-    #[serde(default = "default_replace")]
-    pub(crate) replace: bool,
-}
-
-const fn default_replace() -> bool {
-    true
-}
-
-#[derive(Debug, Clone, Serialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct FsWriteView {
-    pub(crate) entry: FsEntryView,
-    pub(crate) sha256: String,
-    pub(crate) bytes_written: f64,
-}
-
-impl From<WriteOutcome> for FsWriteView {
-    fn from(outcome: WriteOutcome) -> Self {
-        Self {
-            entry: outcome.entry.into(),
-            sha256: outcome.sha256,
-            bytes_written: as_number(outcome.bytes_written),
-        }
-    }
-}
-
 /// Lists one directory inside a project root, sorted folders-first.
 #[tauri::command]
 #[specta::specta]
@@ -324,50 +287,6 @@ pub(crate) async fn fs_list(
         path: listing.path,
         entries: listing.entries.into_iter().map(FsEntryView::from).collect(),
     })
-}
-
-/// Stats one path inside a project root.
-#[tauri::command]
-#[specta::specta]
-pub(crate) async fn fs_stat(
-    projects: State<'_, ProjectsState>,
-    files: State<'_, Arc<ProjectFiles>>,
-    project_id: String,
-    path: String,
-    live_only: Option<bool>,
-) -> Result<FsEntryView, CommandError> {
-    let passive = live_only.unwrap_or(false).then(|| files.live_only());
-    let files = passive.as_ref().unwrap_or(files.as_ref());
-    let scope = resolve_scope(&projects, &project_id)?;
-    let entry = files.stat(&scope, &path).await.map_err(fs_error)?;
-    Ok(entry.into())
-}
-
-/// Reads a file inside a project root. Editable text bytes stream over
-/// `on_data` as raw `ArrayBuffer` chunks, never as JSON.
-#[tauri::command]
-#[specta::specta]
-pub(crate) async fn fs_read(
-    projects: State<'_, ProjectsState>,
-    files: State<'_, Arc<ProjectFiles>>,
-    project_id: String,
-    path: String,
-    encoding: Option<String>,
-    on_data: Channel<OutputChunk>,
-    live_only: Option<bool>,
-) -> Result<FsReadView, CommandError> {
-    let passive = live_only.unwrap_or(false).then(|| files.live_only());
-    let files = passive.as_ref().unwrap_or(files.as_ref());
-    let scope = resolve_scope(&projects, &project_id)?;
-    read_in_scope(
-        files,
-        &scope,
-        &path,
-        encoding.as_deref(),
-        &on_data,
-        fs_error,
-    )
-    .await
 }
 
 /// Reads `path` below `scope`; `failed` turns a file error into the
@@ -438,30 +357,6 @@ pub(crate) async fn read_in_scope(
     }
 }
 
-/// Reads a bounded byte range of a read-only file up to 100 MiB and streams
-/// the raw bytes over `on_data` (`ArrayBuffer`).
-#[tauri::command]
-#[specta::specta]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "typed IPC arguments include the raw output channel and live-only read policy"
-)]
-pub(crate) async fn fs_read_range(
-    projects: State<'_, ProjectsState>,
-    files: State<'_, Arc<ProjectFiles>>,
-    project_id: String,
-    path: String,
-    offset: f64,
-    length: f64,
-    on_data: Channel<OutputChunk>,
-    live_only: Option<bool>,
-) -> Result<FsRangeView, CommandError> {
-    let passive = live_only.unwrap_or(false).then(|| files.live_only());
-    let files = passive.as_ref().unwrap_or(files.as_ref());
-    let scope = resolve_scope(&projects, &project_id)?;
-    range_in_scope(files, &scope, &path, offset, length, &on_data, fs_error).await
-}
-
 /// Reads a byte range of `path` below `scope`; `failed` as for `read_in_scope`.
 pub(crate) async fn range_in_scope(
     files: &ProjectFiles,
@@ -493,31 +388,6 @@ pub(crate) async fn range_in_scope(
         length: as_number(length),
         eof,
     })
-}
-
-/// Writes UTF-8 LF text bytes received as a raw binary IPC request body
-/// (`ArrayBuffer` / `Uint8Array`, metadata in `x-tauminus-fs-write` header)
-/// via staged atomic replace.
-#[tauri::command]
-#[specta::specta]
-pub(crate) async fn fs_write(
-    projects: State<'_, ProjectsState>,
-    files: State<'_, Arc<ProjectFiles>>,
-    request: Request<'_>,
-) -> Result<FsWriteView, CommandError> {
-    let (meta, text) = write_request::<FsWriteMeta>(&request)?;
-    let scope = resolve_scope(&projects, &meta.project_id)?;
-    let options = write_options(
-        meta.encoding.as_deref(),
-        meta.bom,
-        meta.line_ending,
-        meta.replace,
-    )?;
-    let outcome = files
-        .write(&scope, &meta.path, text, options)
-        .await
-        .map_err(fs_error)?;
-    Ok(outcome.into())
 }
 
 /// Reads a raw write request: its JSON metadata from the
@@ -552,20 +422,20 @@ pub(crate) fn write_request<'a, M: serde::de::DeserializeOwned>(
         InvokeBody::Json(_) => {
             return Err(CommandError::new(
                 ErrorCode::InvalidArgument,
-                "fs_write requires a raw binary body, never JSON",
+                "inspector_write requires a raw binary body, never JSON",
             ));
         }
     };
     if bytes.len() as u64 > MAX_EDIT_BYTES * 3 {
         return Err(CommandError::new(
             ErrorCode::LimitReached,
-            "fs_write body exceeds the raw byte limit",
+            "inspector_write body exceeds the raw byte limit",
         ));
     }
     let text = std::str::from_utf8(bytes).map_err(|_| {
         CommandError::new(
             ErrorCode::InvalidArgument,
-            "fs_write body must be valid UTF-8 text",
+            "inspector_write body must be valid UTF-8 text",
         )
     })?;
     Ok((meta, text))
@@ -585,62 +455,6 @@ pub(crate) fn write_options(
         line_ending: line_ending.map_or(LineEnding::Lf, Into::into),
         replace,
     })
-}
-
-/// Creates a new empty file or directory inside a project root.
-#[tauri::command]
-#[specta::specta]
-pub(crate) async fn fs_create(
-    projects: State<'_, ProjectsState>,
-    files: State<'_, Arc<ProjectFiles>>,
-    project_id: String,
-    path: String,
-    kind: CreateKindSpec,
-) -> Result<FsEntryView, CommandError> {
-    let scope = resolve_scope(&projects, &project_id)?;
-    let entry = files
-        .create(&scope, &path, kind.into())
-        .await
-        .map_err(fs_error)?;
-    Ok(entry.into())
-}
-
-/// Renames or moves an entry inside a project root.
-#[tauri::command]
-#[specta::specta]
-pub(crate) async fn fs_rename(
-    projects: State<'_, ProjectsState>,
-    files: State<'_, Arc<ProjectFiles>>,
-    project_id: String,
-    from: String,
-    to: String,
-    replace: bool,
-) -> Result<FsEntryView, CommandError> {
-    let scope = resolve_scope(&projects, &project_id)?;
-    let entry = files
-        .rename(&scope, &from, &to, replace)
-        .await
-        .map_err(fs_error)?;
-    Ok(entry.into())
-}
-
-/// Copies a regular file inside a project root via staged atomic rename.
-#[tauri::command]
-#[specta::specta]
-pub(crate) async fn fs_copy(
-    projects: State<'_, ProjectsState>,
-    files: State<'_, Arc<ProjectFiles>>,
-    project_id: String,
-    from: String,
-    to: String,
-    replace: bool,
-) -> Result<FsEntryView, CommandError> {
-    let scope = resolve_scope(&projects, &project_id)?;
-    let entry = files
-        .copy(&scope, &from, &to, replace)
-        .await
-        .map_err(fs_error)?;
-    Ok(entry.into())
 }
 
 pub(crate) fn resolve_scope(

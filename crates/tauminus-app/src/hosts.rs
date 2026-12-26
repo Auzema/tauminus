@@ -77,7 +77,6 @@ impl ImportReport {
 pub struct Revised {
     pub inventory: Arc<Inventory>,
     pub revision: u64,
-    labels: Arc<HashMap<HostId, Label>>,
 }
 
 impl Revised {
@@ -85,12 +84,6 @@ impl Revised {
         Self {
             inventory: Arc::new(inventory.clone()),
             revision,
-            labels: Arc::new(
-                inventory
-                    .hosts()
-                    .map(|host| (host.id.clone(), host.label.clone()))
-                    .collect(),
-            ),
         }
     }
 }
@@ -404,7 +397,7 @@ impl FileImportRow {
 }
 
 /// What importing each of `entries` would do to `inventory`, in their order
-/// (spec 4.4-R2): the checks [`HostBook::import_entries`] makes. O(H + n).
+/// (spec 4.4-R2): the checks [`HostBook::import_entries_by`] makes. O(H + n).
 pub fn config_states_in(inventory: &Inventory, entries: &[ConfigHost]) -> Vec<ConfigState> {
     let saved = Saved::of(inventory);
     let labels: std::collections::HashSet<&str> =
@@ -634,9 +627,9 @@ impl HostBook {
         self.shown
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .labels
-            .get(id)
-            .cloned()
+            .inventory
+            .host(id)
+            .map(|host| host.label.clone())
     }
 
     /// The list as it is now, without a copy, read-only. Holds the list's
@@ -929,19 +922,6 @@ impl HostBook {
     ) -> Result<(Inventory, Inventory), HostBookError> {
         self.edit_when(|inventory| change(inventory).map(|()| true))
             .await
-    }
-
-    /// Moves a host relative to an anchor in the current inventory. An
-    /// unchanged order leaves the saved file and revision alone.
-    pub async fn move_host(
-        &self,
-        id: &HostId,
-        target: &HostMoveTarget,
-    ) -> Result<Inventory, HostBookError> {
-        Ok(self
-            .move_host_with_fallback(id, target.clone(), &[])
-            .await?
-            .0)
     }
 
     /// Moves a host using the display's fallback order under the inventory lock,
@@ -1312,22 +1292,7 @@ impl HostBook {
     /// name is already saved is skipped, so importing twice adds nothing;
     /// hosts at a saved address are added, as other clients' profiles often
     /// differ in key or user. O(H + G + n·d) for n entries d folders deep.
-    pub async fn import(
-        &self,
-        source: &dyn SshConfigSource,
-    ) -> Result<(ImportReport, Inventory), HostBookError> {
-        let entries = source
-            .hosts()
-            .await
-            .map_err(|error| HostBookError::Config {
-                what: source.what().to_owned(),
-                error,
-            })?;
-        self.add_entries(source.group(), entries, Repeats::Name, None, None, None)
-            .await
-    }
-
-    /// As [`HostBook::import`], by `deadline`, with the rules of
+    /// By `deadline`, with the rules of
     /// [`HostBook::import_entries_by`]: past it before the rename, nothing
     /// is saved and the import fails with [`HostBookError::TimedOut`].
     pub async fn import_by(
@@ -1343,19 +1308,12 @@ impl HostBook {
                 what: source.what().to_owned(),
                 error,
             })?;
-        self.add_entries(
-            source.group(),
-            entries,
-            Repeats::Name,
-            Some(deadline),
-            None,
-            None,
-        )
-        .await
+        self.add_entries(source.group(), entries, Repeats::Name, deadline, None, None)
+            .await
     }
 
     /// What importing each of `entries` would do, in their order (spec
-    /// 4.4-R2): the checks [`HostBook::import_entries`] makes, against the
+    /// 4.4-R2): the checks [`HostBook::import_entries_by`] makes, against the
     /// hosts as the store holds them now (see [`HostBook::saved_now`]).
     /// Nothing is saved. O(H + G + n), the load included.
     ///
@@ -1494,16 +1452,7 @@ impl HostBook {
     /// before is at its address (spec 4.4-R2), whatever its user, port or
     /// jump host. Aliases of one import sharing an address stay apart.
     /// O(H + G + n·d) for n entries d folders deep.
-    pub async fn import_entries(
-        &self,
-        group: &str,
-        entries: Vec<ConfigHost>,
-    ) -> Result<(ImportReport, Inventory), HostBookError> {
-        self.add_entries(group, entries, Repeats::NameOrAddress, None, None, None)
-            .await
-    }
-
-    /// As [`HostBook::import_entries`], by `deadline`: past it before the
+    /// By `deadline`: past it before the
     /// save starts, nothing is saved and the import fails with
     /// [`HostBookError::TimedOut`]. A save that has started ends, and the
     /// import with it.
@@ -1517,7 +1466,7 @@ impl HostBook {
             group,
             entries,
             Repeats::NameOrAddress,
-            Some(deadline.into()),
+            deadline.into(),
             None,
             None,
         )
@@ -1538,7 +1487,7 @@ impl HostBook {
             group,
             entries,
             Repeats::Name,
-            Some(deadline.into()),
+            deadline.into(),
             Some(&expected),
             checked_version,
         )
@@ -1578,22 +1527,22 @@ impl HostBook {
         group: &str,
         entries: Vec<ConfigHost>,
         repeats: Repeats,
-        deadline: Option<ImportDeadline>,
+        deadline: ImportDeadline,
         expected: Option<&[FileImportRow]>,
         checked_version: Option<StoreVersion>,
     ) -> Result<(ImportReport, Inventory), HostBookError> {
-        let lock_deadline = deadline.as_ref().map(|d| d.at);
+        let lock_deadline = Some(deadline.at);
         let (ids, group_ids) = self.import_ids(&entries, lock_deadline).await?;
         let name = group.to_owned();
         let mut report = ImportReport::default();
         let mut current = self.lock_by(lock_deadline).await?;
         if checked_version.is_some_and(|version| version != self.version()) {
             // Another window saved after the preview was read.
-            self.reload_by(&mut current, deadline.as_ref()).await?;
+            self.reload_by(&mut current, Some(&deadline)).await?;
             return Err(StoreError::Conflict.into());
         }
         let edit = self
-            .edit_locked(&mut current, deadline, true, |inventory, identities| {
+            .edit_locked(&mut current, Some(deadline), true, |inventory, identities| {
                 let mut reviewed = std::collections::HashSet::new();
                 // Subscribe before reading any default that the selected rows resolve through.
                 let mut default_identity = expected
@@ -1702,28 +1651,9 @@ impl HostBook {
 }
 
 impl HostBook {
-    /// What importing `listing` would do, as saved now (ADR 0032).
-    pub async fn cloud_plan(
-        &self,
-        listing: &crate::cloud::Listing,
-        choice: crate::cloud::Address,
-    ) -> crate::cloud::Plan {
-        crate::cloud::plan(&*self.inventory.lock().await, listing, choice)
-    }
-
     /// Imports `listing`, planned again against the hosts as saved now.
     ///
-    /// # Errors
-    /// No ids, or the save failing.
-    pub async fn import_cloud(
-        &self,
-        listing: &crate::cloud::Listing,
-        choice: crate::cloud::Address,
-    ) -> Result<(crate::cloud::CloudReport, Inventory), HostBookError> {
-        self.cloud_edit(listing, choice, None).await
-    }
-
-    /// As [`HostBook::import_cloud`], with the whole save by `deadline`:
+    /// With the whole save by `deadline`:
     /// past it nothing is saved and the import fails with
     /// [`HostBookError::TimedOut`]. A rename admitted before the deadline
     /// ends with its real result.
@@ -1732,16 +1662,6 @@ impl HostBook {
         listing: &crate::cloud::Listing,
         choice: crate::cloud::Address,
         deadline: impl Into<ImportDeadline>,
-    ) -> Result<(crate::cloud::CloudReport, Inventory), HostBookError> {
-        self.cloud_edit(listing, choice, Some(deadline.into()))
-            .await
-    }
-
-    async fn cloud_edit(
-        &self,
-        listing: &crate::cloud::Listing,
-        choice: crate::cloud::Address,
-        deadline: Option<ImportDeadline>,
     ) -> Result<(crate::cloud::CloudReport, Inventory), HostBookError> {
         let room = MAX_HOSTS.min(listing.instances.len());
         let mut host_ids = Vec::with_capacity(room);
@@ -1759,7 +1679,7 @@ impl HostBook {
         }
         let mut report = None;
         let edit = self
-            .edit_when_by(deadline, false, |inventory| {
+            .edit_when_by(Some(deadline.into()), false, |inventory| {
                 let plan = crate::cloud::plan(inventory, listing, choice);
                 report = Some(crate::cloud::apply(
                     inventory,

@@ -38,7 +38,6 @@ export interface FakeDefinition {
 
 const MAX_SAFE = Number.MAX_SAFE_INTEGER;
 
-/** The settings of the backend's registry. */
 const notice = (id: string, value: boolean, host: boolean, device = false): FakeDefinition => ({
   id,
   group: "notifications",
@@ -49,6 +48,7 @@ const notice = (id: string, value: boolean, host: boolean, device = false): Fake
   device,
 });
 
+/** The settings of the backend's registry. */
 export const BUILTIN_DEFINITIONS: readonly FakeDefinition[] = [
   notice("notify.input", true, true),
   notice("notify.completed", false, true),
@@ -259,15 +259,6 @@ export const BUILTIN_DEFINITIONS: readonly FakeDefinition[] = [
     group: "files",
     kind: { type: "choice", options: ["detect", "2", "4"] },
     default: "detect",
-    apply: "now",
-    host: false,
-    device: false,
-  },
-  {
-    id: "files.confirmDuplicate",
-    group: "files",
-    kind: { type: "bool" },
-    default: true,
     apply: "now",
     host: false,
     device: false,

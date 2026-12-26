@@ -551,20 +551,6 @@ pub(crate) struct ProjectMoveResult {
     pub(crate) projects: Vec<ProjectView>,
 }
 
-/// Moves a project to `position` among the projects of its own host.
-#[tauri::command]
-#[specta::specta]
-pub(crate) async fn project_move(
-    state: State<'_, ProjectsState>,
-    id: String,
-    position: u32,
-) -> Result<Vec<ProjectView>, CommandError> {
-    let projects = state.projects()?;
-    let position = usize::try_from(position).map_err(invalid)?;
-    projects.move_to(&project_id(&id)?, position).await?;
-    Ok(views(projects).await)
-}
-
 /// Moves a project relative to a sibling anchor or direction on its own host,
 /// resolved under the same project lock as sync saves so a concurrent sync
 /// cannot misplace it.

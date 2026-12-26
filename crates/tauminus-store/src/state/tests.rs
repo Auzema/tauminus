@@ -11,6 +11,7 @@ use rusqlite::{Connection, ErrorCode};
 use tauminus_app::state::contract::Fixture;
 use tauminus_app::state::{
     DiffNoteRecord, DiffNoteSideRecord, StateError, StateStore, TabRecord, WorkspaceRecord,
+    WorkspaceSet,
 };
 
 use super::files::{self, Cause};
@@ -84,6 +85,15 @@ mod contract {
     use super::*;
 
     tauminus_app::state_store_contract_tests!(make);
+}
+
+fn empty(id: &str) -> WorkspaceSet {
+    WorkspaceSet {
+        workspace: workspace(id),
+        tabs: vec![],
+        pane_trees: vec![],
+        selections: vec![],
+    }
 }
 
 fn workspace(id: &str) -> WorkspaceRecord {
@@ -181,7 +191,7 @@ fn open_err(dir: &Dir) -> StateError {
 /// A healthy file at the current version, closed, with one workspace.
 fn seeded(dir: &Dir) {
     let opened = open(dir);
-    futures_block(opened.store.put_workspace(workspace("w1"))).unwrap();
+    futures_block(opened.store.save_workspace(empty("w1"))).unwrap();
 }
 
 fn futures_block<T>(future: impl Future<Output = T>) -> T {
@@ -395,12 +405,13 @@ fn a_file_that_fails_the_integrity_check_is_quarantined() {
     {
         let opened = open(&dir);
         futures_block(async {
-            opened.store.put_workspace(workspace("w1")).await.unwrap();
+            let mut set = empty("w1");
             for i in 0..300 {
                 let mut t = tab(&format!("t{i}"), "w1");
                 t.title = "x".repeat(500);
-                opened.store.put_tab(t).await.unwrap();
+                set.tabs.push(t);
             }
+            opened.store.save_workspace(set).await.unwrap();
         });
     }
     let mut bytes = fs::read(dir.db()).unwrap();
@@ -742,7 +753,7 @@ fn a_restart_after_the_fresh_database_is_created_keeps_it_and_shows_the_notice()
     fs::write(dir.db(), garbage()).unwrap();
     {
         let opened = open(&dir);
-        futures_block(opened.store.put_workspace(workspace("fresh"))).unwrap();
+        futures_block(opened.store.save_workspace(empty("fresh"))).unwrap();
     }
     // The process died after the fresh database was placed and before the
     // record moved to phase 3.
@@ -790,7 +801,7 @@ fn a_restart_before_the_notice_is_dismissed_returns_it_with_the_files_untouched(
     let first = open(&dir).notice.unwrap();
     {
         let opened = open(&dir);
-        futures_block(opened.store.put_workspace(workspace("after"))).unwrap();
+        futures_block(opened.store.save_workspace(empty("after"))).unwrap();
     }
     for _ in 0..2 {
         let opened = open(&dir);
@@ -1091,7 +1102,7 @@ fn the_folder_is_private_and_every_file_the_store_creates_is_0600() {
     let dir = Dir::new("modes");
     let nested = Dir(dir.0.join("a").join("b"));
     let opened = SqliteStateStore::open_at(&nested.0, NOW).unwrap();
-    futures_block(opened.store.put_workspace(workspace("w1"))).unwrap();
+    futures_block(opened.store.save_workspace(empty("w1"))).unwrap();
     assert_eq!(mode(&nested.0), 0o700);
     for name in ["state.db", "state.db-wal", "state.db.lock"] {
         assert_eq!(mode(&nested.0.join(name)), 0o600, "{name}");
@@ -1345,7 +1356,7 @@ fn a_runaway_statement_is_interrupted_and_the_writer_keeps_working() {
         "{result:?}"
     );
     assert!(started.elapsed() < std::time::Duration::from_secs(5));
-    futures_block(opened.store.put_workspace(workspace("after"))).unwrap();
+    futures_block(opened.store.save_workspace(empty("after"))).unwrap();
 }
 
 fn db_count(conn: &Connection, sql: &str) -> Result<i64, StateError> {
@@ -1801,7 +1812,7 @@ fn long_id(i: usize) -> String {
 }
 
 /// The largest accepted write: 2 000 tabs, every field at its limit, each
-/// with a full 64 KiB pane tree, in one `replace_workspace`.
+/// with a full 64 KiB pane tree, in one `save_workspace`.
 fn max_replacement() -> (WorkspaceRecord, Vec<TabRecord>, Vec<(String, String)>) {
     let workspace = WorkspaceRecord {
         id: "w".repeat(256),
@@ -1844,7 +1855,13 @@ fn the_wal_a_maximum_write_leaves_after_an_unclean_exit_is_within_the_startup_bu
     let crashed = Dir::new("max-write-crash");
     let (workspace, tabs, trees) = max_replacement();
     let store = open(&dir).store;
-    futures_block(store.replace_workspace(workspace.clone(), tabs.clone(), trees.clone())).unwrap();
+    futures_block(store.save_workspace(WorkspaceSet {
+        workspace: workspace.clone(),
+        tabs: tabs.clone(),
+        pane_trees: trees.clone(),
+        selections: vec![],
+    }))
+    .unwrap();
 
     // An unclean exit: the files as they are while the store is open, with
     // the WAL the write left and nothing checkpointed or closed.

@@ -709,6 +709,16 @@ impl crate::ports::SftpPort for FakeSftp {
         mode: u32,
         modified: Option<u64>,
     ) -> BoxFuture<'a, Result<crate::ports::RemoteCopyDirectory, crate::ports::SftpError>> {
+        self.copy_directory_for_choice(path, mode, modified, false)
+    }
+
+    fn copy_directory_for_choice<'a>(
+        &'a self,
+        path: &'a str,
+        mode: u32,
+        modified: Option<u64>,
+        interactive: bool,
+    ) -> BoxFuture<'a, Result<crate::ports::RemoteCopyDirectory, crate::ports::SftpError>> {
         Box::pin(async move {
             let gate = self.directory_stage_gate.lock().unwrap().take();
             if let Some(gate) = gate {
@@ -716,7 +726,7 @@ impl crate::ports::SftpPort for FakeSftp {
             }
             let stage = self.staged_directories.fetch_add(1, Ordering::SeqCst) + 1;
             Ok(crate::ports::RemoteCopyDirectory {
-                interactive: false,
+                interactive,
                 work_path: format!("/private-stage-{stage}{path}"),
                 destination: path.into(),
                 mode,
@@ -1058,6 +1068,23 @@ impl crate::ports::SftpPort for FakeSftp {
                 _ => tauminus_domain::Start::Fresh,
             })
         })
+    }
+    fn upload_interactive<'a>(
+        &'a self,
+        job: &'a crate::ports::Upload,
+        progress: watch::Sender<crate::ports::TransferProgress>,
+        cancel: watch::Receiver<()>,
+        _approval: Option<crate::FileVersion>,
+    ) -> BoxFuture<'a, Result<u64, crate::ports::SftpError>> {
+        self.upload(job, progress, cancel)
+    }
+    fn open_write_interactive<'a>(
+        &'a self,
+        job: &'a crate::ports::HostCopy,
+        source: &'a crate::ports::RemoteEntry,
+        _approval: Option<crate::FileVersion>,
+    ) -> BoxFuture<'a, Result<Arc<dyn crate::ports::RemoteWrite>, crate::ports::SftpError>> {
+        self.open_write(job, source)
     }
     fn discard<'a>(
         &'a self,

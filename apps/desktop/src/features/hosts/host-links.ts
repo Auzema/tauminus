@@ -42,7 +42,7 @@ type FailedListing = "offline" | "parent" | "keep" | "failed";
  * The failure of a listing, as the browser shows it. Rows stay only for a
  * navigation whose folder refused to open, and only rows (`keepable`) that
  * were listed under the host's current epoch; a refresh and everything else
- * shows the failure with its reason (the panel `panelOf` gives it).
+ * shows the failure with its reason.
  */
 export function failedListing(failure: {
   readonly unavailable: boolean;

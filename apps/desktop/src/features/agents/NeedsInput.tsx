@@ -7,7 +7,7 @@ import { createPortal, flushSync } from "react-dom";
 import type { Workbench } from "@/app/workbench.ts";
 import { AgentMark, AsksInput } from "@/design/icons.tsx";
 import { AgentIcon } from "@/design/BrandMark.tsx";
-import { connectionDetail, connectionOf } from "@/features/hosts/host-status.ts";
+import { connectionDetail, connectionOf, isLostConnection } from "@/features/hosts/host-status.ts";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
 import { useFlyout } from "@/features/sidebar/Flyout.tsx";
 import { visibleText } from "@/features/terminal/visible-text.ts";
@@ -119,10 +119,7 @@ function NeedsInputPopover({ shell, opener }: { shell: Workbench; opener: HTMLEl
   };
   const lost = hosts.view.hosts.flatMap((host) => {
     const link = connectionOf(links.get(host.id));
-    return link &&
-      (link.kind === "unreachable" ||
-        link.kind === "needsAttention" ||
-        link.kind === "reconnecting")
+    return link && isLostConnection(link)
       ? [{ id: host.id, name: host.label, description: connectionDetail(link) }]
       : [];
   });
