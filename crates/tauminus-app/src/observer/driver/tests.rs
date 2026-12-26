@@ -289,7 +289,7 @@ async fn a_report_before_the_run_is_found_is_kept_and_starts_the_row() {
     let world = World::new();
     let pane = world.attach(1);
     wait(3000).await;
-    pane.submitted();
+    pane.submitted_lines(1);
     // The window of the Enter closes before the CLI is in front.
     wait(3000).await;
     world.probe.set(root(1), agent("claude-code", CLAUDE));
@@ -335,7 +335,7 @@ async fn a_report_of_another_product_is_dropped() {
     let world = World::new();
     let pane = world.attach(1);
     wait(3000).await;
-    pane.submitted();
+    pane.submitted_lines(1);
     world.probe.set(root(1), agent("codex", CODEX));
     pane.output(TRUST);
     wait(3000).await;
@@ -444,7 +444,7 @@ async fn replay(cli: &str, recording: &str) -> Timeline {
     });
 
     // The user types the CLI's name.
-    pane.submitted();
+    pane.submitted_lines(1);
     world.probe.set(root(1), agent(cli, CODEX));
     for (at, event) in events {
         tokio::time::sleep_until(start + Duration::from_secs_f64(at)).await;
@@ -452,7 +452,7 @@ async fn replay(cli: &str, recording: &str) -> Timeline {
             Replayed::Output(output) => {
                 pane.output(output.as_bytes());
             }
-            Replayed::Enter => pane.submitted(),
+            Replayed::Enter => pane.submitted_lines(1),
             Replayed::Exit => {
                 world.probe.set(root(1), ForegroundRead::NoForeground);
                 world.probe.exit(identity(CODEX));

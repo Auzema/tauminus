@@ -457,7 +457,7 @@ fn a_return_to_the_prompt_ends_the_reports_before_it() {
     for (mark, submitted) in [("D;0", true), ("A", true), ("D;0", false)] {
         let pane = pane(&feed, &mut queues, 1);
         if submitted {
-            pane.submitted();
+            pane.submitted_lines(1);
         }
         pane.output(b"\x1b]7501;state=blocked:app=codex\x07");
         pane.output(format!("\x1b]133;{mark}\x07").as_bytes());
@@ -528,7 +528,7 @@ fn a_write_of_several_lines_submits_each_up_to_the_cap() {
 async fn a_repaint_notice_with_no_room_goes_when_there_is_room() {
     let (_hub, feed, mut queues) = passive(1);
     let pane = pane(&feed, &mut queues, 1);
-    pane.submitted();
+    pane.submitted_lines(1);
     // Full with the submit.
     pane.reported();
     assert!(matches!(
