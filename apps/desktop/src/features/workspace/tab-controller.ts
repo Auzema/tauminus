@@ -158,6 +158,7 @@ export class TabController {
   showTab(tabId: string): void {
     this.#app.workspace.activateTab(tabId);
     if (this.#app.workspace.activeTab?.id !== tabId) return;
+    this.#app.savedWorkspaces.supersede();
     if (this.#state.pickedProject !== undefined) {
       this.#app.setState({ ...this.#state, pickedProject: undefined });
     }

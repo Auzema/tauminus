@@ -32,6 +32,7 @@ import type { HostLinkClient, LinkView } from "@/ipc/host-links.ts";
 import { type PaneId, paneIds } from "@/features/workspace/layout.ts";
 import { HOME_TERMINAL } from "@/features/workspace/workspace.ts";
 import { workspaceSpecOf } from "@/features/workspace/persist.ts";
+import { activateRun } from "./run-activation.ts";
 
 const shells: Workbench[] = [];
 beforeEach(() => fakeAgents.reset());
@@ -1528,6 +1529,15 @@ async function paneless({ width, ...options }: SetupOptions & { width?: number }
 
 const codexRow = () => rowButton(/^Codex\./u);
 
+/** A second agent, "work", running in a tab of its own that is not the shown one. */
+async function openedWork(app: Workbench) {
+  expect(app.tabs.openPlainAgent(startRequest, "work", "This computer").ok).toBe(true);
+  const tabId = app.workspace.activeTab!.id;
+  const agent = await agentIn(app, tabId);
+  leave(app);
+  return { tabId, ...agent };
+}
+
 function screen(app: Workbench, pane: PaneId): string {
   const { active } = app.workspace.terminal(pane)!.terminal.buffer;
   return Array.from(
@@ -1950,6 +1960,112 @@ describe("opening a row whose agent has no pane", () => {
     } finally {
       await page.viewport(original.width, original.height);
     }
+  });
+
+  it.each([
+    "another agent's row",
+    "a notice for another agent",
+    "a tab picked in the palette or Needs input",
+    "a run picked in the list",
+  ] as const)("gives way to %s picked while the sessions are listed", async (newer) => {
+    const { app, backend, key, lifecycle, toasts, tabs } = await paneless();
+    const work = await openedWork(app);
+    const count = tabs().length;
+    const release = backend.hold();
+    lifecycle.openAgentNotice(key);
+    await waitFor(() => expect(backend.lists).toBe(1));
+    const picks = {
+      "another agent's row": () => rowButton(/^work\./u).click(),
+      "a notice for another agent": async () => lifecycle.openAgentNotice(work.key),
+      "a tab picked in the palette or Needs input": async () =>
+        app.tabs.showTabFromPalette(work.tabId),
+      "a run picked in the list": async () => {
+        activateRun(app, { kind: "managed", key: work.key });
+      },
+    };
+    await picks[newer]();
+    await waitFor(() => expect(app.workspace.activeTab?.id).toBe(work.tabId));
+    release();
+    await settle();
+    expect(app.workspace.activeTab?.id).toBe(work.tabId);
+    expect(tabs()).toHaveLength(count);
+    expect(backend.attached).toEqual([]);
+    expect(toasts).toEqual([]);
+  });
+
+  it.each(["older", "newer"] as const)(
+    "shows the newer of two agents looked for when the %s list answers first",
+    async (first) => {
+      const { app, agents, backend, toasts, tabs, before } = await paneless();
+      backend.live.push(running("session-2", agents.openPlain(startRequest)));
+      const releaseOlder = backend.hold();
+      await codexRow().click();
+      await waitFor(() => expect(backend.lists).toBe(1));
+      const releaseNewer = backend.hold();
+      await rowButton(/^Claude Code\./u).click();
+      await waitFor(() => expect(backend.lists).toBe(2));
+      const releases = [releaseOlder, releaseNewer];
+      if (first === "newer") releases.reverse();
+      releases[0]!();
+      await settle();
+      releases[1]!();
+      await waitFor(() => expect(backend.attached).toEqual(["session-2"]));
+      await settle();
+      expect(tabs()).toHaveLength(before + 1);
+      expect(app.workspace.terminal(app.workspace.activeTab!.focused)!.spec).toMatchObject({
+        key: agents.rows()[1]!.key,
+      });
+      expect(toasts).toEqual([]);
+    },
+  );
+
+  it("shows an agent picked again after another one", async () => {
+    const { app, backend, tabs } = await paneless();
+    await openedWork(app);
+    const count = tabs().length;
+    const release = backend.hold();
+    await codexRow().click();
+    await rowButton(/^work\./u).click();
+    await codexRow().click();
+    release();
+    await waitFor(() => expect(backend.attached).toEqual(["session-1"]));
+    await settle();
+    expect(tabs()).toHaveLength(count + 1);
+    expect(app.workspace.terminal(app.workspace.activeTab!.focused)!.spec).toMatchObject({
+      label: "Codex",
+    });
+  });
+
+  it.each(["fails", "has no such session"] as const)(
+    "says nothing for a replaced pick whose list %s",
+    async (how) => {
+      const { app, backend, toasts } = await paneless();
+      const work = await openedWork(app);
+      const release = backend.hold();
+      await codexRow().click();
+      await rowButton(/^work\./u).click();
+      if (how === "fails") backend.failure = new Error("The list did not come.");
+      else backend.live.splice(0);
+      release();
+      await settle();
+      expect(app.workspace.activeTab?.id).toBe(work.tabId);
+      expect(toasts).toEqual([]);
+    },
+  );
+
+  it("leaves the sheet a replaced pick was made in alone", async () => {
+    const { app, backend, tabs } = await paneless({ width: 540 });
+    const work = await openedWork(app);
+    const count = tabs().length;
+    const release = backend.hold();
+    app.windowLayout.setNavSheet(true);
+    await codexRow().click();
+    await waitFor(() => expect(backend.lists).toBe(1));
+    app.tabs.showTabFromPalette(work.tabId);
+    release();
+    await settle();
+    expect(app.getState().navSheet).toBe(true);
+    expect(tabs()).toHaveLength(count);
   });
 
   it("shows why the tab was refused", async () => {

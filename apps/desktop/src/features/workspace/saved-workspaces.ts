@@ -1198,23 +1198,35 @@ export class SavedWorkspaces {
   /** Counts the layouts given up: one switched away from or closed takes no late tab. */
   #layout = 0;
 
+  /** The request the person asked for last, until something else is picked. */
+  #wanted: string | undefined;
+
+  /** Something else was picked to be shown: an agent still looked for gives way. */
+  supersede(): void {
+    this.#wanted = undefined;
+  }
+
   /**
    * Shows the agent `key`, which no tab has, on the session it runs. Never
-   * starts a process. False when it could not; the toast says why.
+   * starts a process. False when it could not, with a toast that says why, or
+   * silently when a newer pick replaced it.
    */
   reopenAgent(key: AgentKeyView): Promise<boolean> {
     // A request belongs to its layout: a pick after a switch does not join it.
     const id = `${this.#layout} ${agentKeyId(key)}`;
+    this.#wanted = id;
     let opening = this.#reopening.get(id);
     if (!opening) {
-      opening = this.#reopenAgent(key).finally(() => this.#reopening.delete(id));
+      opening = this.#reopenAgent(key, id).finally(() => this.#reopening.delete(id));
       this.#reopening.set(id, opening);
     }
     return opening;
   }
 
-  async #reopenAgent(key: AgentKeyView): Promise<boolean> {
+  async #reopenAgent(key: AgentKeyView, request: string): Promise<boolean> {
     const layout = this.#layout;
+    // Asked before anything moves: a replaced request opens and attaches nothing.
+    const wanted = () => layout === this.#layout && this.#wanted === request;
     let list: readonly LiveSessionView[];
     try {
       // A pane still opening an agent there does not know its key yet. The list
@@ -1228,10 +1240,10 @@ export class SavedWorkspaces {
       );
       list = (await this.#sessions.list?.()) ?? [];
     } catch (error) {
-      if (layout === this.#layout) this.#app.toast(messageOf(error), { kind: "error" });
+      if (wanted()) this.#app.toast(messageOf(error), { kind: "error" });
       return false;
     }
-    if (layout !== this.#layout) return false;
+    if (!wanted()) return false;
     if (this.showAgent(key)) return true;
     const id = agentKeyId(key);
     const own = list.filter((s) => s.agent && agentKeyId(s.agent.key) === id);
