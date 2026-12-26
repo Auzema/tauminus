@@ -19,7 +19,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use tauminus_domain::SessionId;
 use tauminus_domain::hold::{HeldId, Launch, Launched, Nonce};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::time::timeout;
 use tracing::debug;
 
@@ -28,8 +28,9 @@ use crate::ports::{BoxFuture, KeptSession, KeptState, SocketError, SshConnection
 
 /// How long the helper may take for one thing.
 const ANSWER: Duration = Duration::from_secs(15);
-/// The longest list read. Every line is a few hundred bytes.
-const LIST: u64 = 1024 * 1024;
+const MAX_LINE: u64 = 64 * 1024;
+/// A host cannot fill memory: far more than any real list.
+const MAX_LIST: u64 = 64 * 1024 * 1024;
 /// How long a session waits for its host: until its tab is closed.
 const PATIENCE: Duration = Duration::from_hours(30 * 24);
 /// Printed after a list that is whole.
@@ -136,15 +137,7 @@ impl HostHolders {
     async fn listed(&self) -> Result<Listing, String> {
         let work = async {
             let pipe = self.run(&format!("hold-list && echo {WHOLE}")).await?;
-            let mut text = Vec::new();
-            let read = pipe.take(LIST).read_to_end(&mut text).await;
-            read.map_err(|error| format!("the list broke off: {error}"))?;
-            let text = String::from_utf8_lossy(&text);
-            // Half a list would make sessions look lost that run.
-            let whole = text.trim_end().strip_suffix(WHOLE);
-            whole
-                .map(listed)
-                .ok_or_else(|| "the list is not whole".into())
+            read_list(pipe).await
         };
         timeout(ANSWER, work)
             .await
@@ -179,7 +172,7 @@ impl HostHolders {
         let work = async {
             let pipe = self.run(&format!("hold-stop {id} && echo {WHOLE}")).await?;
             let mut said = Vec::new();
-            let read = pipe.take(LIST).read_to_end(&mut said).await;
+            let read = pipe.take(1024 * 1024).read_to_end(&mut said).await;
             read.map_err(|error| error.to_string())?;
             let stopped = String::from_utf8_lossy(&said).contains(WHOLE);
             stopped.then_some(()).ok_or_else(|| "it did not end".into())
@@ -327,7 +320,33 @@ impl HolderDial for HostDial {
     }
 }
 
+async fn read_list(pipe: impl tokio::io::AsyncRead + Unpin) -> Result<Listing, String> {
+    let mut reader = tokio::io::BufReader::new(pipe.take(MAX_LIST));
+    let mut list = Listing::default();
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let n = (&mut reader)
+            .take(MAX_LINE + 1)
+            .read_until(b'\n', &mut line)
+            .await
+            .map_err(|error| format!("the list broke off: {error}"))?;
+        if n == 0 {
+            return Err("the list is not whole".into());
+        }
+        if n as u64 > MAX_LINE {
+            return Err("a line of the list is too long".into());
+        }
+        let text = String::from_utf8_lossy(&line);
+        if text.trim_end() == WHOLE {
+            return Ok(list);
+        }
+        list.push(&text);
+    }
+}
+
 /// What a host says of its sessions.
+#[derive(Default)]
 struct Listing {
     /// Where it looked, and whether that is there. An older helper does not
     /// say.
@@ -396,45 +415,65 @@ fn begun(all: Vec<Listed>) -> Vec<KeptSession> {
 }
 
 fn listed(text: &str) -> Listing {
-    let mut place = None;
-    let all = text
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Line>(line).ok())
-        .filter_map(|line| {
-            if let Some(folder) = line.folder {
-                place = Some((folder, line.missing));
-                return None;
-            }
-            let id: HeldId = line.id?.parse().ok()?;
-            let pid = line.record.as_ref().and_then(|record| record.pid);
-            let exit = line.record.and_then(|record| record.exit);
-            let code = exit.and_then(|exit| exit.code).map(i32::cast_unsigned);
-            let word = line.state?;
-            let state = match word.as_str() {
-                "waiting" | "running" | "exited" => KeptState::Here,
-                "ended" => KeptState::Ended { code },
-                "orphaned" => KeptState::Orphaned { pid },
-                "lost" => KeptState::Lost {
-                    restarted: line.restarted,
-                },
-                _ => KeptState::Unreachable,
-            };
-            Some(Listed {
-                session: KeptSession {
-                    id: session(id),
-                    state,
-                },
-                waiting: word == "waiting",
-                socket: line.socket,
-            })
-        })
-        .collect();
-    Listing { place, all }
+    let mut list = Listing::default();
+    for line in text.lines() {
+        list.push(line);
+    }
+    list
+}
+
+impl Listing {
+    fn push(&mut self, text: &str) {
+        let Ok(line) = serde_json::from_str::<Line>(text) else {
+            return;
+        };
+        if let Some(folder) = line.folder {
+            self.place = Some((folder, line.missing));
+            return;
+        }
+        let (Some(id), Some(word)) = (line.id.and_then(|id| id.parse::<HeldId>().ok()), line.state)
+        else {
+            return;
+        };
+        let pid = line.record.as_ref().and_then(|record| record.pid);
+        let exit = line.record.and_then(|record| record.exit);
+        let code = exit.and_then(|exit| exit.code).map(i32::cast_unsigned);
+        let state = match word.as_str() {
+            "waiting" | "running" | "exited" => KeptState::Here,
+            "ended" => KeptState::Ended { code },
+            "orphaned" => KeptState::Orphaned { pid },
+            "lost" => KeptState::Lost {
+                restarted: line.restarted,
+            },
+            _ => KeptState::Unreachable,
+        };
+        self.all.push(Listed {
+            session: KeptSession {
+                id: session(id),
+                state,
+            },
+            waiting: word == "waiting",
+            socket: line.socket,
+        });
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn long_lists_need_a_marker_and_bounded_lines() {
+        let row =
+            r#"{"id":"00000000000000000000000000000001","state":"running","restarted":false}"#;
+        let mut text = format!("{row}\n").repeat(15000);
+        assert!(text.len() > 1024 * 1024);
+        assert!(read_list(text.as_bytes()).await.is_err());
+        text.push_str(WHOLE);
+        assert_eq!(read_list(text.as_bytes()).await.unwrap().all.len(), 15000);
+        let long = format!("{}\n{WHOLE}", "x".repeat(65537));
+        assert!(read_list(long.as_bytes()).await.is_err());
+    }
 
     /// What `hold-list` of the first release prints. An app reads it from hosts
     /// for as long as a helper of that release is there.

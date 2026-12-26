@@ -35,8 +35,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 use tauminus_domain::workspace::{
-    Direction, MAX_PANES, MAX_SPLIT_DEPTH, PaneLaunch, PaneTree, ProjectSelection, SavedTab,
-    TabKind, Transport, UnavailableReason, WorkspaceDoc, WorkspaceError,
+    Direction, MAX_SPLIT_DEPTH, PaneLaunch, PaneTree, ProjectSelection, SavedTab, TabKind,
+    Transport, UnavailableReason, WorkspaceDoc, WorkspaceError,
 };
 use tauminus_domain::{HostId, HostRef, ProjectId, SerialSettings};
 use thiserror::Error;
@@ -268,7 +268,7 @@ impl Workspaces {
     /// A workspace over a bound or with a field that is not valid; nothing
     /// is kept then.
     pub fn save(&self, doc: WorkspaceDoc) -> Result<(), WorkspacesError> {
-        let mut set = self.set_of(doc.check(MAX_PANES)?, CURRENT_WORKSPACE);
+        let mut set = self.set_of(doc.check()?, CURRENT_WORKSPACE);
         self.add_kept(&mut set);
         crate::state::check_set(&set)?;
         let start = {
@@ -368,7 +368,7 @@ impl Workspaces {
             }
             .into());
         }
-        let mut doc = doc.check(MAX_PANES)?;
+        let mut doc = doc.check()?;
         let _guard = self.inner.writer.lock().await;
         let id = format!("named-{}", self.inner.state.new_id());
         remap_tabs(&mut doc, &id);
@@ -502,7 +502,7 @@ impl Workspaces {
             active_tab: record.active_tab,
             selections,
         }
-        .check(MAX_PANES)?;
+        .check()?;
         let missing_hosts = self.missing_hosts(&doc).await;
         if record.id == CURRENT_WORKSPACE {
             *self.inner.kept() = kept;
@@ -691,8 +691,7 @@ impl Workspaces {
                 }),
             }
         }
-        // The current workspace keeps its room whether it was written yet or
-        // not: one workspace and as many tabs as it can hold.
+        // Named snapshots have their own budget even before the first autosave.
         let named = existing
             .iter()
             .filter(|w| w.id != CURRENT_WORKSPACE)
@@ -870,7 +869,7 @@ fn convert(
         active_tab: None,
         selections: Vec::new(),
     }
-    .check(MAX_PANES)
+    .check()
     .map_err(|e| e.to_string())?;
     Ok((doc, endpoints))
 }

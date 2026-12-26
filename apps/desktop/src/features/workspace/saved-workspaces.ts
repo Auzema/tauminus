@@ -5,13 +5,7 @@ import type { TerminalController } from "@/features/terminal/controller.ts";
 import { WorkspaceSaver, templateOf, workspaceSpecOf } from "@/features/workspace/persist.ts";
 import type { NamedSplits } from "@/features/workspace/pane-ratios.ts";
 import { type PaneId, paneIds } from "@/features/workspace/layout.ts";
-import {
-  HOME_PROJECT,
-  HOME_TERMINAL,
-  MAX_PANES,
-  MAX_PANES_PER_TAB,
-  type Placement,
-} from "@/features/workspace/workspace.ts";
+import { HOME_PROJECT, HOME_TERMINAL, type Placement } from "@/features/workspace/workspace.ts";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
 import { cliName } from "@/features/agents/agents-list.ts";
 import { SessionCommandError } from "@/ipc/index.ts";
@@ -384,14 +378,6 @@ export class SavedWorkspaces {
     const live = await this.#liveSessions();
     // A second press while the workspace loaded found it taken already.
     if (this.#heldWorkspace !== held) return;
-    // Room is checked before either workspace changes: tabs that cannot all
-    // open would leave the saved ones half open, and Start would call them
-    // open with no way to try again once the person closes panes.
-    const free = this.#roomForSaved(held, loaded);
-    if (free !== undefined) {
-      this.#app.toast(free);
-      return;
-    }
     this.#heldWorkspace = undefined;
     // Start stays up while the tabs open, so a restore that opens nothing
     // usable can say why on the screen the person clicked Restore on.
@@ -445,32 +431,6 @@ export class SavedWorkspaces {
     if ((spec?.kind === "local" || spec?.kind === "host") && spec.folder !== undefined) {
       this.repairFolder(repair.pane, saved.path);
     } else terminal?.retryInProjectFolder();
-  }
-
-  /**
-   * Why the held workspace cannot open now, or undefined when it can. The
-   * panes it needs are those of every tab that can fit a tab at all, and
-   * the window gives up the launch terminal when Restore session would
-   * close it. A tab over the per-tab limit never fits, so it does not
-   * count: retrying would not help. O(T + P) for T saved tabs, P panes.
-   */
-  #roomForSaved(held: HeldWorkspace, loaded: LoadedWorkspaceView): string | undefined {
-    const need = loaded.workspace.tabs
-      .map((tab) => (tab.kind === "diff" || tab.kind === "preview" ? 0 : paneCountOf(tab.tree)))
-      .filter((count) => count <= MAX_PANES_PER_TAB)
-      .reduce((sum, count) => sum + count, 0);
-    const tab = this.#app.workspace.getSnapshot().tabs.find((t) => t.id === held.launched);
-    const unused =
-      tab?.root.kind === "pane" &&
-      this.#app.workspace.terminal(tab.root.id)?.used === false &&
-      this.#app.workspace.terminal(tab.root.id)?.spec.kind === "local"
-        ? 1
-        : 0;
-    const left = MAX_PANES - (this.#app.workspace.paneCount - unused);
-    if (need <= left) return undefined;
-    return `The saved workspace needs ${String(need)} panes and ${String(Math.max(left, 0))} ${
-      left === 1 ? "is" : "are"
-    } free. Close some panes, then choose Restore session again`;
   }
 
   /**
@@ -767,7 +727,7 @@ export class SavedWorkspaces {
             `${tabCount(droppedTabs)} could not be kept by the store and ${droppedTabs === 1 ? "stays" : "stay"} as saved`,
           ]
         : []),
-      ...(skipped > 0 ? [`${tabCount(skipped)} did not fit under the pane limit`] : []),
+      ...(skipped > 0 ? [`${tabCount(skipped)} could not be opened`] : []),
     ];
     this.#stopSaving?.();
     this.#stopSaving = undefined;
@@ -873,25 +833,19 @@ export class SavedWorkspaces {
       this.#lookAgain();
       return;
     }
-    let left = 0;
     for (const one of live.unclaimed()) {
-      const opened = this.#app.workspace.openTemplate(
+      this.#app.workspace.openTemplate(
         { kind: "pane", spec: this.#unclaimedSpec(one), session: one.id },
         one.runsAgent
           ? { host: one.hostId, project: one.agent?.project ?? HOME_PROJECT, kind: "agent" }
           : HOME_TERMINAL,
         { restored: true },
       );
-      if (!opened.ok) left += 1;
     }
     for (const { id } of live.over())
       this.#sessions.end?.(id).catch((error: unknown) => {
         console.warn("could not close a session that ended", error);
       });
-    if (left > 0)
-      this.#app.hosts.notify(
-        `${String(left)} running session${left === 1 ? " does" : "s do"} not fit under the pane limit. Close some panes, then reload the window to show ${left === 1 ? "it" : "them"}`,
-      );
   }
 
   /**
@@ -1134,8 +1088,6 @@ export class SavedWorkspaces {
         if (terminal) remember(id, terminal);
       }
     }
-    // An empty snapshot opens a fresh Home terminal.
-    let need = loaded.workspace.tabs.length === 0 ? 1 : 0;
     const requested = new Set<string>();
     const reuse = new Map<string, PaneId>();
     const visit = (tree: PaneTreeSpec) => {
@@ -1143,7 +1095,6 @@ export class SavedWorkspaces {
         tree.children.forEach(visit);
         return;
       }
-      need++;
       if (tree.launch.kind !== "serial") return;
       const port = tree.launch.port;
       const device = serialDevice(port.path);
@@ -1169,11 +1120,6 @@ export class SavedWorkspaces {
     };
     for (const tab of loaded.workspace.tabs)
       if (tab.kind !== "diff" && tab.kind !== "preview") visit(tab.tree);
-    if (need - reuse.size + this.#app.workspace.retainedCount(keepTerminalOnSwitch) > MAX_PANES) {
-      throw new Error(
-        "The saved workspace and the running terminals exceed the pane limit. Close a terminal before opening this workspace.",
-      );
-    }
     return reuse;
   }
 

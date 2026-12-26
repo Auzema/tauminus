@@ -151,7 +151,6 @@ impl LocalShells {
             // A later look finds those that this run opened too.
             Err(SessionError::Here(_)) => return,
             Err(error) => {
-                // It goes on, and the next start may have a place for it.
                 tracing::warn!(%id, %error, "a kept session is not shown");
                 return;
             }
@@ -177,7 +176,7 @@ impl LocalShells {
                     let follower = back.as_ref().map(|(one, ..)| Arc::clone(&one.follower));
                     self.sessions.attach_kept(slot, stream, meta, follower);
                     if let Some((one, list, screens)) = back {
-                        list.returned(one, id, screens, size, &self.sessions);
+                        list.returned(&one, id, screens, size, &self.sessions);
                     }
                     return;
                 }

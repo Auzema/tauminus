@@ -45,8 +45,6 @@ export interface PaneTerminal {
   dispose(): void;
   /** Settles once the terminal's session is closed, after `dispose`. */
   readonly closed?: Promise<void>;
-  /** Holds the first open until the other pane's session is closed. */
-  holdOpenUntil?(until: Promise<unknown>): void;
 }
 
 /** What a tab shows. */
@@ -159,8 +157,6 @@ export interface WorkspaceSnapshot {
 
 /** More than 16 panes stop being readable on one screen. */
 export const MAX_PANES_PER_TAB = 16;
-/** Matches the backend's session limit (`SessionConfig::max_sessions`). */
-export const MAX_PANES = 64;
 
 const OPENED: Opened = { ok: true };
 const CLOSED: Opened = { ok: false, reason: "The workspace is closed" };
@@ -169,10 +165,6 @@ const NO_TAB: Opened = { ok: false, reason: "No tab is open" };
 const TAB_FULL: Opened = {
   ok: false,
   reason: `A tab holds at most ${String(MAX_PANES_PER_TAB)} panes`,
-};
-const ALL_FULL: Opened = {
-  ok: false,
-  reason: `At most ${String(MAX_PANES)} terminals can be open at once`,
 };
 
 /**
@@ -194,7 +186,7 @@ const ALL_FULL: Opened = {
  * Cost: finding a tab by id is O(1) through a map rebuilt on each change;
  * changes that copy the tab list are O(t) for t tabs; pane operations are
  * O(n) in the tab's layout (n <= 31); finding a pane's tab is O(P) for
- * P <= 64 panes in total; terminal lookup is O(1).
+ * P panes in total; terminal lookup is O(1).
  */
 export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
   readonly #create: (paneId: PaneId, spec: S | undefined, session?: string) => T;
@@ -330,7 +322,6 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
 
   /**
    * Opens a tab placed at `placement` with one pane and makes it active.
-   * At the pane limit it opens nothing and says why.
    */
   openDiff(
     project: { id: string; host: string | null; path: string },
@@ -417,7 +408,6 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
       this.openPreview(placement, options?.previewRule, options);
       return OPENED;
     }
-    if (this.paneCount >= MAX_PANES) return ALL_FULL;
     const paneId = this.#newPane(spec);
     this.#add(placement, pane(paneId), paneId, options);
     return OPENED;
@@ -459,7 +449,6 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
     const panes = root ? paneIds(root) : [];
     const focused = panes[options?.focusedPaneIndex ?? 0] ?? panes[0];
     if (!root || !focused) return EMPTY;
-    if (this.paneCount + fresh.size > MAX_PANES) return ALL_FULL;
     for (const [id, { spec, session }] of fresh) this.#newPane(spec, id, session);
     // A reused serial controller can have a different name in each layout.
     for (const id of retained) {
@@ -613,7 +602,7 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
 
   /**
    * Splits the active tab's focused pane, opening `spec`, or what that pane
-   * was opened with. The new pane gets focus. At the per-tab or total pane
+   * was opened with. The new pane gets focus. At the per-tab pane
    * limit it opens nothing and says why.
    */
   split(direction: Direction, spec?: S): Opened {
@@ -622,7 +611,6 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
     if (tab.diff) return { ok: false, reason: "A diff tab cannot be split." };
     if (tab.kind === "preview") return { ok: false, reason: PREVIEW_SPLIT_REASON };
     if (countPanes(tab.root) >= MAX_PANES_PER_TAB) return TAB_FULL;
-    if (this.paneCount >= MAX_PANES) return ALL_FULL;
     const paneId = this.#newPane(spec ?? this.#terminals.get(tab.focused)?.spec);
     const root = splitPane(tab.root, tab.focused, direction, paneId, this.#id("split"));
     this.#replaceTab({ ...tab, root, focused: paneId });
@@ -631,23 +619,15 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
 
   /**
    * Shows `spec` where `paneId` is, with the same place and size. The old
-   * terminal is disposed at once. At the pane limit the new one opens after
-   * the old session closed. Returns the new pane.
+   * terminal is disposed at once. Returns the new pane.
    */
   replacePane(paneId: PaneId, spec: S): PaneId | undefined {
     const tab = this.#tabOf(paneId);
     if (!tab || this.#disposed) return undefined;
-    // At the pane limit a second terminal cannot exist beside the old one,
-    // and the backend holds at most as many sessions as there are panes: the
-    // old pane goes first, and the new one opens once its session is closed.
-    const handoff = this.paneCount >= MAX_PANES;
-    const old = this.#terminals.get(paneId)?.terminal;
     const fresh = this.#newPane(spec);
     const root = renamePane(tab.root, paneId, fresh);
     this.#replaceTab({ ...tab, root, focused: tab.focused === paneId ? fresh : tab.focused });
-    const terminal = this.#terminals.get(fresh)?.terminal;
     this.#disposePane(paneId);
-    if (handoff && terminal && old?.closed) terminal.holdOpenUntil?.(old.closed);
     return fresh;
   }
 
@@ -846,12 +826,6 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
     for (const [paneId, { terminal }] of this.#terminals) visit(terminal, paneId);
   }
 
-  retainedCount(keep: (terminal: T) => boolean): number {
-    let n = this.#background.size;
-    for (const { terminal } of this.#terminals.values()) if (keep(terminal)) n++;
-    return n;
-  }
-
   /** Unmounts the old layout. Retained processes keep their original placement and controller. */
   leaveLayout(keep: (terminal: T) => boolean): void {
     for (const [id, entry] of this.#terminals) {
@@ -1017,11 +991,9 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
 
   #update(snapshot: WorkspaceSnapshot): void {
     if (!this.#disposed && this.#ratios && this.#snapshot.tabs !== snapshot.tabs) {
+      const next = new Map(snapshot.tabs.map((tab) => [tab.id, tab]));
       for (const previous of this.#snapshot.tabs) {
-        this.#ratios.reconcile(
-          previous,
-          snapshot.tabs.find((tab) => tab.id === previous.id),
-        );
+        this.#ratios.reconcile(previous, next.get(previous.id));
       }
     }
     this.#snapshot = snapshot;

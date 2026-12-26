@@ -16,7 +16,7 @@ use tokio::sync::{mpsc, oneshot};
 use tracing::debug;
 
 use super::screen::ScreenHistory;
-use super::{Pump, SessionError, SessionManager, SessionSlot, ShellState, lock};
+use super::{Pump, SessionError, SessionManager, ShellState, lock};
 use crate::ports::OutputSink;
 
 /// The number of the view a session starts with. Later ones count up.
@@ -113,15 +113,12 @@ struct Ended {
     at: u64,
     meta: SessionMeta,
     end: SessionEnd,
-    /// Held until a view has seen the end.
-    unseen: Option<SessionSlot>,
+    seen: bool,
     /// Orders the sessions by when they ended.
     order: u64,
 }
 
-/// Sessions that ended, until they are closed. One nobody has seen keeps its
-/// session slot; of those seen, only the latest are kept. So this never holds
-/// more than twice the session limit.
+/// Keeps all unseen exits and the latest seen ones until closed.
 pub(super) struct EndedSessions {
     kept: HashMap<SessionId, Ended>,
     max_seen: usize,
@@ -155,7 +152,7 @@ impl EndedSessions {
         at: u64,
         meta: SessionMeta,
         end: SessionEnd,
-        unseen: Option<SessionSlot>,
+        seen: bool,
     ) {
         self.order += 1;
         self.kept.insert(
@@ -165,7 +162,7 @@ impl EndedSessions {
                 at,
                 meta,
                 end,
-                unseen,
+                seen,
                 order: self.order,
             },
         );
@@ -175,7 +172,7 @@ impl EndedSessions {
     /// Forgets the oldest sessions seen past the limit. O(kept).
     fn trim(&mut self) {
         loop {
-            let seen = self.kept.iter().filter(|(_, e)| e.unseen.is_none());
+            let seen = self.kept.iter().filter(|(_, e)| e.seen);
             if seen.clone().count() <= self.max_seen {
                 return;
             }
@@ -216,7 +213,7 @@ impl EndedSessions {
             shell,
             meta: ended.meta.clone(),
         };
-        ended.unseen = None;
+        ended.seen = true;
         self.trim();
         Ok(attached)
     }
@@ -343,7 +340,7 @@ impl SessionManager {
                     outlives: false,
                     keeper: None,
                     end: Some(session.end),
-                    seen: session.unseen.is_none(),
+                    seen: session.seen,
                 });
             }
         }

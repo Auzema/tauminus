@@ -33,7 +33,7 @@ impl HeldAgent {
 
 /// An agent that is in the list again, and waits for its stream.
 pub(crate) struct Returning {
-    slot: super::AttachSlot,
+    key: super::SessionKey,
     handle: Arc<StreamHandle>,
     pub(crate) follower: Arc<dyn StreamFollower>,
 }
@@ -52,11 +52,11 @@ impl AgentSessions {
     ) -> Result<Returning, AgentError> {
         let token = LaunchToken::parse(&agent.token).map_err(|_| AgentError::NotFound)?;
         let cli = AgentCli::from_id(&agent.cli).ok_or(AgentError::NotFound)?;
-        let (key, slot) = self.reserve_plain(host, &token)?;
+        let key = self.reserve_plain(host, &token);
         let project = agent.project.as_deref();
         let conversation = agent.conversation.as_deref();
         self.record(
-            key,
+            key.clone(),
             token,
             cli,
             super::AgentState::discovered,
@@ -66,7 +66,7 @@ impl AgentSessions {
         )?;
         let (follower, handle) = self.follow();
         Ok(Returning {
-            slot,
+            key,
             handle,
             follower,
         })
@@ -76,17 +76,16 @@ impl AgentSessions {
     /// stays an ordinary terminal.
     pub(crate) fn returned(
         self: &Arc<Self>,
-        returning: Returning,
+        returning: &Returning,
         id: SessionId,
         screens: &dyn ScreenModel,
         size: TerminalSize,
         sessions: &SessionManager,
     ) {
-        let key = returning.slot.key.clone();
         let _ = returning.handle.set(id);
-        let started = self.stream_started(returning.slot, id, &returning.handle, screens, size);
+        let started = self.stream_started(&returning.key, id, &returning.handle, screens, size);
         if let Err(error) = started {
-            let _ = self.remove(&key);
+            let _ = self.remove(&returning.key);
             let running = sessions
                 .list()
                 .iter()

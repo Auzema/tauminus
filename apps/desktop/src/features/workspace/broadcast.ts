@@ -5,7 +5,7 @@ import type { PaneId } from "./layout.ts";
 
 /**
  * The panes that type together: what the user types in one of them goes
- * to the others too. Outside React; at most `MAX_PANES` ids.
+ * to the others too. Outside React.
  */
 export class Broadcast {
   #panes: ReadonlySet<PaneId> = new Set();

@@ -31,7 +31,7 @@ zeroize.workspace = true
 # Sockets of the processes that hold a shell (ADR 0053).
 tokio = { workspace = true, features = ["net"] }
 # Already in the tree through portable-pty; used for killpg and directory-relative project file operations.
-nix = { version = "0.28", default-features = false, features = ["dir", "fs", "signal", "poll", "user"] }
+nix = { version = "0.28", default-features = false, features = ["dir", "fs", "signal", "poll", "resource", "user"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Safe anonymous mappings fault in reader scratch pages on demand. Maintained by

@@ -41,8 +41,8 @@ pub use memory::MemoryStateStore;
 
 /// Named workspaces a device keeps (ADR 0042).
 pub const MAX_WORKSPACES: usize = 50;
-/// Tab rows available for snapshots, leaving room for a full active workspace.
-pub const MAX_NAMED_TABS: usize = MAX_TABS - tauminus_domain::workspace::MAX_PANES;
+/// Tab rows available for named snapshots.
+pub const MAX_NAMED_TABS: usize = 1_936;
 /// Tabs in all workspaces.
 pub const MAX_TABS: usize = 2_000;
 /// Bytes of one pane tree.

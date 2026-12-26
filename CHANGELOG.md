@@ -38,6 +38,9 @@ and this project adheres to
 
 ### Removed
 
+- The workspace-wide terminal limit and the caps on attached agents and
+  session holders. Each tab still holds up to 16 panes. Older versions can
+  reject a saved workspace with more than 64 terminal panes.
 - The tmux and Herdr integrations
   ([#1079](https://github.com/KKloudTarus/tauminus/issues/1079),
   [ADR 0052](docs/adr/0052-remove-tmux-and-herdr.md)).

@@ -126,7 +126,7 @@ fn the_matrix_follows_the_host_family_it_is_asked_for() {
 mod sessions {
     use std::sync::Arc;
 
-    use tauminus_app::agents::{AgentSessions, MAX_ATTACHED};
+    use tauminus_app::agents::AgentSessions;
     use tauminus_app::ports::PaneSignal;
     use tauminus_app::{SessionConfig, SessionManager};
     use tauminus_domain::agent_launch::LaunchToken;
@@ -304,7 +304,6 @@ mod sessions {
     #[test]
     fn each_failure_has_its_own_code() {
         let cases = [
-            (AgentError::Cap, ErrorCode::LimitReached),
             (AgentError::NotFound, ErrorCode::NotFound),
             (AgentError::Duplicate, ErrorCode::Internal),
             (
@@ -319,11 +318,6 @@ mod sessions {
         for (error, code) in cases {
             assert_eq!(CommandError::from(error).code, code);
         }
-        assert!(
-            CommandError::from(AgentError::Cap)
-                .message
-                .contains(&MAX_ATTACHED.to_string())
-        );
     }
 
     #[test]
@@ -497,7 +491,7 @@ pub(super) mod runtime {
     ) -> Opened {
         // The session pump runs on the app's own runtime.
         let _inside = tauri::async_runtime::handle().inner().enter();
-        let (key, slot) = agents.reserve_plain(host, &token).unwrap();
+        let key = agents.reserve_plain(host, &token);
         let (output, events) = tokio::sync::mpsc::channel(64);
         let (writer, mut input) = tokio::sync::mpsc::channel::<TerminalInput>(8);
         let (observed, received) = std::sync::mpsc::channel();
@@ -540,7 +534,7 @@ pub(super) mod runtime {
             .unwrap();
         agents
             .stream_started(
-                slot,
+                &key,
                 session,
                 &handle,
                 screens,

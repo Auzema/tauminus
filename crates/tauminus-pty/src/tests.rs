@@ -16,7 +16,6 @@ fn default_pty_pipeline_bound_is_832_kib_per_stream() {
     let in_flight = config.watermarks.high() + config.flush_bytes + READ_BUFFER_BYTES;
     let pipeline = queued + 2 * READ_BUFFER_BYTES + config.flush_bytes + in_flight;
     assert_eq!(pipeline, 832 * 1024);
-    assert_eq!(config.max_sessions * pipeline, 52 * 1024 * 1024);
 }
 
 #[test]
@@ -184,6 +183,45 @@ fn missing_program_fails_to_launch() {
         matches!(result, Err(LaunchError::Spawn { .. })),
         "{result:?}"
     );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_refused_pty_releases_descriptors_and_the_next_shell_keeps_its_limit() {
+    use std::os::fd::AsRawFd as _;
+
+    // Run with a private limit so other tests can still open files.
+    if std::env::var_os("TAUMINUS_TEST_LOW_NOFILE").is_none() {
+        let status = tokio::process::Command::new("/bin/sh")
+            .args(["-c", r#"ulimit -n 128 && exec "$@" "#, "sh"])
+            .arg(std::env::current_exe().unwrap())
+            .arg("a_refused_pty_releases_descriptors_and_the_next_shell_keeps_its_limit")
+            .env("TAUMINUS_TEST_LOW_NOFILE", "1")
+            .status()
+            .await
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    child_file_limit(16, 128);
+    let mut files: Vec<_> = (0..128)
+        .map_while(|_| std::fs::File::open("/dev/null").ok())
+        .collect();
+    // A program would inherit this one. The shell must not.
+    files.pop();
+    let inherited = nix::unistd::dup(files[0].as_raw_fd()).unwrap();
+    let script = format!("ulimit -n; [ -e /dev/fd/{inherited} ] && echo inherited; exit 0");
+    let open =
+        || NativePtyLauncher.launch(&shell("/bin/sh", &["-c", &script]), TerminalSize::default());
+    assert!(open().is_err());
+    files.truncate(files.len() - 64);
+    let error = open().unwrap_err();
+    assert!(error.to_string().contains("os error 24"), "{error}");
+    files.pop();
+    let mut stream = open().unwrap();
+    let (out, status) = collect_until_exit(&mut stream.events).await;
+    assert_eq!(status, Some(0));
+    assert_eq!(String::from_utf8_lossy(&out).trim(), "16");
 }
 
 #[test]

@@ -10,7 +10,6 @@ import {
   DETACHED_TRACKED,
   FakeAgents,
   fakeAgents,
-  MAX_ATTACHED,
 } from "./fake-agents.ts";
 
 const request: AgentStartView = {
@@ -144,16 +143,12 @@ it("says what tells a row's status, with its terminal open and after the connect
   expect(row()).toBeUndefined();
 });
 
-it("refuses the 65th attached stream with the cap while detached rows are unlimited", () => {
-  const keys = Array.from({ length: MAX_ATTACHED + 10 }, () => agents.openPlain(request));
-  for (const key of keys) agents.detach(key);
-  for (const key of keys.slice(0, MAX_ATTACHED)) agents.attach(key);
-  const next = keys[MAX_ATTACHED];
-  if (!next) throw new Error("a key past the cap");
-  expect(() => {
-    agents.attach(next);
-  }).toThrow(expect.objectContaining({ code: "limit_reached" }));
-  expect(rows.size).toBe(MAX_ATTACHED + 10);
+it("reattaches the 65th agent alongside the others", () => {
+  const keys = Array.from({ length: 65 }, () => agents.openPlain(request));
+  const last = keys[64]!;
+  agents.detach(last);
+  agents.attach(last);
+  expect([...rows.values()].filter((row) => row.attached)).toHaveLength(65);
 });
 
 it("sends nothing more to a listener that stopped", async () => {

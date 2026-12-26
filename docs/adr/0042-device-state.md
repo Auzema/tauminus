@@ -154,14 +154,16 @@ rewrite, so an older device never erases a value that a newer one saved.
 - Restoring attaches sessions that still exist first and never starts another
   agent (spec 7.5).
 - What is read back is checked field by field and bounded: at most 50 named
-  workspaces, 2 000 tabs in all, 64 KiB per pane tree, 64 panes in a window and
-  16 in a tab. A pane tree also nests at most 16 splits deep, checked before it
+  workspaces, 2 000 tabs in all (1 936 for named snapshots), 64 KiB per pane tree and
+  16 panes in a tab. A pane tree also nests at most 16 splits deep, checked before it
   is normalized, so a long chain of splits cannot cost more than the bytes it
   takes. Projects are bounded too: 2 000 in all, 512 per host and a path up to
   4 KiB. A layout is repaired as it loads so every layout keeps the invariants of
   [ADR 0003](0003-workspace-layout.md): a split of one child becomes the child, a
   child split in its parent's direction is folded in, and sizes that do not fit
   are shared equally.
+- The format is unchanged. Older versions can reject an entire workspace with
+  more than 64 terminal panes. Reduce the layout and save it before downgrading.
 
 ### Tab marks replace status dots
 

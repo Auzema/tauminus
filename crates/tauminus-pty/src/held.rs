@@ -225,6 +225,7 @@ impl HeldPtyLauncher {
         let not = |why: String| Unheld::Plain(why);
         let helper =
             (self.holders.helper)().ok_or_else(|| not("this build has no helper".into()))?;
+        crate::leave_files_free().map_err(|error| Unheld::Failed(error.into()))?;
         let id = HeldId::from_bytes(id.get().to_be_bytes());
         let session = self.session(id, Some(size)).map_err(not)?;
         let argv = argv_of(command, shell).map_err(Unheld::Failed)?;
@@ -430,7 +431,9 @@ fn argv_of(command: &CommandBuilder, shell: &LocalShell) -> Result<Program, Laun
 
 /// Starts a holder and gives its process once it listens.
 fn start(helper: &Path, launch: &Launch) -> Result<u32, String> {
-    let mut child = Command::new(helper)
+    let mut command = Command::new(helper);
+    portable_pty::unix::restore_file_limit(&mut command);
+    let mut child = command
         .arg("hold")
         .env_clear()
         .current_dir("/")
@@ -440,13 +443,15 @@ fn start(helper: &Path, launch: &Launch) -> Result<u32, String> {
         .spawn()
         .map_err(|error| format!("the helper did not start: {error}"))?;
     let (Some(mut to), Some(mut from)) = (child.stdin.take(), child.stdout.take()) else {
+        let _ = child.kill();
+        let _ = child.wait();
         return Err("the helper has no pipes".into());
     };
     // The answer comes from another thread, so a helper that hangs costs a
     // while and not a terminal.
     let (send, answer) = std::sync::mpsc::channel();
     let bytes = zeroize::Zeroizing::new(launch.encode());
-    std::thread::spawn(move || {
+    let worker = std::thread::Builder::new().spawn(move || {
         let mut read = Vec::new();
         let told = to
             .write_all(&bytes)
@@ -459,6 +464,11 @@ fn start(helper: &Path, launch: &Launch) -> Result<u32, String> {
             .map(|_| read);
         let _ = send.send(told);
     });
+    if let Err(error) = worker {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(format!("the helper thread did not start: {error}"));
+    }
     let read = answer.recv_timeout(ANSWER);
     if read.is_err() {
         let _ = child.kill();

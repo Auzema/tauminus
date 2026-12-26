@@ -4,8 +4,8 @@
 // An in-memory Agents list for the e2e build and the unit tests. It keeps
 // the rules of the backend that the view depends on: every start is a
 // session of its own and two never merge, a lost link marks a host's rows
-// stale and removes none, a terminal that ends takes its row with it, at
-// most 64 sessions are attached at once, and the list streams every row first, then one change per update.
+// stale and removes none, and a terminal that ends takes its row with it.
+// The list streams every row first, then one change per update.
 
 import {
   type AgentAttentionView,
@@ -23,9 +23,6 @@ import type { AgentCapabilitiesView, ErrorCode, HostFamilyView, SupportView } fr
 import { SessionCommandError } from "./sessions.ts";
 import { readSeed, type SeedAgentQuestion } from "./fake-seed.ts";
 import type { TerminalSession } from "./sessions.ts";
-
-/** Sessions attached at once, as the backend caps them. */
-export const MAX_ATTACHED = 64;
 
 /** What the backend says reports the status of a row, by whether its terminal is open. */
 export const ATTACHED_TRACKED =
@@ -338,17 +335,9 @@ export class FakeAgents implements AgentsClient {
     }
   }
 
-  /** Attaches `key`; past {@link MAX_ATTACHED} it is refused with the cap. */
   attach(key: AgentKeyView): void {
     const row = this.#row(key);
     if (row.attached) return;
-    const attached = [...this.#rows.values()].filter((each) => each.attached).length;
-    if (attached >= MAX_ATTACHED) {
-      throw failure(
-        "limit_reached",
-        `at most ${MAX_ATTACHED} agent sessions can be attached at once: detach one first`,
-      );
-    }
     this.#change(key, { attached: true, tracked: ATTACHED_TRACKED });
   }
 

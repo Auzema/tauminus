@@ -263,7 +263,7 @@ Each row gives the conflict or gap, the resolution, and the issue that carries i
 | D49 | Spec 2.3-R2: whether herdr-core carries the OSC 7501 kind is unchecked. Herdr's licence and protocol are unchecked (ADR 0036). | The spike and ADR 0044 record both. Without a kind, Needs input shows no kind. | `M4-01`, `M5-01` |
 | D50 | Ad hoc SSH connections (`ssh_open`, quick connect dialog) have no host record. Every tab belongs to a host and a project. | Removed. Quick connect fills the Add host form. | `M3-06` |
 | D51 | Snippet "On hosts" opens one tab with panes on up to 16 hosts. A tab belongs to one host and project. | Removed. A snippet runs on chosen open sessions and reports per target. ADR 0012 is amended. | `M9-01`, `M9-03` |
-| D52 | The session cap is 64 live streams. Agents across hosts can exceed it. | The cap stays at 64 attached streams (52 MiB worst case). Detached sessions are records and are not capped. Reaching the cap gives the reason. `M11-03` measures before any change. | `M5-06`, `M11-03` |
+| D52 | How many streams can run across hosts? | The OS sets the practical limit. Each PTY has its own buffer budget. | `M5-06`, `M11-03` |
 
 ### 2.3 Roadmap and stale documents
 

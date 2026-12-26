@@ -27,8 +27,6 @@ use crate::{SerialSettings, SessionId};
 
 /// Panes in one tab: more stop being readable on one screen.
 pub const MAX_PANES_PER_TAB: usize = 16;
-/// Panes in a window, the backend's session limit.
-pub const MAX_PANES: usize = 64;
 /// Splits nested in one tab, checked before anything else is read.
 pub const MAX_SPLIT_DEPTH: usize = 16;
 /// Bytes of a pane's label or a tab's title.
@@ -494,17 +492,14 @@ impl PaneTree {
 }
 
 impl WorkspaceDoc {
-    /// Checks a whole workspace: each tab and its tree, unique tab ids, at
-    /// most `max_panes` panes in all, and that each selection names a tab of
-    /// this workspace that belongs to the selection's project.
+    /// Checks each tab and its tree, unique tab ids and project selections.
     ///
     /// Cost: O(t + n + s) for t tabs, n tree nodes and s selections.
     ///
     /// # Errors
     /// The first problem found.
-    pub fn check(self, max_panes: usize) -> Result<Self, WorkspaceError> {
+    pub fn check(self) -> Result<Self, WorkspaceError> {
         let mut seen = HashSet::with_capacity(self.tabs.len());
-        let mut panes = 0usize;
         let mut tabs = Vec::with_capacity(self.tabs.len());
         for tab in self.tabs {
             tab.check_fields()?;
@@ -515,31 +510,6 @@ impl WorkspaceDoc {
                 });
             }
             let tree = tab.tree.check()?;
-            // Document and preview tabs have no terminal, including at the terminal limit.
-            if !matches!(
-                (&tab.kind, &tree),
-                (
-                    TabKind::Diff,
-                    PaneTree::Pane {
-                        launch: PaneLaunch::Diff { .. },
-                        ..
-                    }
-                ) | (
-                    TabKind::Preview,
-                    PaneTree::Pane {
-                        launch: PaneLaunch::Preview { .. },
-                        ..
-                    }
-                )
-            ) {
-                panes += tree.panes();
-            }
-            if panes > max_panes {
-                return Err(WorkspaceError::Limit {
-                    what: "panes",
-                    max: max_panes,
-                });
-            }
             tabs.push(SavedTab { tree, ..tab });
         }
         if let Some(active) = &self.active_tab {

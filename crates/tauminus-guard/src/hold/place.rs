@@ -19,7 +19,7 @@ use nix::fcntl::{FcntlArg, FdFlag, OFlag, fcntl};
 use nix::sys::socket::{self, AddressFamily, SockFlag, SockType, UnixAddr};
 use nix::time::{ClockId, clock_gettime};
 use serde::{Deserialize, Serialize};
-use tauminus_domain::hold::{HeldId, MAX_HOLDERS, MAX_SOCKET_PATH};
+use tauminus_domain::hold::{HeldId, MAX_SOCKET_PATH};
 
 use crate::sys::{self, Lock};
 
@@ -92,7 +92,6 @@ pub(super) struct Ending {
 pub(super) enum Refusal {
     /// This id has a holder, or had one: nothing runs twice.
     Used,
-    TooMany,
     /// The folder is not private.
     Folder(PathBuf),
     /// Longer than a socket's address can be.
@@ -104,7 +103,6 @@ impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Used => write!(f, "this session was started before"),
-            Self::TooMany => write!(f, "{MAX_HOLDERS} sessions are already kept here"),
             Self::Folder(path) => write!(
                 f,
                 "{} must be a folder only its owner can open",
@@ -331,9 +329,8 @@ pub(super) fn dial(path: &Path) -> io::Result<UnixStream> {
     Ok(fd.into())
 }
 
-/// The sessions with any file in `folder`: those with a lock first, since
-/// they may run, and then the newest names of what is over. The flag says
-/// that there were more than `most`.
+/// Keep every possible holder, filling any remaining space with old records.
+/// The flag says whether any records were omitted.
 pub(super) fn ids(folder: &Path, most: usize) -> io::Result<(Vec<HeldId>, bool)> {
     let mut found = BTreeMap::new();
     for entry in fs::read_dir(folder)? {
@@ -345,17 +342,12 @@ pub(super) fn ids(folder: &Path, most: usize) -> io::Result<(Vec<HeldId>, bool)>
             *found.entry(id).or_insert(false) |= matches!(kind, "lock" | "sock");
         }
     }
-    let more = found.len() > most;
     let mut ids: Vec<(bool, HeldId)> = found.into_iter().map(|(id, live)| (!live, id)).collect();
     ids.sort_unstable();
-    ids.truncate(most);
+    let keep = most.max(ids.partition_point(|(old, _)| !old));
+    let more = ids.len() > keep;
+    ids.truncate(keep);
     Ok((ids.into_iter().map(|(_, id)| id).collect(), more))
-}
-
-/// Whether a holder of this session may live. It has the lock, or it answers
-/// although someone removed its lock file.
-fn lives(files: &Files) -> bool {
-    (files.lock().exists() && !matches!(files.try_lock(), Ok(Some(_)))) || files.listens()
 }
 
 /// The place a new holder took.
@@ -411,15 +403,6 @@ pub(super) fn claim(folder: &Path, id: HeldId) -> Result<Place, Refusal> {
         // It ran, or still does. The lock file is only this attempt's.
         let _ = fs::remove_file(files.lock());
         return Err(Refusal::Used);
-    }
-    let (others, _) = ids(folder, usize::MAX).map_err(io_at(folder))?;
-    let living = others
-        .into_iter()
-        .filter(|&other| other != id && lives(&Files::new(folder, other)))
-        .count();
-    if living >= MAX_HOLDERS {
-        files.remove(lock, false);
-        return Err(Refusal::TooMany);
     }
     // Not longer than the final name, which was checked.
     let temporary = files.path("bind");
@@ -510,16 +493,26 @@ mod tests {
     }
 
     #[test]
-    fn there_is_a_most_of_holders() {
+    fn every_lock_and_socket_survives_a_long_list() {
         let dir = TestDir::new();
-        let folder = dir.path().join("hold");
-        let most = u8::try_from(MAX_HOLDERS).unwrap();
-        let places: Vec<Place> = (0..most).map(|n| claim(&folder, id(n)).unwrap()).collect();
-        assert!(matches!(claim(&folder, id(200)), Err(Refusal::TooMany)));
-        assert!(!Files::new(&folder, id(200)).lock().exists());
-        // What dead ones left does not count.
-        drop(places);
-        assert!(claim(&folder, id(200)).is_ok());
+        let folder = dir.path();
+        for n in 1_u128..=513 {
+            let files = Files::new(folder, HeldId::from_bytes(n.to_be_bytes()));
+            fs::write(
+                if n % 2 == 0 {
+                    files.lock()
+                } else {
+                    files.socket()
+                },
+                "",
+            )
+            .unwrap();
+        }
+        let (all, more) = ids(folder, 512).unwrap();
+        assert_eq!(all.len(), 513);
+        assert!(!more);
+        fs::write(Files::new(folder, id(99)).path("json"), "").unwrap();
+        assert_eq!(ids(folder, 512).unwrap(), (all, true));
     }
 
     #[test]
@@ -544,7 +537,6 @@ mod tests {
         let folder = dir.path().join("hold");
         let place = claim(&folder, id(1)).unwrap();
         fs::remove_file(place.files.lock()).unwrap();
-        assert!(lives(&place.files));
         assert!(matches!(claim(&folder, id(1)), Err(Refusal::Used)));
         assert!(place.files.listens());
     }

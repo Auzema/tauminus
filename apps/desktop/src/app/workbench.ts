@@ -272,7 +272,7 @@ export class Workbench {
     this.workspace.subscribe(() => this.tabs.syncWatched());
     this.terminalTools.watchHistoryPolicy();
     // A closed pane leaves the broadcast. Read from the layout, which
-    // changes before the pane is disposed. O(P), P ≤ 64.
+    // changes before the pane is disposed. O(P) for P panes.
     this.workspace.subscribe(() => {
       const open = new Set(this.workspace.getSnapshot().tabs.flatMap((t) => paneIds(t.root)));
       const allTabs = this.workspace.getSharedSnapshot().tabs;

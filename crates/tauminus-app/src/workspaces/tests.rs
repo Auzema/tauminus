@@ -731,27 +731,17 @@ async fn a_save_after_a_refused_write_starts_the_writer_again() {
 }
 
 #[tokio::test]
-async fn a_workspace_over_a_bound_is_refused_at_once() {
+async fn saves_and_restores_65_panes() {
     let rig = rig().await;
-    let tabs = (0..5)
-        .map(|i| {
-            tab(
-                &format!("t{i}"),
-                "home",
-                split((0..MAX_PANES / 4).map(|_| local()).collect()),
-            )
-        })
-        .collect();
-    let result = rig.workspaces.save(WorkspaceDoc {
-        tabs,
+    let doc = WorkspaceDoc {
+        tabs: (0..65)
+            .map(|i| tab(&format!("t{i}"), "home", local()))
+            .collect(),
         ..WorkspaceDoc::default()
-    });
-    assert!(matches!(
-        result,
-        Err(WorkspacesError::Workspace(WorkspaceError::Limit { .. }))
-    ));
+    };
+    rig.workspaces.save(doc.clone()).unwrap();
     rig.workspaces.flush().await.unwrap();
-    assert_eq!(rig.state.workspace_saves(), 0);
+    assert_eq!(rig.workspaces.load().await.unwrap().doc, doc);
 }
 
 fn legacy(name: &str, tabs: Vec<LegacyTree>) -> LegacyWorkspace {
@@ -1015,7 +1005,7 @@ async fn an_import_leaves_room_for_the_open_tabs() {
     for current_first in [true, false] {
         let rig = rig().await;
         let current = WorkspaceDoc {
-            tabs: (0..MAX_PANES)
+            tabs: (0..65)
                 .map(|i| tab(&format!("t{i}"), "home", local()))
                 .collect(),
             ..WorkspaceDoc::default()

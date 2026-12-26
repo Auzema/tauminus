@@ -637,7 +637,7 @@ write. Device layout, seen marks, agent modes and session records stay on the de
      └─ write callback ─► AckBatcher (64 KiB) ─► session_acknowledge ─► FlowControl
 ```
 
-`LocalShells::open` reserves a session slot, launches the shell, and attaches
+`LocalShells::open` reserves a session ID, launches the shell, and attaches
 the resulting `TerminalStream` to the `SessionManager`. The manager knows
 nothing about how a stream started, so SSH reuses it unchanged.
 
@@ -677,7 +677,13 @@ Bounds, with F = 64 KiB the flush size and C = 64 KiB the largest PTY read:
   this bound with small numbers.
 - Memory per session, worst case: event queue 4 × C, the chunk a blocked
   reader holds (C), the reader's buffer (C), the batcher (F), and bytes in
-  flight (H + F + C). That is 832 KiB, or 52 MiB for 64 sessions.
+  flight (H + F + C). That is 832 KiB per PTY.
+
+The OS decides whether another PTY can open. On Unix the desktop raises its
+soft open file limit to the smaller of 10,240 and the hard limit if higher.
+Failure is logged. Local shells and holder helpers start with the original
+limit. PTY descriptors and worker threads are set up before spawning the shell
+so a failed allocation leaves no child to reap.
 
 ### Native session load
 
@@ -696,7 +702,7 @@ cannot delay it.
    forever. Output that arrives while the view is behind is discarded rather
    than delivered.
 3. After a 2 s grace period the pump calls `kill` (SIGKILL to the same groups)
-   and releases the session slot.
+   and signals when it has finished.
 
 A dedicated waiter thread reports the exit as soon as the shell is reaped,
 without waiting for EOF, so a `nohup` job holding the PTY does not keep a
@@ -737,9 +743,8 @@ A session does not need a page. When the webview reloads, or its channel
 refuses output, the session loses its view and goes on: the pump reads the
 stream as before, the screen model and the taps get every byte, and nothing
 throttles the program. An exit nobody saw is kept with the last screen until
-a view asks. It keeps its session slot too, so sessions that wait and sessions
-that run share one limit; of the sessions whose end was seen, the latest 64
-are kept until their tabs close.
+a view asks. Of the sessions whose end was seen, the latest 64 are kept until
+their tabs close.
 
 - **Ids.** A `SessionId` is 128 random bits, written as 32 hex digits. The
   saved workspace keeps the id beside each pane, so a page finds its session
@@ -962,8 +967,8 @@ resizes and checks every invariant after each step. Spatial focus (`neighbor`) m
 the pane beyond the current edge with the smallest gap, then the largest
 overlap.
 
-The workspace allows 16 panes per tab (`MAX_PANES_PER_TAB`) and 64 panes
-in total (`MAX_PANES`), matching the backend's session limit. A pane closes
+The workspace allows 16 panes per tab (`MAX_PANES_PER_TAB`) with no
+workspace-wide pane count check. A pane closes
 when its shell exits with code 0. Any other exit leaves the message visible.
 
 The backend keeps tabs, pane trees and layout on this device in `state.db`

@@ -30,8 +30,7 @@ impl TelnetSessions {
         }
     }
 
-    /// Connects and streams the session to `sink`. A slot is reserved
-    /// first, so a full session table fails before any network work.
+    /// Connects and streams the session to `sink`.
     pub async fn open(
         &self,
         host: HostId,

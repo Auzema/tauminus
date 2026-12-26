@@ -33,8 +33,7 @@ impl SerialSessions {
         self.ports.list()
     }
 
-    /// Opens `settings` and streams the port to `sink`. A slot is reserved
-    /// first, so a full session table fails before the port is touched.
+    /// Opens `settings` and streams the port to `sink`.
     /// Blocks while the port opens.
     pub fn open(
         &self,

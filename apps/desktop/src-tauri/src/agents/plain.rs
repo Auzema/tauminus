@@ -297,7 +297,7 @@ pub(crate) async fn agent_open_plain<R: tauri::Runtime>(
         tauminus_domain::HostPath::parse(family, folder).map_err(launch_error)?;
     }
     let token = tauminus_agents::runtime::plain_launch_token().map_err(AgentError::Runtime)?;
-    let (key, agent_slot) = agents.sessions.reserve_plain(&host, &token)?;
+    let key = agents.sessions.reserve_plain(&host, &token);
     let conversation = tauminus_agents::runtime::plain_conversation(request.cli, &request.args)
         .map_err(launch_error)?;
     let mut plan = Launcher::new(Arc::new(PreflightInventory(
@@ -346,7 +346,6 @@ pub(crate) async fn agent_open_plain<R: tauri::Runtime>(
     } else {
         None
     };
-    // Every size limit is checked before a session slot is taken.
     let launch_mode = plan.mode;
     let selected = if let Some(selection) = selection {
         Some(
@@ -423,7 +422,7 @@ pub(crate) async fn agent_open_plain<R: tauri::Runtime>(
     if let Err(error) =
         agents
             .sessions
-            .stream_started(agent_slot, session, &handle, &*agents.screens, size)
+            .stream_started(&key, session, &handle, &*agents.screens, size)
     {
         // The PTY opened and has delivered its exit (or lost link) before
         // enrolment finished. The caller needs its identity to apply that

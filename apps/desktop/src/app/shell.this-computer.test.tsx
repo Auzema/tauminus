@@ -501,20 +501,15 @@ describe("This computer and the Home project", () => {
     ).toEqual([]);
   });
 
-  it("the 65th open returns a reason and says it", async () => {
+  it("opens a 65th terminal and splits it without a warning", async () => {
     const app = shell();
     const toasts: string[] = [];
     app.onToast((message) => toasts.push(message));
-    const opens = Array.from({ length: 64 }, () => app.tabs.newLocalTerminal());
+    const opens = Array.from({ length: 65 }, () => app.tabs.newLocalTerminal());
     expect(await Promise.all(opens)).toEqual(opens.map(() => ({ ok: true })));
-    const reason = "At most 64 terminals can be open at once";
-    await expect(app.tabs.newLocalTerminal()).resolves.toEqual({ ok: false, reason });
-    expect(toasts).toEqual([reason]);
-    expect(app.workspace.paneCount).toBe(64);
-
-    // The split shortcut at the limit says why too.
     expect(app.commands.run("pane.splitRight")).toEqual({ status: "ran" });
-    expect(toasts).toEqual([reason, reason]);
+    expect(app.workspace.paneCount).toBe(66);
+    expect(toasts).toEqual([]);
   });
 
   it("a split in a full tab says why", () => {

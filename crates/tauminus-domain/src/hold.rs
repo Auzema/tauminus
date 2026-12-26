@@ -42,8 +42,6 @@ pub mod feature {
     pub const UPGRADE: &str = "upgrade";
 }
 
-/// Holders one account may have on one machine.
-pub const MAX_HOLDERS: usize = 128;
 /// The longest socket path every supported system accepts.
 pub const MAX_SOCKET_PATH: usize = 100;
 /// The folder of a user's holders, after the home folder. A socket's path is

@@ -7,7 +7,7 @@
 
 v0.3 adds saved workspaces, which open a set of tabs again with their
 splits and hosts, and status dots, which show what happened in a tab
-while it was hidden. A window holds at most 64 panes and a tab 16.
+while it was hidden. Each tab holds at most 16 panes.
 
 ## Decisions
 
@@ -60,6 +60,6 @@ workspace rebuild (EPIC [#91](https://github.com/KKloudTarus/tauminus/issues/91)
 - A saved host that was deleted no longer opens a local shell. Its tab stays in
   place with an error.
 - The colour dots are replaced by marks with their own shape and name.
-- Kept: the limits of 64 panes in a window, 16 in a tab and 50 named workspaces,
+- Kept: the limits of 16 panes in a tab and 50 named workspaces,
   the field-by-field check on read, the layout repair, and the rule that a tab
   never stores a proxy command.
